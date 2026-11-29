@@ -3,9 +3,16 @@ como `SYSTEM` bajo RLS: cierra, reintenta y reclama, en horario; cada sujeto en 
 releída su fila y otra vez los interruptores. Una pasada por organización y regla a la vez: candado
 consultivo de sesión durante toda la pasada. `episode_at` = el mayor entre `awaiting_reply_since` y
 el último `closed_at`: con `automation_runs_open_uq`, los casos a) y b) no abren otra ejecución.
-`SIMULATE` no crea tareas; `ON` crea la del paso 1 en la transacción del reclamo y el cierre la
-cancela si nadie la cambió. Con la regla en `OFF`, sus ejecuciones abiertas se cierran
-(`RULE_CHANGED`). Horario en `America/Lima` (aún sin `Organization.timezone`)."""
+`SIMULATE` no crea tareas; `ON` crea las del reclamo en su transacción y el cierre las cancela si
+nadie las cambió. Con la regla en `OFF`, sus ejecuciones abiertas se cierran (`RULE_CHANGED`).
+Horario en `America/Lima` (aún sin `Organization.timezone`).
+
+El escalado, paso 2 (F11-06, D-F11-03/04): `escalate_after_minutes` después de que el paso 1 quedó
+en `DONE` (su `updated_at`, el reloj de esa pasada; solo lo mueve hacia delante un cierre que
+falla, `BEHIND`, y eso solo atrasa el escalado), si la conversación espera sin cortes desde antes de
+ese paso 1 (`awaiting_reply_since <= updated_at`), en el mismo modo y episodio, con los mismos
+cierre, topes, reintentos e interruptores; a los supervisores del equipo o a `conversations.assign`,
+sin quien recibió el paso 1."""
 
 import datetime as dt
 import time
@@ -56,17 +63,18 @@ CANDIDATES = (  # esperan desde antes del corte, sin ejecución abierta en este 
     " AND r.subject_id = c.id AND r.step = 1 AND (r.mode = %(mode)s AND r.status <> 'CLOSED'"
     " OR r.closed_at > %(cutoff)s)) ORDER BY c.awaiting_reply_since, c.id LIMIT %(limit)s"
 )
-SUBJECT = (  # las ejecuciones abiertas y su conversación (cualquier modo)
-    "SELECT r.id, c.id FROM automation_runs r JOIN conversations c ON c.organization_id ="
+SUBJECT = (  # las ejecuciones abiertas de los dos pasos y su conversación (cualquier modo)
+    "SELECT r.id, c.id, r.step FROM automation_runs r JOIN conversations c ON c.organization_id ="
     " r.organization_id AND c.id = r.subject_id WHERE r.organization_id = %(org)s"
-    " AND r.rule_id = %(rule)s AND r.step = 1"
+    " AND r.rule_id = %(rule)s"
 )
 CLOSABLE = SUBJECT + (
     " AND r.status <> 'CLOSED' AND c.awaiting_reply_since IS NULL ORDER BY r.updated_at, r.id"
     " LIMIT %(limit)s"
 )
-BACKOFF = (  # §6: `FAILED`, solo pasados `2^attempts` minutos
-    " AND r.mode = %(mode)s AND (r.status = 'SKIPPED' OR r.status = 'FAILED'"
+BACKOFF = (  # §6: `FAILED`, solo pasados `2^attempts` minutos; un paso 2 sin nadie, cada escalado
+    " AND r.mode = %(mode)s AND (r.status = 'SKIPPED' AND (r.step = 1 OR r.reason <> 'NO_RECIPIENT'"
+    " OR r.updated_at <= %(escalate)s) OR r.status = 'FAILED'"
     " AND r.updated_at <= %(now)s - make_interval(mins => (2 ^ r.attempts)::int))"
 )
 RETRIES = (
@@ -77,7 +85,25 @@ RETRIES = (
         " ORDER BY r.updated_at, r.id LIMIT %(limit)s"
     )
 )
-RETIRE = (  # regla en `OFF`: todas sus ejecuciones abiertas
+ESCALATIONS = (  # F11-06: un paso 1 `DONE` de este modo desde antes del corte del escalado, sin
+    # paso 2 abierto ni de su episodio, con una espera sin cortes desde ese paso 1 (no una que
+    # volvió a empezar después); `updated_at` es el reloj de la pasada que lo dejó en `DONE`
+    "SELECT r.subject_id, r.episode_at FROM automation_runs r JOIN conversations c"
+    " ON c.organization_id = r.organization_id AND c.id = r.subject_id"
+    " WHERE r.organization_id = %(org)s AND r.rule_id = %(rule)s AND r.step = 1"
+    " AND r.mode = %(mode)s AND r.status = 'DONE' AND r.updated_at <= %(escalate)s"
+    " AND c.awaiting_reply_since <= r.updated_at AND NOT EXISTS (SELECT 1 FROM automation_runs e"
+    " WHERE e.organization_id = r.organization_id AND e.rule_id = r.rule_id"
+    " AND e.subject_id = r.subject_id AND e.step = 2 AND e.mode = r.mode"
+    " AND (e.status <> 'CLOSED' OR e.episode_at = r.episode_at))"
+    " ORDER BY r.updated_at, r.id LIMIT %(limit)s"
+)
+STEP_ONE = (  # el paso 1 abierto y `DONE` del sujeto en este modo (uno, `automation_runs_open_uq`)
+    "SELECT recipients, updated_at, episode_at FROM automation_runs WHERE organization_id ="
+    " %(org)s AND rule_id = %(rule)s AND subject_id = %(subject)s AND step = 1"
+    " AND mode = %(mode)s AND status = 'DONE'"
+)
+RETIRE = (  # regla en `OFF`: todas sus ejecuciones abiertas, de los dos pasos
     "SELECT id, subject_id FROM automation_runs WHERE organization_id = %(org)s"
     " AND rule_id = %(rule)s AND status <> 'CLOSED' ORDER BY updated_at, id LIMIT %(limit)s"
 )
@@ -101,7 +127,7 @@ CLAIM = (
     "INSERT INTO automation_runs (organization_id, rule_id, rule_version, rule_key, subject_type,"
     " subject_id, episode_at, step, mode, status, reason, recipients, attempts, updated_at)"
     " VALUES (%(org)s, %(rule)s, %(version)s, %(key)s, 'conversation', %(subject)s, %(episode)s,"
-    " 1, %(mode)s, %(status)s, %(reason)s, %(recipients)s, %(attempts)s, %(now)s)"
+    " %(step)s, %(mode)s, %(status)s, %(reason)s, %(recipients)s, %(attempts)s, %(now)s)"
     " ON CONFLICT DO NOTHING RETURNING id"
 )
 LOCK_RUN = (
@@ -133,6 +159,10 @@ STORM = (
 )
 
 
+STEPS = {"claim": 1, "escalate": 2}  # los trabajos que reclaman, por paso
+KINDS = {step: kind for kind, step in STEPS.items()}
+
+
 class Stopped(Exception):  # noqa: N818 — pausa, interruptor global o la regla cambió
     """La pasada se detiene en el siguiente sujeto."""
 
@@ -148,9 +178,10 @@ class Pass:
 
     def sql(self, **more: Any) -> dict[str, Any]:
         cutoff = self.now - dt.timedelta(minutes=self.params["first_after_minutes"])
+        escalate = self.now - dt.timedelta(minutes=self.params["escalate_after_minutes"])
         return {"org": self.ctx.organization_id, "rule": self.rule, "mode": self.mode,
                 "version": self.version, "key": KEY, "now": self.now, "cutoff": cutoff,
-                **more}  # fmt: skip
+                "escalate": escalate, "step": 1, **more}  # fmt: skip
 
 
 def _sql(ctx: TenantContext, sql: str, args: Any) -> list[tuple[Any, ...]]:
@@ -189,17 +220,22 @@ def _sees(ctx: TenantContext, user: UUID, conversation: Conversation) -> bool:
     return any(policy.allows(s, replace(member, tenant=acting), conversation) for s in scopes if s)
 
 
-def recipients(ctx: TenantContext, conversation: Conversation, limit: int) -> list[UUID]:
+def recipients(
+    ctx: TenantContext, conversation: Conversation, limit: int, before: list[UUID] | None = None
+) -> list[UUID]:
     """D-F11-04, E1: asignada, si no supervisores del equipo, si no `conversations.assign`; solo
-    quien ve la conversación, por id, hasta `limit`."""
+    quien ve la conversación, por id, hasta `limit`. Con `before` (paso 2, §5): sin el camino de la
+    persona asignada y sin nadie de `before` (quien recibió el paso 1)."""
 
     def seeing(users: list[UUID]) -> list[UUID]:
         found: list[UUID] = []
         for user in users:
-            found += [user] if len(found) < limit and _sees(ctx, user, conversation) else []
+            fits = len(found) < limit and user not in (before or ())
+            found += [user] if fits and _sees(ctx, user, conversation) else []
         return found
 
-    if conversation.assigned_user_id and (mine := seeing([conversation.assigned_user_id])):
+    assigned = conversation.assigned_user_id if before is None else None
+    if assigned and (mine := seeing([assigned])):
         return mine
     if conversation.assigned_team_id:
         team = TeamMember.objects.using(require_scope(ctx)).filter(
@@ -281,9 +317,14 @@ def close(
     return "closed" if reason == "RESOLVED" else "retired"
 
 
-def claim(run: Pass, subject: UUID, run_id: UUID | None, counts: Counter[UUID]) -> str:
-    """Reclama o reintenta el aviso de una conversación que sigue esperando; en `ON`, con sus
-    tareas en la misma transacción (si algo falla, no queda ninguna de las dos)."""
+def claim(
+    run: Pass, subject: UUID, run_id: UUID | None, counts: Counter[UUID], step: int = 1
+) -> str:
+    """Reclama o reintenta el aviso (paso 1) o el escalado (paso 2, F11-06) de una conversación
+    que sigue esperando; en `ON`, con sus tareas en la misma transacción (si algo falla, no queda
+    ninguna de las dos). El paso 2 sale del paso 1 `DONE` abierto de este modo, releído: su episodio
+    y sin sus destinatarios, `escalate_after_minutes` después de que quedó en `DONE` y solo si la
+    conversación espera desde antes (una espera que empezó después no escala)."""
     with _subject(run) as tenant:
         if run_id is not None and not _sql(tenant, LOCK_RETRY, run.sql(id=run_id)):
             return "skipped"
@@ -291,15 +332,26 @@ def claim(run: Pass, subject: UUID, run_id: UUID | None, counts: Counter[UUID]) 
         conversation = rows.first()  # la fila de ahora, no la de la selección
         if conversation is None or (waiting := conversation.awaiting_reply_since) is None:
             return "skipped"
-        last = _sql(tenant, LAST_CLOSED, run.sql(subject=subject))[0][0]
-        episode = max(waiting, last or waiting)
-        if run_id is None and episode > run.sql()["cutoff"]:
+        before = None
+        if step == 1:
+            last = _sql(tenant, LAST_CLOSED, run.sql(subject=subject))[0][0]
+            episode = max(waiting, last or waiting)
+            early = episode > run.sql()["cutoff"]
+        elif (found := _sql(tenant, STEP_ONE, run.sql(subject=subject))) and waiting <= found[0][1]:
+            before, done_at, episode = found[0]
+            early = done_at > run.sql()["escalate"]
+        else:  # sin paso 1 `DONE` abierto, o la espera empezó después: no escala
+            if run_id is not None:  # un reintento pasa detrás de los demás (no se queda el turno)
+                _sql(tenant, BEHIND, run.sql(id=run_id))
             return "skipped"
-        chosen = recipients(tenant, conversation, run.params["max_recipients"])
+        if run_id is None and early:
+            return "skipped"
+        chosen = recipients(tenant, conversation, run.params["max_recipients"], before)
         kept = [user for user in chosen if counts[user] < run.params["max_open_per_user"]]
         reason = None if kept else "CAPPED" if chosen else "NO_RECIPIENT"
-        args = run.sql(subject=subject, episode=episode, status="SKIPPED" if reason else "DONE",
-                       reason=reason, recipients=kept, attempts=0, id=run_id)  # fmt: skip
+        state = "SKIPPED" if reason else "DONE"
+        args = run.sql(subject=subject, episode=episode, status=state, reason=reason,
+                       recipients=kept, attempts=0, id=run_id, step=step)  # fmt: skip
         if run_id is not None:
             _sql(tenant, RETRY, args)
         elif made := _sql(tenant, CLAIM, args):
@@ -308,7 +360,7 @@ def claim(run: Pass, subject: UUID, run_id: UUID | None, counts: Counter[UUID]) 
             return "skipped"  # otra pasada ya la tiene (o una ejecución abierta)
         if run.mode == Mode.ON and kept:
             tasks = create_automation_task(
-                tenant, rule_key=KEY, step=1, run_id=run_id, subject_id=subject,
+                tenant, rule_key=KEY, step=step, run_id=run_id, subject_id=subject,
                 recipients=kept, due_at=run.now,
             )  # fmt: skip
             _sql(tenant, TASKS, [[task.pk for task in tasks], run_id])
@@ -316,7 +368,9 @@ def claim(run: Pass, subject: UUID, run_id: UUID | None, counts: Counter[UUID]) 
         return (reason or ("created" if run.mode == Mode.ON else "simulated")).lower()
 
 
-def fail(run: Pass, subject: UUID, run_id: UUID | None, episode: Any, error: Exception) -> str:
+def fail(
+    run: Pass, subject: UUID, run_id: UUID | None, episode: Any, error: Exception, step: int = 1
+) -> str:
     """Anota el fallo en otra transacción: `FAILED` con `attempts + 1`, y `DEAD` al tercero."""
     cause = error.__cause__ or error
     reason = "LOCK_TIMEOUT" if getattr(cause, "sqlstate", None) == "55P03" else "DB_ERROR"
@@ -328,7 +382,8 @@ def fail(run: Pass, subject: UUID, run_id: UUID | None, episode: Any, error: Exc
         with _timed(run.ctx) as tenant:
             if run_id is None:
                 _sql(tenant, CLAIM, run.sql(subject=subject, episode=episode, status="FAILED",
-                                            reason=reason, recipients=[], attempts=1))  # fmt: skip
+                                            reason=reason, recipients=[], attempts=1,
+                                            step=step))  # fmt: skip
                 return "failed"
             done = _sql(tenant, FAIL, run.sql(reason=reason, id=run_id))
     except Exception:  # noqa: BLE001 — el siguiente barrido lo vuelve a ver
@@ -358,45 +413,49 @@ def _work(run: Pass, work: list[tuple[str, Any, UUID, Any]], counts: Counter[UUI
         if time.monotonic() - started > RUN_SECONDS:
             done["timeout"] += 1
             break
+        step = STEPS.get(kind)
         try:
-            if kind == "claim":
-                outcome = claim(run, subject, run_id, counts)
+            if step is not None:
+                outcome = claim(run, subject, run_id, counts, step)
             else:
                 outcome = close(run, subject, run_id, counts, kind)
         except Stopped:
             done["stopped"] += 1
             break
         except Exception as error:  # noqa: BLE001 — un sujeto no detiene el resto
-            claimed = kind == "claim"
             outcome = (
-                fail(run, subject, run_id, episode, error)
-                if claimed
+                fail(run, subject, run_id, episode, error, step)
+                if step is not None
                 else unclosed(run, run_id, error)
             )
-        done[outcome] += 1
+        done[f"step2_{outcome}" if step == 2 else outcome] += 1
     return done
 
 
 def _sweep(run: Pass) -> Counter[str]:
-    """Cierres, reintentos y avisos nuevos, con topes (§6)."""
+    """Cierres, reintentos, escalados y avisos nuevos, con topes (§6): los reintentos, como mucho
+    la mitad; escalados y avisos se reparten el resto, primero los escalados."""
     with tenant_scope(run.ctx) as tenant:
         hours = in_hours(run.now, ORG_TIMEZONE, run.params)
         ended = _sql(tenant, CLOSABLE, run.sql(limit=MAX_PER_PASS))
         room = min(MAX_PER_PASS // 2, MAX_PER_PASS - len(ended))  # sitio a las nuevas
         retries = _sql(tenant, RETRIES, run.sql(limit=room)) if hours and room > 0 else []
         budget = MAX_PER_PASS - len(retries)
-        fresh = _sql(tenant, CANDIDATES, run.sql(limit=budget + 1)) if hours and budget > 0 else []
+        new = hours and budget > 0
+        lifted = _sql(tenant, ESCALATIONS, run.sql(limit=budget + 1)) if new else []
+        left = budget - min(len(lifted), budget)
+        fresh = _sql(tenant, CANDIDATES, run.sql(limit=left + 1)) if new else []
         many = _sql(tenant, COUNT_OPEN, run.sql(many=MANY_OPEN))[0][0] > MANY_OPEN
-        some = ended or retries or fresh
+        some = ended or retries or lifted or fresh
         counts = Counter(dict(_sql(tenant, OPEN_PER_USER[run.mode], run.sql()) if some else []))
     if many:
         logger.warning("automations.many_open_runs", organization_id=str(run.ctx.organization_id),
                        rule=KEY, above=MANY_OPEN)  # fmt: skip
-    work = [("RESOLVED", r, s, None) for r, s in ended] + [
-        ("claim", r, s, None) for r, s in retries
-    ]
-    done = _work(run, work + [("claim", None, s, e) for s, e in fresh[:budget]], counts)
-    if hours and len(fresh) > budget:
+    work = [("RESOLVED", r, s, None) for r, s, _ in ended]
+    work += [(KINDS[step], r, s, None) for r, s, step in retries]
+    work += [("escalate", None, s, e) for s, e in lifted[:budget]]
+    done = _work(run, work + [("claim", None, s, e) for s, e in fresh[:left]], counts)
+    if len(lifted) > budget or len(fresh) > left:
         done["capped_pass"] += 1
         with tenant_scope(run.ctx) as tenant:
             made = _sql(tenant, STORM, run.sql())[0][0]
