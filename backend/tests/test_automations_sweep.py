@@ -24,6 +24,7 @@ from apps.conversations import commands, delivery
 from apps.conversations.models import ChannelAccount, Conversation
 from apps.tasks.automation import cancel_automation_task, create_automation_task
 from apps.tasks.commands import BadReference
+from apps.tasks.models import Task
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import tenant_scope
 from tests.factories import make_user
@@ -466,9 +467,9 @@ def tasks_(migrator: DB) -> list[tuple[Any, ...]]:
     return migrator.execute(TASKS + " ORDER BY created_at, id").fetchall()
 
 
-def more_assigners(w: NS) -> None:
-    """Dos miembros más que ven y asignan todas: con ana y sam, cuatro posibles destinatarios."""
-    for n in range(2):
+def more_assigners(w: NS, n_more: int = 2) -> None:
+    """Miembros que ven y asignan todas: con ana y sam, cuatro posibles destinatarios."""
+    for n in range(n_more):
         user = make_user(email=f"asigna{n}@example.com")
         give(w.a, join(w.a, user).pk, {"conversations.view": "ORGANIZATION",
                                        "conversations.assign": None})  # fmt: skip
@@ -726,12 +727,21 @@ def test_a_pass_lock_held_elsewhere_or_lost_mid_pass_stops_it(
     def lose(*args: Any) -> list[UUID]:
         with connection.cursor() as cursor:  # la sesión de la pasada lo pierde
             cursor.execute(sweep.UNLOCK, [key])
+        migrator.execute(sweep.LOCK, [key])  # y otra sesión lo toma: no es el suyo
         return real(*args)
 
     monkeypatch.setattr(sweep, "recipients", lose)
     assert tick(w) == Counter(simulated=1, stopped=1)
+    migrator.execute(sweep.UNLOCK, [key])
     monkeypatch.setattr(sweep, "recipients", real)
-    assert tick(w) == Counter(simulated=1)
+    monkeypatch.setattr(sweep, "UNLOCK", "SELECT no_such_function(%s)")
+    assert tick(w) == Counter(simulated=1)  # no se puede soltar: se cierra la conexión
+    held = migrator.execute(
+        "SELECT count(*) FROM pg_locks l, hashtextextended(%s, 0) k WHERE l.locktype ="
+        " 'advisory' AND l.classid = ((k >> 32) & 4294967295)::oid"
+        " AND l.objid = (k & 4294967295)::oid", [key],
+    ).fetchone()  # fmt: skip
+    assert held == (0,)
 
 
 def test_a_locked_run_row_is_skipped_not_waited_for(w: NS, migrator: DB) -> None:
@@ -756,3 +766,76 @@ def test_the_storm_window_and_a_suspended_organization(
     assert events(caplog, "automations.storm") == []  # fuera de la ventana de 170 s
     migrator.execute("UPDATE organizations SET status = 'SUSPENDED' WHERE id = %s", [w.a])
     assert tasks.evaluate(str(w.a)) == {} and len(runs(migrator)) == 3
+
+
+def test_a_locked_task_times_out_and_the_rule_off_retires_it_later(w: NS, migrator: DB) -> None:
+    migrator.execute(ON)
+    waiting(w, assigned_user_id=w.vera.pk)
+    assert tick(w) == Counter(created=1)
+    migrator.execute("UPDATE automation_rules SET mode = 'OFF'")
+    out: list[Counter[str]] = []
+
+    def sweep_once() -> None:
+        try:
+            out.append(tick(w))
+        finally:
+            connection.close()
+
+    with as_app(w.a) as other:  # una persona tiene la tarea bloqueada
+        other.execute("SELECT 1 FROM tasks FOR UPDATE")
+        thread = threading.Thread(target=sweep_once)
+        thread.start()
+        thread.join(timeout=20)  # `lock_timeout` de 5 s; sin él, esperaría sin fin
+        stuck = thread.is_alive()
+    thread.join(timeout=30)
+    assert not stuck and out == [Counter(close_failed=1)]
+    assert tick(w) == Counter(retired=1)
+    assert [t[2] for t in tasks_(migrator)] == ["CANCELLED"]
+
+
+def test_a_recipient_at_the_cap_gets_no_task_and_others_still_do(w: NS, migrator: DB) -> None:
+    more_assigners(w, 1)  # ana, sam y uno más: los tres posibles
+    migrator.execute(ON + ", params = '{\"max_open_per_user\": 1}'")
+    hers = waiting(w, assigned_user_id=w.ana.pk)
+    assert tick(w) == Counter(created=1)  # ana: su tarea, en el tope
+    with tenant_scope(ctx(w.a)):  # ni manuales, ni borradas, ni sin conversación cuentan
+        for over in ({"source": "MANUAL", "conversation_id": hers}, {"source": "AUTOMATION",
+                     "conversation_id": hers, "deleted_at": timezone.now()},
+                     {"source": "AUTOMATION"}):  # fmt: skip
+            Task.objects.create(title="Otra", assigned_user_id=w.sam.pk, **over)
+    convo = waiting(w)
+    assert tick(w) == Counter(created=1)
+    [(who,)] = migrator.execute(
+        "SELECT recipients FROM automation_runs WHERE subject_id = %s", [convo]
+    ).fetchall()
+    mine = [t[1] for t in tasks_(migrator) if t[5] == convo]
+    assert w.ana.pk not in who and len(who) == 2 and sorted(mine) == sorted(who)
+
+
+def test_the_retry_index_migration_rebuilds_an_invalid_one_and_refuses_another(
+    w: NS, migrator: DB
+) -> None:
+    editor = SimpleNamespace(connection=migrator)
+    drop, index = RETRY_IDX.DROP, RETRY_IDX.INDEX
+    for _ in range(2):  # dos filas con la misma clave: el índice único deja uno `INVALID`
+        migrator.execute(
+            "INSERT INTO automation_runs (organization_id, rule_id, rule_version, rule_key,"
+            " subject_type, subject_id, episode_at, step, mode, status, updated_at) VALUES (%s,"
+            " %s, 1, %s, 'conversation', gen_random_uuid(), now(), 1, 'SIMULATE', 'DONE', %s)",
+            [w.a, w.rule, sweep.KEY, BASE],
+        )  # fmt: skip
+    try:
+        migrator.execute(drop)
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            migrator.execute(f"CREATE UNIQUE INDEX CONCURRENTLY {index} ON automation_runs"
+                             " (organization_id, rule_id, updated_at)")  # fmt: skip
+        assert migrator.execute(RETRY_IDX.STATE, [index]).fetchone()[0] is False  # type: ignore[index]
+        RETRY_IDX.create(None, editor)
+        assert migrator.execute(RETRY_IDX.STATE, [index]).fetchone() == (True, RETRY_IDX.DEFINITION)
+        migrator.execute(drop)
+        migrator.execute(f"CREATE INDEX {index} ON automation_runs (organization_id)")
+        with pytest.raises(RuntimeError, match="otra definición"):
+            RETRY_IDX.create(None, editor)
+    finally:
+        migrator.execute(drop)
+        RETRY_IDX.create(None, editor)
