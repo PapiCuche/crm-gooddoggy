@@ -7,6 +7,7 @@ de `test_antivirus`. UX-INBOX-04c: un reintento idéntico se devuelve antes de l
 import datetime as dt
 import logging
 import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
@@ -33,6 +34,7 @@ from core import storage
 from core.observability import reporting
 from core.storage.memory import InMemoryStorage
 from core.tenancy.scope import tenant_scope
+from tests.conftest import migrator_conninfo
 from tests.factories import make_user
 from tests.logs import log_text
 from tests.test_antivirus import EICAR_PDF, FakeClamd, clamd
@@ -500,6 +502,71 @@ def test_the_replay_rechecks_the_permission_and_the_scope_under_the_lock(
         sends.delete()  # ni el permiso
         with pytest.raises(AccessDenied):
             commands.replayed_media(me, **wanted)
+
+
+WAITING = "SELECT count(*) FROM pg_locks WHERE NOT granted"
+
+
+def test_the_replay_checks_the_scope_on_the_row_it_locked(
+    inbox: SimpleNamespace, migrator: DB
+) -> None:
+    """UX-INBOX-04d (mutante M5): otra conexión tiene la fila y saca la conversación del alcance
+    `OWN` de quien reintenta. La repetición espera a esa fila y, al confirmarse el cambio, es el
+    mismo 404 que una desconocida: nunca lo guardado, leído antes del bloqueo o sin él."""
+    user = make_user(email="propia@example.com")
+    give(inbox.a, join(inbox.a, user).pk, {"conversations.view": "OWN", "messages.send": "OWN"})
+    convo, key = inbox.convs["nobody"], str(uuid4())
+    mine = "UPDATE conversations SET assigned_user_id = %s WHERE id = %s"
+    migrator.execute(mine, [user.pk, convo])
+    sent = upload(signed(user), convo, form(caption="Hi", client_message_id=key))
+    assert sent.status_code == 202
+    digest = media.Sink()
+    digest.write(JPEG)
+    wanted: dict[str, Any] = {"conversation_id": convo, "client_message_id": key,
+                              "caption": "Hi", "sha256": digest.digest.hexdigest()}  # fmt: skip
+    me, outcome = ctx(inbox.a, user), list[object]()
+    with tenant_scope(me):
+        assert commands.replayed_media(me, **wanted) is not None  # en su alcance: lo guardado
+
+    def replay() -> None:
+        try:
+            with tenant_scope(me):
+                outcome.append(commands.replayed_media(me, **wanted))
+        except Exception as error:  # noqa: BLE001 — se comprueba abajo
+            outcome.append(error)
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=replay)
+    with psycopg.connect(migrator_conninfo()) as holder:
+        holder.execute(mine, [inbox.vera.pk, convo])  # a otra persona; bloqueada, sin confirmar
+        thread.start()
+        for _ in range(200):
+            if not thread.is_alive() or migrator.execute(WAITING).fetchone() == (1,):
+                break
+            time.sleep(0.05)
+        waited = thread.is_alive() and migrator.execute(WAITING).fetchone() == (1,)
+        holder.commit()
+    thread.join(timeout=30)
+    assert waited  # esperó a la fila: no la leyó sin bloqueo
+    [error] = outcome
+    assert type(error) is Conversation.DoesNotExist  # el alcance, mirado en la fila bloqueada
+    assert error.args == ("Conversation matching query does not exist.",)
+
+
+def test_a_default_label_only_replays_the_type_it_belongs_to(
+    inbox: SimpleNamespace, blobs: InMemoryStorage
+) -> None:
+    """Mutante B2 de #1161: un PDF con el pie «Imagen» (la etiqueta de otro tipo) reintentado sin
+    pie no es el mismo envío: su cuerpo sin pie sería «Documento». Es el 409 del id ocupado."""
+    ana, convo, key = signed(inbox.ana), inbox.convs["nobody"], str(uuid4())
+    paper = upload(ana, convo, form(PDF, file=named(PDF, "c.pdf", "application/pdf"),
+                                    caption="Imagen", client_message_id=key))  # fmt: skip
+    assert (paper.status_code, paper.json()["message_type"]) == (202, "DOCUMENT")
+    bare = upload(ana, convo, form(PDF, file=named(PDF, "c.pdf", "application/pdf"),
+                                   client_message_id=key))  # fmt: skip
+    assert (bare.status_code, bare.json()["code"]) == (409, "CLIENT_MESSAGE_ID_TAKEN")
+    assert len(blobs.objects) == 1
 
 
 NOWAIT = "SELECT 1 FROM conversations WHERE id = %s FOR NO KEY UPDATE NOWAIT"

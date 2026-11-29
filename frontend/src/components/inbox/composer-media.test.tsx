@@ -323,6 +323,87 @@ describe("adjuntar desde el cuadro de redacción (F7-09b3)", () => {
     expect(s.forms()[2]!.get("client_message_id")).not.toBe(first);
   });
 
+  it.each([502, 504])(
+    "un %i del proxy sin `code` es dudoso: el idéntico lleva su id; otro pie pide confirmar (UX-INBOX-04d)",
+    async (status) => {
+      let reply: Reply = { status };
+      const s = server(() => reply);
+      show();
+      await openChat();
+      await attach(pdf());
+      fireEvent.change(await caption(), { target: { value: "Su cotización" } });
+      send();
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "El servidor no confirmó si se envió.",
+      );
+      expect(screen.getByText(/Puede que el archivo ya se haya enviado/)).toBeVisible();
+      send("Reintentar"); // idéntico: sin confirmar, con el mismo id
+      await waitFor(() => expect(s.forms()).toHaveLength(2));
+      const [first, again] = s.forms().map((form) => form.get("client_message_id"));
+      expect(again).toBe(first);
+      await screen.findByRole("alert");
+      fireEvent.change(await caption(), { target: { value: "Su cotización, con delivery" } });
+      send();
+      expect(await screen.findByText(/se enviará como mensaje nuevo/)).toBeVisible();
+      expect(s.forms()).toHaveLength(2);
+      reply = { status: 202, body: outbound("s1", "DOCUMENT", "Su cotización, con delivery") };
+      await pause();
+      send();
+      await waitFor(() => expect(s.forms()).toHaveLength(3));
+      expect(s.forms()[2]!.get("client_message_id")).not.toBe(first);
+    },
+  );
+
+  it.each([
+    [503, { code: "MEDIA_SCAN_UNAVAILABLE" }, "No se pudo revisar el archivo con el antivirus"],
+    [502, { code: "INTERNAL_ERROR" }, "Algo salió mal de nuestro lado"],
+    [503, undefined, "Algo salió mal de nuestro lado"],
+  ])(
+    "un %i con %j no es dudoso: otro pie sale sin confirmar (UX-INBOX-04d)",
+    async (status, body, said) => {
+      let reply: Reply = { status, body };
+      const s = server(() => reply);
+      show();
+      await openChat();
+      await attach(pdf());
+      fireEvent.change(await caption(), { target: { value: "Su cotización" } });
+      send();
+      expect(await screen.findByRole("alert")).toHaveTextContent(said);
+      expect(screen.queryByText(/Puede que el archivo/)).toBeNull();
+      fireEvent.change(await caption(), { target: { value: "Otra cotización" } });
+      reply = { status: 202, body: outbound("s1", "DOCUMENT", "Otra cotización") };
+      send();
+      await waitFor(() => expect(s.forms()).toHaveLength(2));
+      const [first, second] = s.forms().map((form) => form.get("client_message_id"));
+      expect(second).not.toBe(first);
+    },
+  );
+
+  it("un archivo dudoso que vuelve rechazado se quita, pero el pie que queda pide confirmar (UX-INBOX-04d)", async () => {
+    let reply: Reply = { status: 504 };
+    const s = server(() => reply);
+    const posts = () => s.api.mock.calls.filter(([, init]) => init?.method === "POST");
+    show();
+    await openChat();
+    await attach(pdf());
+    fireEvent.change(await caption(), { target: { value: "Su cotización" } });
+    send();
+    await screen.findByText(/Puede que el archivo ya se haya enviado/);
+    reply = { status: 422, body: { code: "MEDIA_INFECTED" } };
+    send("Reintentar");
+    await waitFor(() => expect(screen.queryByText("cotizacion.pdf")).toBeNull()); // se quitó
+    expect(screen.getByText(/Puede que el archivo ya se haya enviado/)).toBeVisible(); // sigue dudoso
+    send();
+    expect(await screen.findByText(/se enviará solo el texto, sin archivo/)).toBeVisible();
+    expect(posts()).toHaveLength(2);
+    await pause();
+    send();
+    await waitFor(() => expect(posts()).toHaveLength(3));
+    expect(JSON.parse(String(posts()[2]![1]!.body)).client_message_id).not.toBe(
+      s.forms()[0]!.get("client_message_id"),
+    );
+  });
+
   it("una imagen con pie de foto lo envía tal cual; solo espacios no cuenta como pie", async () => {
     const s = server(() => ({ status: 202, body: outbound("s1", "IMAGE", "Collar rojo") }));
     show();

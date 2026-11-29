@@ -152,6 +152,22 @@ describe("apiFetch", () => {
     expect(apiErrorKey(new TypeError("x"))).toBe("INTERNAL_ERROR");
   });
 
+  it("marca el error que no trae el `code` de la API: lo respondió otro (UX-INBOX-04d)", async () => {
+    const replies: [Response, boolean][] = [
+      [new Response("<h1>502</h1>", { status: 502 }), true],
+      [new Response(null, { status: 504 }), true],
+      [json(502, { detail: "upstream" }), true],
+      [json(502, { code: 7 }), true], // un `code` que no es texto no es de la API
+      [json(503, { code: "MEDIA_SCAN_UNAVAILABLE" }), false],
+      [json(500, { code: "INTERNAL_ERROR" }), false], // la API también lo pone en un 500
+    ];
+    for (const [response, bare] of replies) {
+      fetchMock.mockResolvedValueOnce(response);
+      expect(await failure(apiFetch("/api/v1/x/"))).toMatchObject({ bare });
+    }
+    expect(new ApiError(0, "NETWORK_ERROR").bare).toBe(false);
+  });
+
   it("distingue la red caída de una petición cancelada", async () => {
     const aborted = new DOMException("cancelada", "AbortError");
     fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
