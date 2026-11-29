@@ -8,9 +8,10 @@ sujeto, `automation_runs_open_uq`): solo se elige cuando su episodio terminó (l
 espera, espera desde después de `episode_at` o ya no existe), así que la purga no suele volver a
 armar un aviso del mismo episodio. Excepción: en el caso b) de F11-04, `awaiting_reply_since` puede
 pasar a una hora posterior dentro de un mismo episodio; la purga puede entonces volver a armar el
-aviso, lo mismo que haría el barrido si hubiera visto la ventana sin espera. Las `DEAD` de
-cotizaciones se quedan hasta que F11-09 defina su episodio. Las tareas enlazadas (`task_ids`, sin
-FK) no se tocan. Con `AUTOMATIONS_ENABLED` apagado no consulta nada."""
+aviso, lo mismo que haría el barrido si hubiera visto la ventana sin espera. Una `DEAD` de una
+cotización (F11-09), cuando la cotización ya no está `SENT`/`VIEWED` vigente (o ya no existe): su
+episodio no vuelve. Las tareas enlazadas (`task_ids`, sin FK) no se tocan. Con
+`AUTOMATIONS_ENABLED` apagado no consulta nada."""
 
 import time
 from collections import Counter
@@ -35,7 +36,9 @@ PURGE = (  # el orden de `automation_runs_age_idx`; una fila bloqueada se salta,
     " AND r.created_at < now() - interval '4320 hours'"  # 180 días, sin la zona de la sesión
     " AND (r.status = 'CLOSED' OR r.subject_type = 'conversation' AND NOT EXISTS (SELECT 1"
     " FROM conversations c WHERE c.organization_id = r.organization_id AND c.id = r.subject_id"
-    " AND c.awaiting_reply_since <= r.episode_at))"
+    " AND c.awaiting_reply_since <= r.episode_at) OR r.subject_type = 'quote' AND NOT EXISTS"
+    " (SELECT 1 FROM quotes q WHERE q.organization_id = r.organization_id AND q.id = r.subject_id"
+    " AND q.status IN ('SENT', 'VIEWED') AND q.valid_until > now()))"  # F11-09: sigue vigente
     " ORDER BY r.created_at, r.id LIMIT %(limit)s FOR UPDATE OF r SKIP LOCKED)"
     " DELETE FROM automation_runs r USING old WHERE r.id = old.id"
 )
