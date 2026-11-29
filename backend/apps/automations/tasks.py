@@ -5,7 +5,7 @@ tampoco consulta nada."""
 
 from uuid import UUID
 
-from apps.automations import retention
+from apps.automations import quote_rule, retention
 from apps.automations import sweep as sweeper
 from apps.automations.commands import globally_on
 from apps.organizations.models import Organization
@@ -27,7 +27,8 @@ def evaluate(organization_id: str) -> dict[str, int]:
         or not Organization.objects.filter(pk=org, status__in=ACCESSIBLE_STATUSES).exists()
     ):
         return {}  # un mensaje no activa una organización
-    return dict(sweeper.evaluate(TenantContext(org, "celery")))
+    rules = (sweeper.Pass, quote_rule.QuotePass)  # F11-09: también «Cotización sin respuesta»
+    return dict(sweeper.evaluate(TenantContext(org, "celery"), rules))
 
 
 @platform_task(name="automations.sweep", ignore_result=True)

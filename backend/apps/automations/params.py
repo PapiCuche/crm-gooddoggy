@@ -49,6 +49,7 @@ SCHEMAS: dict[str, dict[str, tuple[Callable[[Any], Any], Any]]] = {
     QUOTE_NO_RESPONSE: {
         "after_hours": (_int(1, 720), 48),
         "before_expiry_hours": (_int(0, 720), 24),  # 0: sin recordatorio antes de vencer
+        "max_open_per_user": (_int(1, 100), 20),  # F11-09: el tope por persona (§6)
         **_HOURS,
     },
 }

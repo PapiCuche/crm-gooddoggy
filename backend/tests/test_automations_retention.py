@@ -80,21 +80,21 @@ def test_only_old_closed_and_dead_of_its_own_organization_go(
 ) -> None:
     (a, ra), (b, rb) = two["A"], two["B"]
     gone = {put(migrator, a, ra, "CLOSED"), put(migrator, a, ra, "DEAD")}
+    gone.add(put(migrator, a, ra, "DEAD", subject_type="quote"))  # F11-09: sin cotización vigente
     kept = {put(migrator, a, ra, status) for status in ("DONE", "SKIPPED", "FAILED")}
     kept |= {
         put(migrator, a, ra, "CLOSED", updated=10),  # creada hace 200 días, cerrada hace 10
         put(migrator, a, ra, "CLOSED", updated=200, closed=10),
         put(migrator, a, ra, "DEAD", updated=10),  # muerta hace 10
         put(migrator, a, ra, "CLOSED", days=179, updated=300, closed=300),  # creada hace 179
-        put(migrator, a, ra, "DEAD", subject_type="quote"),  # su episodio llega con F11-09
     }
     theirs = put(migrator, b, rb, "CLOSED")
-    assert retention.purge_batch(system(a), 100) == 2  # la pasada de A no toca B
+    assert retention.purge_batch(system(a), 100) == 3  # la pasada de A no toca B
     assert ids(migrator) == kept | {theirs} and not gone & ids(migrator)
-    assert [(row[0], row[6]["deleted"]) for row in audits(migrator)] == [(a, 2)]
+    assert [(row[0], row[6]["deleted"]) for row in audits(migrator)] == [(a, 3)]
     assert retention.purge() == Counter(organizations=2, deleted=1, capped=0, failed=0, timeout=0)
     assert ids(migrator) == kept
-    assert [(row[0], row[6]["deleted"]) for row in audits(migrator)] == [(a, 2), (b, 1)]
+    assert [(row[0], row[6]["deleted"]) for row in audits(migrator)] == [(a, 3), (b, 1)]
 
 
 def test_exactly_180_days_stays_and_one_microsecond_more_goes(two: dict[str, Any]) -> None:

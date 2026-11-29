@@ -12,7 +12,11 @@ en `DONE` (su `updated_at`, el reloj de esa pasada; solo lo mueve hacia delante 
 falla, `BEHIND`, y eso solo atrasa el escalado), si la conversación espera sin cortes desde antes de
 ese paso 1 (`awaiting_reply_since <= updated_at`), en el mismo modo y episodio, con los mismos
 cierre, topes, reintentos e interruptores; a los supervisores del equipo o a `conversations.assign`,
-sin quien recibió el paso 1."""
+sin quien recibió el paso 1.
+
+F11-09: `Pass` es también la regla (clave, sujeto, consultas, cierre y reclamo); la regla
+«Cotización enviada sin respuesta» (`quote_rule.QuotePass`) reutiliza el candado, la transacción
+por sujeto, el registro, los fallos, el cierre, la retirada en `OFF` y los topes de pasada."""
 
 import datetime as dt
 import time
@@ -20,7 +24,7 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -126,7 +130,7 @@ LAST_CLOSED = (
 CLAIM = (
     "INSERT INTO automation_runs (organization_id, rule_id, rule_version, rule_key, subject_type,"
     " subject_id, episode_at, step, mode, status, reason, recipients, attempts, updated_at)"
-    " VALUES (%(org)s, %(rule)s, %(version)s, %(key)s, 'conversation', %(subject)s, %(episode)s,"
+    " VALUES (%(org)s, %(rule)s, %(version)s, %(key)s, %(type)s, %(subject)s, %(episode)s,"
     " %(step)s, %(mode)s, %(status)s, %(reason)s, %(recipients)s, %(attempts)s, %(now)s)"
     " ON CONFLICT DO NOTHING RETURNING id"
 )
@@ -169,6 +173,10 @@ class Stopped(Exception):  # noqa: N818 — pausa, interruptor global o la regla
 
 @dataclass(frozen=True)
 class Pass:
+    """Una pasada de «Conversación sin respuesta»; otra regla la extiende (F11-09)."""
+
+    key: ClassVar[str] = KEY
+    subject: ClassVar[str] = "conversation"
     ctx: TenantContext
     rule: UUID
     mode: str
@@ -180,8 +188,24 @@ class Pass:
         cutoff = self.now - dt.timedelta(minutes=self.params["first_after_minutes"])
         escalate = self.now - dt.timedelta(minutes=self.params["escalate_after_minutes"])
         return {"org": self.ctx.organization_id, "rule": self.rule, "mode": self.mode,
-                "version": self.version, "key": KEY, "now": self.now, "cutoff": cutoff,
-                "escalate": escalate, "step": 1, **more}  # fmt: skip
+                "version": self.version, "key": self.key, "now": self.now, "cutoff": cutoff,
+                "escalate": escalate, "step": 1, "type": self.subject, **more}  # fmt: skip
+
+    def lock(self) -> str:
+        return _lock_key(self.ctx)  # el de siempre: workers viejos y nuevos se excluyen
+
+    def queries(self) -> dict[str, str]:
+        """Las consultas de la pasada, leídas al usarlas."""
+        return {"ended": CLOSABLE, "retries": RETRIES, "second": ESCALATIONS,
+                "first": CANDIDATES, "per_user": OPEN_PER_USER[self.mode]}  # fmt: skip
+
+    def ended(self, tenant: TenantContext, subject: UUID) -> bool:
+        """¿El episodio terminó? La conversación, releída, ya no espera (o ya no está)."""
+        rows = Conversation.objects.using(require_scope(tenant)).filter(pk=subject)
+        return not rows.filter(awaiting_reply_since__isnull=False).exists()
+
+    def claim(self, subject: UUID, run_id: UUID | None, counts: Counter[UUID], step: int) -> str:
+        return claim(self, subject, run_id, counts, step)
 
 
 def _sql(ctx: TenantContext, sql: str, args: Any) -> list[tuple[Any, ...]]:
@@ -206,18 +230,18 @@ def in_hours(now: dt.datetime, zone: str, params: dict[str, Any]) -> bool:
     return local.isoweekday() in params["days"] and params["opens_at"] <= hhmm < params["closes_at"]
 
 
-def _sees(ctx: TenantContext, user: UUID, conversation: Conversation) -> bool:
-    """`can()` de `conversations.view` para ese miembro activo, con su alcance (OWN, TEAM)."""
+def _sees(ctx: TenantContext, user: UUID, subject: Any, code: str = "conversations.view") -> bool:
+    """`can()` de `code` sobre `subject` para ese miembro activo, con su alcance (OWN, TEAM)."""
     try:
         member = member_context(ctx, user)
     except AccessDenied:
         return False
-    scopes = member.permissions.get("conversations.view") or frozenset()
+    scopes = member.permissions.get(code) or frozenset()
     if Scope.ORGANIZATION in scopes:
         return True
     acting = replace(ctx, user_id=user, actor_type=ActorType.USER, actor_id=user)
-    policy = policy_for(Conversation)
-    return any(policy.allows(s, replace(member, tenant=acting), conversation) for s in scopes if s)
+    policy = policy_for(type(subject))
+    return any(policy.allows(s, replace(member, tenant=acting), subject) for s in scopes if s)
 
 
 def recipients(
@@ -251,20 +275,20 @@ def _lock_key(ctx: TenantContext) -> str:
 
 
 @contextmanager
-def _pass_lock(ctx: TenantContext) -> Iterator[bool]:
+def _pass_lock(ctx: TenantContext, name: str | None = None) -> Iterator[bool]:
     """El candado consultivo de sesión de la pasada (§6), en la conexión `default`: dos pasadas a
     la vez, una reentrega o un beat solapado salen con `skipped_locked`. Se suelta al salir, también
     con un error; si no se puede soltar, se cierra la conexión (la base suelta sus candados)."""
-    held = False
+    held, name = False, name or _lock_key(ctx)
     try:
         with tenant_scope(ctx) as tenant:
-            held = _sql(tenant, LOCK, [_lock_key(ctx)])[0][0] is True
+            held = _sql(tenant, LOCK, [name])[0][0] is True
         yield held
     finally:
         if held:
             db = connections["default"]
             with suppress(Exception), db.cursor() as cursor:
-                cursor.execute(UNLOCK, [_lock_key(ctx)])
+                cursor.execute(UNLOCK, [name])
                 held = cursor.fetchone()[0] is not True
             if held:
                 db.close()
@@ -283,7 +307,7 @@ def _subject(run: Pass) -> Iterator[TenantContext]:
     """La transacción de un sujeto: `lock_timeout`, el candado de la pasada y, otra vez, los
     interruptores y la regla."""
     with _timed(run.ctx) as tenant:
-        if not _sql(tenant, HOLDS, [_lock_key(run.ctx)])[0][0]:
+        if not _sql(tenant, HOLDS, [run.lock()])[0][0]:
             raise Stopped  # otra conexión: otra pasada podría tenerlo ya
         if not any((r.pk, r.mode, r.version) == (run.rule, run.mode, run.version)
                    for r in runnable(tenant, off=True)):  # fmt: skip
@@ -294,21 +318,16 @@ def _subject(run: Pass) -> Iterator[TenantContext]:
 def close(
     run: Pass, subject: UUID, run_id: UUID, counts: Counter[UUID], reason: str = "RESOLVED"
 ) -> str:
-    """Cierra la ejecución si la conversación, releída, ya no espera (`RESOLVED`) o si la regla
-    está en `OFF` (`RULE_CHANGED`), y cancela sus tareas abiertas que nadie cambió (versión 1)."""
+    """Cierra la ejecución si su episodio terminó (`run.ended`, `RESOLVED`) o si la regla está en
+    `OFF` (`RULE_CHANGED`), y cancela sus tareas abiertas que nadie cambió (versión 1)."""
     with _subject(run) as tenant:
         locked = _sql(tenant, LOCK_RUN, [run_id, OPEN])
-        found = Conversation.objects.using(require_scope(tenant)).filter(pk=subject)
-        if (
-            not locked
-            or reason == "RESOLVED"
-            and found.filter(awaiting_reply_since__isnull=False).exists()
-        ):
+        if not locked or reason == "RESOLVED" and not run.ended(tenant, subject):
             return "skipped"
         for task in locked[0][3]:  # solo en `ON` (CHECK `simulated_ck`)
             with suppress(ObjectDoesNotExist):  # borrada: no queda nada que cancelar
                 cancel_automation_task(
-                    tenant, task_id=task, version=1, rule_key=KEY, subject_id=subject,
+                    tenant, task_id=task, version=1, rule_key=run.key, subject_id=subject,
                     reason=reason, run_id=run_id,
                 )  # fmt: skip
         _sql(tenant, CLOSE, run.sql(id=run_id, reason=reason))
@@ -347,25 +366,34 @@ def claim(
         if run_id is None and early:
             return "skipped"
         chosen = recipients(tenant, conversation, run.params["max_recipients"], before)
-        kept = [user for user in chosen if counts[user] < run.params["max_open_per_user"]]
-        reason = None if kept else "CAPPED" if chosen else "NO_RECIPIENT"
-        state = "SKIPPED" if reason else "DONE"
-        args = run.sql(subject=subject, episode=episode, status=state, reason=reason,
-                       recipients=kept, attempts=0, id=run_id, step=step)  # fmt: skip
-        if run_id is not None:
-            _sql(tenant, RETRY, args)
-        elif made := _sql(tenant, CLAIM, args):
-            run_id = made[0][0]
-        else:
-            return "skipped"  # otra pasada ya la tiene (o una ejecución abierta)
-        if run.mode == Mode.ON and kept:
-            tasks = create_automation_task(
-                tenant, rule_key=KEY, step=step, run_id=run_id, subject_id=subject,
-                recipients=kept, due_at=run.now,
-            )  # fmt: skip
-            _sql(tenant, TASKS, [[task.pk for task in tasks], run_id])
-        counts.update(kept)
-        return (reason or ("created" if run.mode == Mode.ON else "simulated")).lower()
+        return record(run, tenant, subject, run_id, episode, chosen, counts, step)
+
+
+def record(
+    run: Pass, tenant: TenantContext, subject: UUID, run_id: UUID | None, episode: Any,
+    chosen: list[UUID], counts: Counter[UUID], step: int,
+) -> str:  # fmt: skip
+    """En la transacción del sujeto: el tope por persona, la ejecución (reclamo `ON CONFLICT` o
+    reintento) y, en `ON`, sus tareas."""
+    kept = [user for user in chosen if counts[user] < run.params["max_open_per_user"]]
+    reason = None if kept else "CAPPED" if chosen else "NO_RECIPIENT"
+    state = "SKIPPED" if reason else "DONE"
+    args = run.sql(subject=subject, episode=episode, status=state, reason=reason,
+                   recipients=kept, attempts=0, id=run_id, step=step)  # fmt: skip
+    if run_id is not None:
+        _sql(tenant, RETRY, args)
+    elif made := _sql(tenant, CLAIM, args):
+        run_id = made[0][0]
+    else:
+        return "skipped"  # otra pasada ya la tiene (o una ejecución abierta)
+    if run.mode == Mode.ON and kept:
+        tasks = create_automation_task(
+            tenant, rule_key=run.key, step=step, run_id=run_id, subject_id=subject,
+            recipients=kept, due_at=run.now,
+        )  # fmt: skip
+        _sql(tenant, TASKS, [[task.pk for task in tasks], run_id])
+    counts.update(kept)
+    return (reason or ("created" if run.mode == Mode.ON else "simulated")).lower()
 
 
 def fail(
@@ -377,7 +405,7 @@ def fail(
     if getattr(error, "field", None) == "assigned_user_id":  # `BadReference` de las tareas
         reason = "MEMBER_INACTIVE"
     org, kind = str(run.ctx.organization_id), type(error).__name__
-    logger.warning("automations.subject_failed", organization_id=org, rule=KEY, error=kind)
+    logger.warning("automations.subject_failed", organization_id=org, rule=run.key, error=kind)
     try:
         with _timed(run.ctx) as tenant:
             if run_id is None:
@@ -387,10 +415,10 @@ def fail(
                 return "failed"
             done = _sql(tenant, FAIL, run.sql(reason=reason, id=run_id))
     except Exception:  # noqa: BLE001 — el siguiente barrido lo vuelve a ver
-        logger.error("automations.failure_not_recorded", organization_id=org, rule=KEY)
+        logger.error("automations.failure_not_recorded", organization_id=org, rule=run.key)
         return "failed"
     if done and done[0][0] == "DEAD":
-        logger.error("automations.run_dead", organization_id=org, rule=KEY, reason=reason)
+        logger.error("automations.run_dead", organization_id=org, rule=run.key, reason=reason)
         return "dead"
     return "failed"
 
@@ -399,7 +427,7 @@ def unclosed(run: Pass, run_id: UUID, error: Exception) -> str:
     """Un cierre que falla (p. ej., una tarea bloqueada) no suma intentos: se cuenta, deja un
     `ERROR` y la ejecución pasa detrás de las demás; la pasada siguiente lo reintenta."""
     org = str(run.ctx.organization_id)
-    logger.error("automations.close_failed", organization_id=org, rule=KEY,
+    logger.error("automations.close_failed", organization_id=org, rule=run.key,
                  error=type(error).__name__)  # fmt: skip
     with suppress(Exception), _timed(run.ctx) as tenant:
         _sql(tenant, BEHIND, run.sql(id=run_id))
@@ -416,7 +444,7 @@ def _work(run: Pass, work: list[tuple[str, Any, UUID, Any]], counts: Counter[UUI
         step = STEPS.get(kind)
         try:
             if step is not None:
-                outcome = claim(run, subject, run_id, counts, step)
+                outcome = run.claim(subject, run_id, counts, step)
             else:
                 outcome = close(run, subject, run_id, counts, kind)
         except Stopped:
@@ -433,24 +461,25 @@ def _work(run: Pass, work: list[tuple[str, Any, UUID, Any]], counts: Counter[UUI
 
 
 def _sweep(run: Pass) -> Counter[str]:
-    """Cierres, reintentos, escalados y avisos nuevos, con topes (§6): los reintentos, como mucho
-    la mitad; escalados y avisos se reparten el resto, primero los escalados."""
+    """Cierres, reintentos, pasos 2 y pasos 1 nuevos (`run.queries()`), con topes (§6): los
+    reintentos, como mucho la mitad; los pasos 2 y 1 se reparten el resto, primero los pasos 2."""
+    sql = run.queries()
     with tenant_scope(run.ctx) as tenant:
         hours = in_hours(run.now, ORG_TIMEZONE, run.params)
-        ended = _sql(tenant, CLOSABLE, run.sql(limit=MAX_PER_PASS))
+        ended = _sql(tenant, sql["ended"], run.sql(limit=MAX_PER_PASS))
         room = min(MAX_PER_PASS // 2, MAX_PER_PASS - len(ended))  # sitio a las nuevas
-        retries = _sql(tenant, RETRIES, run.sql(limit=room)) if hours and room > 0 else []
+        retries = _sql(tenant, sql["retries"], run.sql(limit=room)) if hours and room > 0 else []
         budget = MAX_PER_PASS - len(retries)
         new = hours and budget > 0
-        lifted = _sql(tenant, ESCALATIONS, run.sql(limit=budget + 1)) if new else []
+        lifted = _sql(tenant, sql["second"], run.sql(limit=budget + 1)) if new else []
         left = budget - min(len(lifted), budget)
-        fresh = _sql(tenant, CANDIDATES, run.sql(limit=left + 1)) if new else []
+        fresh = _sql(tenant, sql["first"], run.sql(limit=left + 1)) if new else []
         many = _sql(tenant, COUNT_OPEN, run.sql(many=MANY_OPEN))[0][0] > MANY_OPEN
         some = ended or retries or lifted or fresh
-        counts = Counter(dict(_sql(tenant, OPEN_PER_USER[run.mode], run.sql()) if some else []))
+        counts = Counter(dict(_sql(tenant, sql["per_user"], run.sql()) if some else []))
     if many:
         logger.warning("automations.many_open_runs", organization_id=str(run.ctx.organization_id),
-                       rule=KEY, above=MANY_OPEN)  # fmt: skip
+                       rule=run.key, above=MANY_OPEN)  # fmt: skip
     work = [("RESOLVED", r, s, None) for r, s, _ in ended]
     work += [(KINDS[step], r, s, None) for r, s, step in retries]
     work += [("escalate", None, s, e) for s, e in lifted[:budget]]
@@ -461,16 +490,18 @@ def _sweep(run: Pass) -> Counter[str]:
             made = _sql(tenant, STORM, run.sql())[0][0]
         if made >= 3 * MAX_PER_PASS:  # tres pasadas seguidas en el tope; nadie la apaga sola
             logger.error("automations.storm", organization_id=str(run.ctx.organization_id),
-                         rule=KEY, runs=made)  # fmt: skip
+                         rule=run.key, runs=made)  # fmt: skip
     return done
 
 
-def run_pass(ctx: TenantContext, rule: AutomationRule, now: dt.datetime) -> Counter[str]:
+def run_pass(
+    ctx: TenantContext, rule: AutomationRule, now: dt.datetime, kind: type[Pass] = Pass
+) -> Counter[str]:
     """Una pasada de la regla con el candado de sesión: en `SIMULATE` u `ON`, el barrido; en
     `OFF`, cierra sus ejecuciones abiertas (`RULE_CHANGED`) y cancela sus tareas."""
-    params = schema.validate(KEY, {**schema.defaults(KEY), **rule.params})
-    run = Pass(ctx, rule.pk, rule.mode, rule.version, params, now)
-    with _pass_lock(ctx) as held:
+    params = schema.validate(kind.key, {**schema.defaults(kind.key), **rule.params})
+    run = kind(ctx, rule.pk, rule.mode, rule.version, params, now)
+    with _pass_lock(ctx, run.lock()) as held:
         if not held:  # otra pasada de la regla, ahora
             return Counter(skipped_locked=1)
         if rule.mode != Mode.OFF:
@@ -480,14 +511,16 @@ def run_pass(ctx: TenantContext, rule: AutomationRule, now: dt.datetime) -> Coun
         return _work(run, [("RULE_CHANGED", r, s, None) for r, s in found], Counter())
 
 
-def evaluate(ctx: TenantContext) -> Counter[str]:
-    """Las reglas de la organización de `ctx` que se pueden ejecutar o retirar, una pasada cada
-    una."""
+def evaluate(ctx: TenantContext, kinds: tuple[type[Pass], ...] = (Pass,)) -> Counter[str]:
+    """Las reglas de `kinds` de la organización de `ctx` que se pueden ejecutar o retirar, una
+    pasada cada una; un log por regla."""
     with tenant_scope(ctx) as tenant:
-        rules = [rule for rule in runnable(tenant, off=True) if rule.key == KEY]
+        rules = {rule.key: rule for rule in runnable(tenant, off=True)}
         now = clock(tenant)
     done: Counter[str] = Counter()
-    for rule in rules:
-        done.update(run_pass(ctx, rule, now))
-    logger.info("automations.swept", organization_id=str(ctx.organization_id), rule=KEY, **done)
+    for kind in kinds:
+        found = run_pass(ctx, rules[kind.key], now, kind) if kind.key in rules else Counter()
+        logger.info("automations.swept", organization_id=str(ctx.organization_id),
+                    rule=kind.key, **found)  # fmt: skip
+        done.update(found)
     return done
