@@ -16,14 +16,14 @@ import type { Automations } from "@/lib/api/model";
 import { apiErrorKey } from "@/lib/api-errors";
 import type { ApiError } from "@/lib/http";
 
-import { AutomationRuleCard, Result, type Said, WHEN } from "./automation-rule";
+import { AutomationRuleCard, Result, type Said } from "./automation-rule";
+import { RunHistory, WHEN } from "./automation-runs";
 
 const [VIEW, MANAGE, KILL] = ["automations.view", "automations.manage", "automations.kill_switch"];
 const OUTLINE = "border-border min-h-11 border sm:min-h-9";
 
-// «Automatizaciones» (F11-08a, ADR-049): el interruptor de la organización y cada regla; el
-// historial y el resumen de SIMULATE llegan con F11-08a2 (#1225). Solo lee y cambia la
-// configuración: nada de aquí envía mensajes ni toca conversaciones, cotizaciones o ventas. Los
+// «Automatizaciones» (F11-08a, ADR-049): el interruptor de la organización, cada regla (con el
+// resumen de SIMULATE) y el historial (F11-08a2, #1225). Solo lee y cambia la configuración: nada de aquí envía mensajes ni toca conversaciones, cotizaciones o ventas. Los
 // roles son comodidad (la API decide): `view` lee, `kill_switch` o `manage` pausan, `manage` edita.
 export function AutomationsSettings() {
   const t = useTranslations("automations");
@@ -39,7 +39,8 @@ export function AutomationsSettings() {
     queryKey: key,
     queryFn: ({ signal }) => automationsRetrieve(slug, { signal }),
     enabled: view,
-    refetchOnWindowFocus: false, // releer al volver a la pestaña borraría lo que se está editando
+    // Releer al volver a la pestaña o al reconectar cambiaría la regla bajo lo que se edita.
+    ...{ refetchOnWindowFocus: false, refetchOnReconnect: false },
   });
   const [said, setSaid] = useState<Said>(null);
   const sending = useRef(false);
@@ -109,6 +110,7 @@ export function AutomationsSettings() {
         {data.rules.map((rule) => (
           <AutomationRuleCard key={rule.key} rule={rule} manage={manage} />
         ))}
+        <RunHistory />
       </>
     );
   } else if (query.isError && status !== 401) {
