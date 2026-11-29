@@ -150,7 +150,7 @@ export function AutomationRuleCard({ rule, manage }: { rule: AutomationRule; man
       <SimulateSummary rule={rule} />
       {manage ? (
         <form onSubmit={(event) => void save(event)} className="flex flex-col gap-4" noValidate>
-          <fieldset className="flex flex-col gap-2">
+          <fieldset disabled={busy} className="flex flex-col gap-2">
             <legend className="mb-1 text-sm font-medium">{t("mode.label")}</legend>
             {MODES.map((mode) => (
               <label key={mode} className="flex min-h-11 items-center gap-2 text-sm sm:min-h-8">
@@ -189,7 +189,7 @@ export function AutomationRuleCard({ rule, manage }: { rule: AutomationRule; man
               {t("on.required")}
             </p>
           ) : null}
-          <fieldset className="grid gap-3 sm:grid-cols-2">
+          <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">
             <legend className="mb-2 text-sm font-medium">{t("params.title")}</legend>
             {Object.entries(draft.params).map(([param, value]) =>
               param === "days" ? (

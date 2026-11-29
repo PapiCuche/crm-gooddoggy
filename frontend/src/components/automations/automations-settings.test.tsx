@@ -172,11 +172,15 @@ describe("Automatizaciones (F11-08a)", () => {
     const button = within(rule).getByRole("button", { name: "Guardar cambios" });
     fireEvent.click(button);
     fireEvent.click(button); // la segunda pulsación no es otra petición
+    // Mientras se guarda no se edita: lo tecleado entonces se perdería al llegar la respuesta.
+    expect(within(rule).getByLabelText(/Avisar tras/)).toBeDisabled();
+    expect(within(rule).getByRole("radio", { name: /^OFF/ })).toBeDisabled();
     expect(
       await within(rule).findByText("«Conversación sin responder» quedó guardada."),
     ).toBeVisible();
     expect(sent(api, PATCH)).toEqual([{ version: 3, params: { first_after_minutes: 30 } }]);
     expect(within(rule).getByLabelText(/Avisar tras/)).toHaveValue(30);
+    expect(within(rule).getByLabelText(/Avisar tras/)).toBeEnabled();
     stale = true;
     fireEvent.change(within(rule).getByLabelText(/Avisar tras/), { target: { value: "20" } });
     save(rule);
@@ -283,12 +287,14 @@ describe("Automatizaciones (F11-08a)", () => {
     const api = serve({ [GET]: () => ok(state({ ...simulating(2), version: version++ })) });
     show(ADMIN);
     const field = within(await card(RULE)).getByLabelText(/Avisar tras/);
+    expect(await screen.findByText("Todavía no hay ejecuciones.")).toBeVisible();
     fireEvent.change(field, { target: { value: "30" } });
     act(() => [false, true].forEach((focused) => focusManager.setFocused(focused)));
     act(() => [false, true].forEach((online) => onlineManager.setOnline(online)));
     await new Promise((done) => setTimeout(done, 50));
     focusManager.setFocused(undefined);
     expect(sent(api, GET)).toHaveLength(1);
+    expect(sent(api, RUNS)).toHaveLength(1); // el historial tampoco se relee
     expect(field).toHaveValue(30);
   });
 
@@ -334,10 +340,12 @@ describe("Automatizaciones: historial y resumen de SIMULATE (F11-08a2)", () => {
           run({ id: "r2", rule_key: "quote.no_response", mode: "ON", step: 2, subject: hidden }),
           run({ id: "r3", recipients: ["u2", "u3"] }),
           run({ id: "r4", status: "SKIPPED", reason: "CAPPED", recipients: [] }),
-          // No suman tareas: otra regla, ON, un fallo y una anterior a entrar en SIMULATE.
+          // Cerrada por el barrido: conserva a quién habría avisado y cuenta.
+          run({ id: "r9", status: "CLOSED", reason: "RESOLVED", recipients: ["u3"] }),
+          run({ id: "r8", status: "FAILED", reason: "DB_ERROR", recipients: [] }),
+          // No suman tareas: otra regla, ON y una anterior a entrar en SIMULATE.
           run({ id: "r6", rule_key: "quote.no_response", recipients: ["u3"] }),
           run({ id: "r7", mode: "ON", recipients: ["u3"], task_ids: ["t1"] }),
-          run({ id: "r8", status: "FAILED", reason: "DB_ERROR", recipients: ["u3"] }),
           run({ id: "r5", created_at: before, recipients: ["u3"] }),
         ],
         "c9",
@@ -357,14 +365,14 @@ describe("Automatizaciones: historial y resumen de SIMULATE (F11-08a2)", () => {
     expect(second).toHaveTextContent("Sin tareas · Para: Luis Paz");
     expect(fourth).toHaveTextContent("Omitida · tope de tareas abiertas");
     const summary = within(await card(RULE)).getByRole("heading", { name: SUMMARY }).parentElement!;
-    expect(summary).toHaveTextContent("Habría creado 3 tareas:");
+    expect(summary).toHaveTextContent("Habría creado 4 tareas:");
     expect(
       within(summary)
         .getAllByRole("listitem")
         .map((li) => li.textContent),
-    ).toEqual(["Luis Paz: 2 tareas", "Rosa Díaz: 1 tarea"]);
+    ).toEqual(["Luis Paz: 2 tareas", "Rosa Díaz: 2 tareas"]);
     // Quedan páginas, pero más antiguas que `simulate_since`: el cálculo ya está completo.
-    expect(summary).toHaveTextContent(/Según las 4 ejecuciones cargadas desde .+\.$/);
+    expect(summary).toHaveTextContent(/Según las 5 ejecuciones cargadas desde .+\.$/);
     expect(summary).not.toHaveTextContent("No es el total");
     expect(screen.getByRole("button", { name: "Cargar más" })).toBeVisible();
     expect(within(await card("Cotización sin respuesta")).queryByText(SUMMARY)).toBeNull();
@@ -392,7 +400,7 @@ describe("Automatizaciones: historial y resumen de SIMULATE (F11-08a2)", () => {
     const NEWEST = new Date(Date.now() - HOUR).toISOString();
     let down = true;
     const older = new Date(Date.now() - DAY).toISOString();
-    serve({
+    const api = serve({
       [GET]: ok(state(simulating(2))),
       [RUNS]: page([run({ created_at: NEWEST })], "c2"),
       [`${RUNS}&cursor=c2`]: () =>
@@ -410,8 +418,12 @@ describe("Automatizaciones: historial y resumen de SIMULATE (F11-08a2)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Algo salió mal de nuestro lado");
     expect(await items()).toHaveLength(1); // un fallo no borra lo cargado
     down = false;
-    fireEvent.click(screen.getByRole("button", { name: "Cargar más" }));
+    const asked = sent(api, `${RUNS}&cursor=c2`).length;
+    const more = screen.getByRole("button", { name: "Cargar más" });
+    fireEvent.click(more);
+    fireEvent.click(more); // la segunda pulsación no es otra petición
     await waitFor(async () => expect(await items()).toHaveLength(2));
+    expect(sent(api, `${RUNS}&cursor=c2`)).toHaveLength(asked + 1);
     expect(within(rule).getByText(/^Según las 2 ejecuciones cargadas desde/)).toBeVisible();
     expect(rule).not.toHaveTextContent("No es el total");
     expect(screen.queryByRole("button", { name: "Cargar más" })).toBeNull();

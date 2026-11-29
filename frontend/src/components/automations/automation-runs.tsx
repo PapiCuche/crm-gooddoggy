@@ -142,7 +142,7 @@ export function RunHistory() {
           variant="ghost"
           className={OUTLINE}
           aria-disabled={runs.isFetchingNextPage}
-          onClick={() => runs.isFetchingNextPage || void runs.fetchNextPage()}
+          onClick={() => void runs.fetchNextPage({ cancelRefetch: false })} // una sola a la vez
         >
           {runs.isFetchingNextPage ? t("loadingMore") : t("more")}
         </Button>
@@ -152,8 +152,10 @@ export function RunHistory() {
 }
 
 // En SIMULATE (ADR-049 E2): cuántas tareas habría creado y para quién desde que entró, contado
-// solo sobre las ejecuciones ya cargadas. Dice siempre sobre cuántas y desde cuándo: si quedan
-// páginas más antiguas que `simulate_since`, el cálculo empieza en la más antigua cargada.
+// solo sobre las ejecuciones ya cargadas. Suma los `recipients` de todas: el barrido pasa las
+// `DONE` a `CLOSED` y les deja los suyos, y las `SKIPPED`, `FAILED` o `DEAD` no tienen ninguno.
+// Dice siempre sobre cuántas y desde cuándo: si quedan páginas más nuevas que `simulate_since`
+// sin cargar más allá, el cálculo empieza en la más antigua cargada.
 export function SimulateSummary({ rule }: { rule: AutomationRule }) {
   const t = useTranslations("automations.summary");
   const format = useFormatter();
@@ -168,7 +170,7 @@ export function SimulateSummary({ rule }: { rule: AutomationRule }) {
   );
   const oldest = rows.at(-1)?.created_at;
   const partial = runs.hasNextPage && !!oldest && Date.parse(oldest) > start;
-  const who = people(mine.filter((run) => run.status === "DONE").flatMap((run) => run.recipients));
+  const who = people(mine.flatMap((run) => run.recipients));
   const total = who.reduce((sum, one) => sum + one.count, 0);
   return (
     <div className="border-border flex flex-col gap-1.5 rounded-lg border p-3 text-sm">
