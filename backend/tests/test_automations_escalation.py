@@ -430,3 +430,27 @@ def test_a_step_one_without_anyone_is_tried_again_the_next_pass(w: NS, migrator:
     assert tick(w, org=w.b) == Counter(no_recipient=1)
     give(w.b, w.m_luis, {"conversations.view": "ORGANIZATION", "conversations.assign": None})
     assert tick(w, org=w.b, minutes=1) == Counter(simulated=1)  # la espera es solo del paso 2
+
+
+def test_a_step_two_retry_that_no_longer_applies_gives_up_its_turn(
+    w: NS, migrator: DB, monkeypatch: MP
+) -> None:
+    migrator.execute(SUPERVISOR, [w.m["sam"]])
+    migrator.execute("UPDATE automation_rules SET params = '{\"max_open_per_user\": 1}'")
+    held, capped = (waiting(w, assigned_user_id=w.vera.pk, assigned_team_id=w.team)
+                    for _ in range(2))  # fmt: skip
+    assert tick(w) == Counter(simulated=1, capped=1)
+    migrator.execute(  # un paso 2 `CAPPED` de su episodio, el reintento más antiguo
+        "INSERT INTO automation_runs (organization_id, rule_id, rule_version, rule_key,"
+        " subject_type, subject_id, episode_at, step, mode, status, reason, updated_at)"
+        " SELECT organization_id, rule_id, 1, rule_key, subject_type, subject_id, episode_at, 2,"
+        " mode, 'SKIPPED', 'CAPPED', %s FROM automation_runs WHERE subject_id = %s",
+        [w.clock[0] - dt.timedelta(hours=1), held],
+    )  # fmt: skip
+    rewait(w, held, w.clock[0] + dt.timedelta(minutes=1))  # y la espera volvió a empezar
+    migrator.execute("UPDATE automation_rules SET params = '{\"max_open_per_user\": 2}'")
+    monkeypatch.setattr(sweep, "MAX_PER_PASS", 2)  # un solo turno de reintento por pasada
+    assert tick(w, minutes=2) == Counter(step2_skipped=1)  # no escala y pasa detrás
+    assert tick(w, minutes=1) == Counter(simulated=1)  # el reintento del paso 1 sí corre
+    assert {r[0]: r[3:5] for r in steps(migrator)} == {held: ("SKIPPED", "CAPPED")}
+    assert {r[0]: r[3] for r in steps(migrator, 1)} == {held: "DONE", capped: "DONE"}

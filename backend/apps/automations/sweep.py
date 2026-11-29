@@ -340,8 +340,10 @@ def claim(
         elif (found := _sql(tenant, STEP_ONE, run.sql(subject=subject))) and waiting <= found[0][1]:
             before, done_at, episode = found[0]
             early = done_at > run.sql()["escalate"]
-        else:
-            return "skipped"  # sin paso 1 `DONE` abierto, o la espera empezó después: no escala
+        else:  # sin paso 1 `DONE` abierto, o la espera empezó después: no escala
+            if run_id is not None:  # un reintento pasa detrás de los demás (no se queda el turno)
+                _sql(tenant, BEHIND, run.sql(id=run_id))
+            return "skipped"
         if run_id is None and early:
             return "skipped"
         chosen = recipients(tenant, conversation, run.params["max_recipients"], before)
