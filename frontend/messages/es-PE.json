@@ -3620,6 +3620,45 @@
     "saved": "«{name}» quedó guardada.",
     "unchanged": "No hay cambios que guardar.",
     "readOnly": "Solo lectura: cambiarla pide el permiso de gestionar las automatizaciones.",
+    "changed": "Esta regla cambió desde que empezaste a editarla y tus cambios siguen sin guardar. Carga la versión actual para revisarla.",
+    "reload": "Cargar la versión actual",
+    "summary": {
+      "title": "Lo que habría hecho en SIMULATE",
+      "tasks": "{count, plural, =0 {No habría creado tareas.} one {Habría creado # tarea:} other {Habría creado # tareas:}}",
+      "count": "{count, plural, one {# tarea} other {# tareas}}",
+      "someone": "Persona {n}",
+      "coverage": "Según {runs, plural, one {la # ejecución cargada} other {las # ejecuciones cargadas}} desde {at}.",
+      "partial": "No es el total: «Cargar más» en el historial amplía el cálculo."
+    },
+    "history": {
+      "title": "Historial",
+      "loading": "Cargando el historial…",
+      "empty": "Todavía no hay ejecuciones.",
+      "more": "Cargar más",
+      "loadingMore": "Cargando…",
+      "step": { "1": "Aviso", "2": "Escalado" },
+      "status": {
+        "DONE": "Hecha",
+        "SKIPPED": "Omitida",
+        "FAILED": "Fallida",
+        "DEAD": "Descartada",
+        "CLOSED": "Cerrada"
+      },
+      "reason": {
+        "NO_RECIPIENT": "sin destinatario",
+        "MEMBER_INACTIVE": "persona inactiva",
+        "CAPPED": "tope de tareas abiertas",
+        "LOCK_TIMEOUT": "espera de bloqueo agotada",
+        "DB_ERROR": "error de base de datos",
+        "RESOLVED": "resuelta"
+      },
+      "subject": { "conversation": "Conversación {number}", "quote": "Cotización {number}" },
+      "noAccess": "sin acceso",
+      "tasks": "{count, plural, =0 {Sin tareas} one {# tarea creada} other {# tareas creadas}}",
+      "would": "{count, plural, =0 {No habría creado tareas} one {Habría creado # tarea} other {Habría creado # tareas}}",
+      "for": "Para: {people}",
+      "people": "{count, plural, one {# persona} other {# personas}}"
+    },
     "errors": {
       "SIMULATION_TOO_SHORT": "La API rechazó ON: la regla todavía no lleva 7 días seguidos en SIMULATE. No cambió nada.",
       "STALE_VERSION": "Otra persona cambió esta regla. Cargamos la versión actual: revisa y repite el cambio.",
