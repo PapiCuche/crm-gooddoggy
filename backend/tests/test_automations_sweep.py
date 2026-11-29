@@ -67,6 +67,12 @@ def events(caplog: pytest.LogCaptureFixture, name: str) -> list[dict[str, Any]]:
     return [r.msg for r in caplog.records if isinstance(r.msg, dict) and r.msg["event"] == name]
 
 
+@pytest.fixture(autouse=True)
+def step_one_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F11-06: estas pruebas son del paso 1; el paso 2, en `test_automations_escalation.py`."""
+    monkeypatch.setattr(sweep, "ESCALATIONS", "SELECT NULL, NULL WHERE false")
+
+
 @pytest.fixture
 def w(crm: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """`crm` (ana Owner, vera Vendedora y sam Supervisor, en «ventas»), cuentas y la regla en A."""
