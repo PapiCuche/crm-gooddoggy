@@ -166,15 +166,16 @@ def resume(ctx: TenantContext) -> bool:
     return _switch(ctx, False, "automation.resumed")
 
 
-def runnable(ctx: TenantContext) -> list[AutomationRule]:
+def runnable(ctx: TenantContext, *, off: bool = False) -> list[AutomationRule]:
     """Las reglas que un barrido puede ejecutar ahora (§7): ninguna con `AUTOMATIONS_ENABLED`
     apagado o la organización pausada; si no, las que están en `SIMULATE` u `ON` (sin fila,
-    `OFF`). Sin permisos de persona: la llama el sistema, bajo RLS."""
+    `OFF`) y, con `off`, también las que tienen fila en `OFF` (para cerrar lo que dejaron
+    abierto, F11-05b). Sin permisos de persona: la llama el sistema, bajo RLS."""
     alias = require_scope(ctx)
     if not globally_on() or AutomationSwitch.objects.using(alias).filter(paused=True).exists():
         return []
     return list(
         AutomationRule.objects.using(alias)
-        .filter(mode__in=(Mode.SIMULATE, Mode.ON))
+        .filter(mode__in=(Mode.SIMULATE, Mode.ON, *((Mode.OFF,) if off else ())))
         .order_by("key")
     )

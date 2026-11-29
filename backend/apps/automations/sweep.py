@@ -1,19 +1,23 @@
-"""El barrido de «Conversación sin respuesta», paso 1 (F11-05a; ADR-049 §3, §5-§7), como `SYSTEM`
-bajo RLS: cierra, reintenta y reclama, en horario; cada sujeto en su transacción, releída su fila y
-otra vez los interruptores. `episode_at` = el mayor entre `awaiting_reply_since` y el último
-`closed_at`: con `automation_runs_open_uq`, los casos a) y b) no abren otra ejecución. `SIMULATE` no
-crea tareas; `ON`, F11-05b (#1216). Horario en `America/Lima` (aún sin `Organization.timezone`)."""
+"""El barrido de «Conversación sin respuesta», paso 1 (F11-05a y F11-05b; ADR-049 §3, §5-§7),
+como `SYSTEM` bajo RLS: cierra, reintenta y reclama, en horario; cada sujeto en su transacción,
+releída su fila y otra vez los interruptores. Una pasada por organización y regla a la vez: candado
+consultivo de sesión durante toda la pasada. `episode_at` = el mayor entre `awaiting_reply_since` y
+el último `closed_at`: con `automation_runs_open_uq`, los casos a) y b) no abren otra ejecución.
+`SIMULATE` no crea tareas; `ON` crea la del paso 1 en la transacción del reclamo y el cierre la
+cancela si nadie la cambió. Con la regla en `OFF`, sus ejecuciones abiertas se cierran
+(`RULE_CHANGED`). Horario en `America/Lima` (aún sin `Organization.timezone`)."""
 
 import datetime as dt
 import time
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import connections
 
 from apps.access.catalog import Scope
@@ -24,6 +28,7 @@ from apps.automations.commands import runnable
 from apps.automations.models import AutomationRule, Mode
 from apps.conversations.models import Conversation
 from apps.organizations.models import TeamMember
+from apps.tasks.automation import cancel_automation_task, create_automation_task
 from core.observability.logging import get_logger
 from core.tenancy.context import ActorType, TenantContext
 from core.tenancy.scope import require_scope, tenant_scope
@@ -33,8 +38,14 @@ KEY = schema.CONVERSATION_UNANSWERED
 MAX_PER_PASS, RUN_SECONDS = 100, 60.0  # por pasada, organización y regla (§6)
 ORG_TIMEZONE = "America/Lima"  # ADR-049 §5, por omisión; ver el docstring
 USER = "membership__user_id"
-LOCK = "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))"
-RETRYABLE, OPEN = ["SKIPPED", "FAILED"], ["DONE", "SKIPPED", "FAILED", "DEAD"]
+LOCK, UNLOCK = (f"SELECT pg_{verb}(hashtextextended(%s, 0))"
+                for verb in ("try_advisory_lock", "advisory_unlock"))  # fmt: skip
+HOLDS = (  # ¿esta sesión aún tiene el candado de la pasada? (una conexión nueva, no)
+    "SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE l.locktype = 'advisory' AND l.granted"
+    " AND l.pid = pg_backend_pid() AND l.objsubid = 1 AND l.classid = ((k >> 32) & 4294967295)::oid"
+    " AND l.objid = (k & 4294967295)::oid) FROM hashtextextended(%s, 0) k"
+)
+OPEN, MANY_OPEN = ["DONE", "SKIPPED", "FAILED", "DEAD"], 10_000
 CANDIDATES = (  # esperan desde antes del corte, sin ejecución abierta en este modo
     "SELECT c.id, greatest(c.awaiting_reply_since, (SELECT max(r.closed_at) FROM automation_runs r"
     " WHERE r.organization_id = c.organization_id AND r.rule_id = %(rule)s"
@@ -45,19 +56,43 @@ CANDIDATES = (  # esperan desde antes del corte, sin ejecución abierta en este 
     " AND r.subject_id = c.id AND r.step = 1 AND (r.mode = %(mode)s AND r.status <> 'CLOSED'"
     " OR r.closed_at > %(cutoff)s)) ORDER BY c.awaiting_reply_since, c.id LIMIT %(limit)s"
 )
-PENDING = (  # primero las que cerrar (cualquier modo); luego reintentos (este modo), en rotación
-    "SELECT r.id, c.id, c.awaiting_reply_since IS NULL FROM automation_runs r JOIN conversations c"
-    " ON c.organization_id = r.organization_id AND c.id = r.subject_id"
-    " WHERE r.organization_id = %(org)s AND r.rule_id = %(rule)s AND r.step = 1"
-    " AND r.status <> 'CLOSED' AND (c.awaiting_reply_since IS NULL OR (%(hours)s"
-    " AND r.mode = %(mode)s AND (r.status = 'SKIPPED' OR (r.status = 'FAILED'"
-    " AND r.updated_at <= %(now)s - make_interval(mins => (2 ^ r.attempts)::int)))))"
-    " ORDER BY c.awaiting_reply_since IS NOT NULL, r.updated_at, r.id LIMIT %(limit)s"
+SUBJECT = (  # las ejecuciones abiertas y su conversación (cualquier modo)
+    "SELECT r.id, c.id FROM automation_runs r JOIN conversations c ON c.organization_id ="
+    " r.organization_id AND c.id = r.subject_id WHERE r.organization_id = %(org)s"
+    " AND r.rule_id = %(rule)s AND r.step = 1"
 )
-OPEN_PER_USER = (
-    "SELECT u, count(*) FROM automation_runs r, unnest(r.recipients) u WHERE r.organization_id ="
-    " %(org)s AND r.rule_id = %(rule)s AND r.mode = %(mode)s AND r.status = 'DONE' GROUP BY u"
+CLOSABLE = SUBJECT + (
+    " AND r.status <> 'CLOSED' AND c.awaiting_reply_since IS NULL ORDER BY r.updated_at, r.id"
+    " LIMIT %(limit)s"
 )
+BACKOFF = (  # §6: `FAILED`, solo pasados `2^attempts` minutos
+    " AND r.mode = %(mode)s AND (r.status = 'SKIPPED' OR r.status = 'FAILED'"
+    " AND r.updated_at <= %(now)s - make_interval(mins => (2 ^ r.attempts)::int))"
+)
+RETRIES = (
+    SUBJECT
+    + BACKOFF
+    + (  # usa `automation_runs_retry_idx` (0003)
+        " AND r.status IN ('SKIPPED', 'FAILED') AND c.awaiting_reply_since IS NOT NULL"
+        " ORDER BY r.updated_at, r.id LIMIT %(limit)s"
+    )
+)
+RETIRE = (  # regla en `OFF`: todas sus ejecuciones abiertas
+    "SELECT id, subject_id FROM automation_runs WHERE organization_id = %(org)s"
+    " AND rule_id = %(rule)s AND status <> 'CLOSED' ORDER BY updated_at, id LIMIT %(limit)s"
+)
+COUNT_OPEN = (  # acotado: como mucho `MANY_OPEN + 1` filas del índice parcial
+    "SELECT count(*) FROM (SELECT 1 FROM automation_runs WHERE organization_id = %(org)s"
+    " AND rule_id = %(rule)s AND status <> 'CLOSED' LIMIT %(many)s + 1) o"
+)
+OPEN_PER_USER = {  # SIMULATE: ejecuciones `DONE`; ON: tareas automáticas abiertas (de conversación)
+    "SIMULATE": "SELECT u, count(*) FROM automation_runs r, unnest(r.recipients) u WHERE"
+    " r.organization_id = %(org)s AND r.rule_id = %(rule)s AND r.mode = %(mode)s"
+    " AND r.status = 'DONE' GROUP BY u",
+    "ON": "SELECT assigned_user_id, count(*) FROM tasks WHERE organization_id = %(org)s"
+    " AND source = 'AUTOMATION' AND conversation_id IS NOT NULL AND deleted_at IS NULL"
+    " AND status IN ('PENDING', 'IN_PROGRESS') GROUP BY 1",
+}
 LAST_CLOSED = (
     "SELECT max(closed_at) FROM automation_runs WHERE organization_id = %(org)s"
     " AND rule_id = %(rule)s AND subject_id = %(subject)s AND step = 1"
@@ -70,21 +105,27 @@ CLAIM = (
     " ON CONFLICT DO NOTHING RETURNING id"
 )
 LOCK_RUN = (
-    "SELECT status, recipients, mode FROM automation_runs WHERE id = %s AND status = ANY(%s)"
-    " FOR UPDATE SKIP LOCKED"
+    "SELECT status, recipients, mode, task_ids FROM automation_runs WHERE id = %s"
+    " AND status = ANY(%s) FOR UPDATE SKIP LOCKED"
 )
+BY_ID = "SELECT 1 FROM automation_runs r WHERE r.id = %(id)s"
+LOCK_RETRY = BY_ID + BACKOFF + " FOR UPDATE SKIP LOCKED"
 RETRY = (
     "UPDATE automation_runs SET status = %(status)s, reason = %(reason)s, recipients ="
     " %(recipients)s, rule_version = %(version)s, updated_at = %(now)s WHERE id = %(id)s"
 )
+TASKS = "UPDATE automation_runs SET task_ids = %s WHERE id = %s"
 CLOSE = (
-    "UPDATE automation_runs SET status = 'CLOSED', reason = 'RESOLVED', closed_at = %(now)s,"
+    "UPDATE automation_runs SET status = 'CLOSED', reason = %(reason)s, closed_at = %(now)s,"
     " updated_at = %(now)s WHERE id = %(id)s"
 )
 FAIL = (
     "UPDATE automation_runs SET attempts = attempts + 1, status = CASE WHEN attempts + 1 >= 3"
     " THEN 'DEAD' ELSE 'FAILED' END, reason = %(reason)s, updated_at = %(now)s"  # §6
     " WHERE id = %(id)s AND status IN ('FAILED', 'SKIPPED') RETURNING status"
+)
+BEHIND = (  # un cierre que falla pasa detrás de los demás: no los deja sin turno
+    "UPDATE automation_runs SET updated_at = %(now)s WHERE id = %(id)s AND status <> 'CLOSED'"
 )
 STORM = (
     "SELECT count(*) FROM automation_runs WHERE organization_id = %(org)s AND rule_id = %(rule)s"
@@ -169,34 +210,82 @@ def recipients(ctx: TenantContext, conversation: Conversation, limit: int) -> li
     return seeing([user for user, _ in holders(ctx, "conversations.assign")])
 
 
+def _lock_key(ctx: TenantContext) -> str:
+    return f"automations:{ctx.organization_id}:{KEY}"
+
+
+@contextmanager
+def _pass_lock(ctx: TenantContext) -> Iterator[bool]:
+    """El candado consultivo de sesión de la pasada (§6), en la conexión `default`: dos pasadas a
+    la vez, una reentrega o un beat solapado salen con `skipped_locked`. Se suelta al salir, también
+    con un error; si no se puede soltar, se cierra la conexión (la base suelta sus candados)."""
+    held = False
+    try:
+        with tenant_scope(ctx) as tenant:
+            held = _sql(tenant, LOCK, [_lock_key(ctx)])[0][0] is True
+        yield held
+    finally:
+        if held:
+            db = connections["default"]
+            with suppress(Exception), db.cursor() as cursor:
+                cursor.execute(UNLOCK, [_lock_key(ctx)])
+                held = cursor.fetchone()[0] is not True
+            if held:
+                db.close()
+
+
+@contextmanager
+def _timed(ctx: TenantContext) -> Iterator[TenantContext]:
+    """Una transacción con `lock_timeout` de 5 s: ninguna espera sin fin a una fila bloqueada."""
+    with tenant_scope(ctx) as tenant:
+        _sql(tenant, "SELECT set_config('lock_timeout', '5s', true)", [])
+        yield tenant
+
+
 @contextmanager
 def _subject(run: Pass) -> Iterator[TenantContext]:
-    """La transacción de un sujeto: `lock_timeout` y, otra vez, los interruptores y la regla."""
-    with tenant_scope(run.ctx) as tenant:
-        _sql(tenant, "SELECT set_config('lock_timeout', '5s', true)", [])
+    """La transacción de un sujeto: `lock_timeout`, el candado de la pasada y, otra vez, los
+    interruptores y la regla."""
+    with _timed(run.ctx) as tenant:
+        if not _sql(tenant, HOLDS, [_lock_key(run.ctx)])[0][0]:
+            raise Stopped  # otra conexión: otra pasada podría tenerlo ya
         if not any((r.pk, r.mode, r.version) == (run.rule, run.mode, run.version)
-                   for r in runnable(tenant)):  # fmt: skip
+                   for r in runnable(tenant, off=True)):  # fmt: skip
             raise Stopped
         yield tenant
 
 
-def close(run: Pass, subject: UUID, run_id: UUID | None, counts: Counter[UUID]) -> str:
-    """Cierra la ejecución si la conversación, releída, ya no espera; libera el tope por persona."""
+def close(
+    run: Pass, subject: UUID, run_id: UUID, counts: Counter[UUID], reason: str = "RESOLVED"
+) -> str:
+    """Cierra la ejecución si la conversación, releída, ya no espera (`RESOLVED`) o si la regla
+    está en `OFF` (`RULE_CHANGED`), y cancela sus tareas abiertas que nadie cambió (versión 1)."""
     with _subject(run) as tenant:
         locked = _sql(tenant, LOCK_RUN, [run_id, OPEN])
         found = Conversation.objects.using(require_scope(tenant)).filter(pk=subject)
-        if not locked or found.filter(awaiting_reply_since__isnull=False).exists():
+        if (
+            not locked
+            or reason == "RESOLVED"
+            and found.filter(awaiting_reply_since__isnull=False).exists()
+        ):
             return "skipped"
-        _sql(tenant, CLOSE, run.sql(id=run_id))
-    if (locked[0][0], locked[0][2]) == ("DONE", run.mode):
-        counts.subtract(locked[0][1])
-    return "closed"
+        for task in locked[0][3]:  # solo en `ON` (CHECK `simulated_ck`)
+            with suppress(ObjectDoesNotExist):  # borrada: no queda nada que cancelar
+                cancel_automation_task(
+                    tenant, task_id=task, version=1, rule_key=KEY, subject_id=subject,
+                    reason=reason, run_id=run_id,
+                )  # fmt: skip
+        _sql(tenant, CLOSE, run.sql(id=run_id, reason=reason))
+    if (locked[0][0], locked[0][2], run.mode) == ("DONE", Mode.SIMULATE, Mode.SIMULATE):
+        counts.subtract(locked[0][1])  # en `ON` cuenta las tareas: lo recuenta la pasada siguiente
+    return "closed" if reason == "RESOLVED" else "retired"
 
 
 def claim(run: Pass, subject: UUID, run_id: UUID | None, counts: Counter[UUID]) -> str:
-    """Reclama o reintenta el aviso de una conversación que sigue esperando (sin tareas)."""
+    """Reclama o reintenta el aviso de una conversación que sigue esperando; en `ON`, con sus
+    tareas en la misma transacción (si algo falla, no queda ninguna de las dos)."""
     with _subject(run) as tenant:
-        if run_id is not None and not _sql(tenant, LOCK_RUN, [run_id, RETRYABLE]):
+        if run_id is not None and not _sql(tenant, LOCK_RETRY, run.sql(id=run_id)):
             return "skipped"
         rows = Conversation.objects.using(require_scope(tenant)).filter(pk=subject)
         conversation = rows.first()  # la fila de ahora, no la de la selección
@@ -213,20 +302,30 @@ def claim(run: Pass, subject: UUID, run_id: UUID | None, counts: Counter[UUID]) 
                        reason=reason, recipients=kept, attempts=0, id=run_id)  # fmt: skip
         if run_id is not None:
             _sql(tenant, RETRY, args)
-        elif not _sql(tenant, CLAIM, args):
+        elif made := _sql(tenant, CLAIM, args):
+            run_id = made[0][0]
+        else:
             return "skipped"  # otra pasada ya la tiene (o una ejecución abierta)
+        if run.mode == Mode.ON and kept:
+            tasks = create_automation_task(
+                tenant, rule_key=KEY, step=1, run_id=run_id, subject_id=subject,
+                recipients=kept, due_at=run.now,
+            )  # fmt: skip
+            _sql(tenant, TASKS, [[task.pk for task in tasks], run_id])
         counts.update(kept)
-        return (reason or "simulated").lower()
+        return (reason or ("created" if run.mode == Mode.ON else "simulated")).lower()
 
 
 def fail(run: Pass, subject: UUID, run_id: UUID | None, episode: Any, error: Exception) -> str:
     """Anota el fallo en otra transacción: `FAILED` con `attempts + 1`, y `DEAD` al tercero."""
     cause = error.__cause__ or error
     reason = "LOCK_TIMEOUT" if getattr(cause, "sqlstate", None) == "55P03" else "DB_ERROR"
+    if getattr(error, "field", None) == "assigned_user_id":  # `BadReference` de las tareas
+        reason = "MEMBER_INACTIVE"
     org, kind = str(run.ctx.organization_id), type(error).__name__
     logger.warning("automations.subject_failed", organization_id=org, rule=KEY, error=kind)
     try:
-        with tenant_scope(run.ctx) as tenant:
+        with _timed(run.ctx) as tenant:
             if run_id is None:
                 _sql(tenant, CLAIM, run.sql(subject=subject, episode=episode, status="FAILED",
                                             reason=reason, recipients=[], attempts=1))  # fmt: skip
@@ -241,56 +340,95 @@ def fail(run: Pass, subject: UUID, run_id: UUID | None, episode: Any, error: Exc
     return "failed"
 
 
-def run_pass(ctx: TenantContext, rule: AutomationRule, now: dt.datetime) -> Counter[str]:
-    """Una pasada de la regla en `SIMULATE`: cierres, reintentos y avisos nuevos, con topes."""
-    params = schema.validate(KEY, {**schema.defaults(KEY), **rule.params})
-    run = Pass(ctx, rule.pk, rule.mode, rule.version, params, now)
-    with tenant_scope(ctx) as tenant:
-        lock = f"automations:{ctx.organization_id}:{KEY}"
-        if not _sql(tenant, LOCK, [lock])[0][0]:  # otra pasada selecciona ahora
-            return Counter(skipped_locked=1)
-        hours = in_hours(now, ORG_TIMEZONE, params)
-        pending = _sql(tenant, PENDING, run.sql(hours=hours, limit=MAX_PER_PASS))
-        retries = [row for row in pending if not row[2]][: MAX_PER_PASS // 2]  # sitio a nuevas
-        pending, budget = [row for row in pending if row[2]] + retries, MAX_PER_PASS - len(retries)
-        fresh = _sql(tenant, CANDIDATES, run.sql(limit=budget + 1)) if hours and budget > 0 else []
-        counts = Counter(dict(_sql(tenant, OPEN_PER_USER, run.sql()) if pending or fresh else []))
-    work = [(r, s, None, end) for r, s, end in pending]
-    work += [(None, s, episode, False) for s, episode in fresh[:budget]]
+def unclosed(run: Pass, run_id: UUID, error: Exception) -> str:
+    """Un cierre que falla (p. ej., una tarea bloqueada) no suma intentos: se cuenta, deja un
+    `ERROR` y la ejecución pasa detrás de las demás; la pasada siguiente lo reintenta."""
+    org = str(run.ctx.organization_id)
+    logger.error("automations.close_failed", organization_id=org, rule=KEY,
+                 error=type(error).__name__)  # fmt: skip
+    with suppress(Exception), _timed(run.ctx) as tenant:
+        _sql(tenant, BEHIND, run.sql(id=run_id))
+    return "close_failed"
+
+
+def _work(run: Pass, work: list[tuple[str, Any, UUID, Any]], counts: Counter[UUID]) -> Counter[str]:
     done: Counter[str] = Counter()
     started = time.monotonic()
-    for run_id, subject, episode, ended in work:
+    for kind, run_id, subject, episode in work:
         if time.monotonic() - started > RUN_SECONDS:
             done["timeout"] += 1
             break
         try:
-            outcome = (close if ended else claim)(run, subject, run_id, counts)
+            if kind == "claim":
+                outcome = claim(run, subject, run_id, counts)
+            else:
+                outcome = close(run, subject, run_id, counts, kind)
         except Stopped:
             done["stopped"] += 1
             break
         except Exception as error:  # noqa: BLE001 — un sujeto no detiene el resto
-            outcome = fail(run, subject, run_id, episode, error)
+            claimed = kind == "claim"
+            outcome = (
+                fail(run, subject, run_id, episode, error)
+                if claimed
+                else unclosed(run, run_id, error)
+            )
         done[outcome] += 1
-    if hours and len(fresh) > budget:
-        done["capped_pass"] += 1
-        with tenant_scope(ctx) as tenant:
-            made = _sql(tenant, STORM, run.sql())[0][0]
-        if made >= 3 * MAX_PER_PASS:  # tres pasadas seguidas en el tope; nadie la apaga sola
-            logger.error("automations.storm", organization_id=str(ctx.organization_id), rule=KEY,
-                         runs=made)  # fmt: skip
     return done
 
 
+def _sweep(run: Pass) -> Counter[str]:
+    """Cierres, reintentos y avisos nuevos, con topes (§6)."""
+    with tenant_scope(run.ctx) as tenant:
+        hours = in_hours(run.now, ORG_TIMEZONE, run.params)
+        ended = _sql(tenant, CLOSABLE, run.sql(limit=MAX_PER_PASS))
+        room = min(MAX_PER_PASS // 2, MAX_PER_PASS - len(ended))  # sitio a las nuevas
+        retries = _sql(tenant, RETRIES, run.sql(limit=room)) if hours and room > 0 else []
+        budget = MAX_PER_PASS - len(retries)
+        fresh = _sql(tenant, CANDIDATES, run.sql(limit=budget + 1)) if hours and budget > 0 else []
+        many = _sql(tenant, COUNT_OPEN, run.sql(many=MANY_OPEN))[0][0] > MANY_OPEN
+        some = ended or retries or fresh
+        counts = Counter(dict(_sql(tenant, OPEN_PER_USER[run.mode], run.sql()) if some else []))
+    if many:
+        logger.warning("automations.many_open_runs", organization_id=str(run.ctx.organization_id),
+                       rule=KEY, above=MANY_OPEN)  # fmt: skip
+    work = [("RESOLVED", r, s, None) for r, s in ended] + [
+        ("claim", r, s, None) for r, s in retries
+    ]
+    done = _work(run, work + [("claim", None, s, e) for s, e in fresh[:budget]], counts)
+    if hours and len(fresh) > budget:
+        done["capped_pass"] += 1
+        with tenant_scope(run.ctx) as tenant:
+            made = _sql(tenant, STORM, run.sql())[0][0]
+        if made >= 3 * MAX_PER_PASS:  # tres pasadas seguidas en el tope; nadie la apaga sola
+            logger.error("automations.storm", organization_id=str(run.ctx.organization_id),
+                         rule=KEY, runs=made)  # fmt: skip
+    return done
+
+
+def run_pass(ctx: TenantContext, rule: AutomationRule, now: dt.datetime) -> Counter[str]:
+    """Una pasada de la regla con el candado de sesión: en `SIMULATE` u `ON`, el barrido; en
+    `OFF`, cierra sus ejecuciones abiertas (`RULE_CHANGED`) y cancela sus tareas."""
+    params = schema.validate(KEY, {**schema.defaults(KEY), **rule.params})
+    run = Pass(ctx, rule.pk, rule.mode, rule.version, params, now)
+    with _pass_lock(ctx) as held:
+        if not held:  # otra pasada de la regla, ahora
+            return Counter(skipped_locked=1)
+        if rule.mode != Mode.OFF:
+            return _sweep(run)
+        with tenant_scope(ctx) as tenant:
+            found = _sql(tenant, RETIRE, run.sql(limit=MAX_PER_PASS))
+        return _work(run, [("RULE_CHANGED", r, s, None) for r, s in found], Counter())
+
+
 def evaluate(ctx: TenantContext) -> Counter[str]:
-    """Las reglas que se pueden ejecutar ahora en la organización de `ctx`, una pasada cada una."""
+    """Las reglas de la organización de `ctx` que se pueden ejecutar o retirar, una pasada cada
+    una."""
     with tenant_scope(ctx) as tenant:
-        rules = [rule for rule in runnable(tenant) if rule.key == KEY]
+        rules = [rule for rule in runnable(tenant, off=True) if rule.key == KEY]
         now = clock(tenant)
     done: Counter[str] = Counter()
     for rule in rules:
-        if rule.mode != Mode.SIMULATE:
-            done["on_pending"] += 1  # crear tareas en `ON` es de F11-05b (#1216)
-            continue
         done.update(run_pass(ctx, rule, now))
     logger.info("automations.swept", organization_id=str(ctx.organization_id), rule=KEY, **done)
     return done
