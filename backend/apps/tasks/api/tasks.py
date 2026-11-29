@@ -7,11 +7,14 @@ se bloquea (`FOR NO KEY UPDATE`) al decidir el alcance y las escrituras responde
 
 El contacto sale con `id` y `display_name`, y el nombre solo si quien consulta puede ver ese
 contacto (`contacts.view` y su alcance); si no, `display_name` es `null`: tener las tareas de otro
-no da sus clientes. Al crear, el contacto y la oportunidad han de estar en el alcance de
-`contacts.view` y `opportunities.view` de quien crea (y la oportunidad, ser del contacto): si no,
-el mismo 400 que para uno que no existe. Borrar no exige versión y repetirlo es un 404 (no es
-idempotente). Los filtros de la lista no usan la zona horaria: «de hoy» o «próximas» son
-`due_from` y `due_to` (instantes con zona) que calcula el cliente, y «vencidas» es `overdue`."""
+no da sus clientes. Lo mismo con la conversación y la cotización de una tarea (`conversation_id`,
+`quote_id`, F11-08b): el id solo si `conversations.view` o `quotes.view` de quien consulta, con su
+alcance, la cubre; si no, `null`, igual que sin vínculo. Al crear, el contacto y la oportunidad
+han de estar en el alcance de `contacts.view` y `opportunities.view` de quien crea (y la
+oportunidad, ser del contacto): si no, el mismo 400 que para uno que no existe. Borrar no exige
+versión y repetirlo es un 404 (no es idempotente). Los filtros de la lista no usan la zona
+horaria: «de hoy» o «próximas» son `due_from` y `due_to` (instantes con zona) que calcula el
+cliente, y «vencidas» es `overdue`."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -32,7 +35,9 @@ from rest_framework.response import Response
 from apps.access.permissions import ScopeFilter, request_context
 from apps.access.selectors import scoped
 from apps.contacts.selectors import contacts
+from apps.conversations.models import Conversation
 from apps.deals import selectors as deals
+from apps.quotes.models import Quote
 from apps.tasks import commands, selectors
 from apps.tasks.api import inputs
 from apps.tasks.models import Task
@@ -68,6 +73,18 @@ class TaskSerializer(serializers.Serializer[Any]):
     assigned_user_id = serializers.UUIDField(allow_null=True, help_text="El responsable.")
     contact = TaskContactRefSerializer(source="*")
     opportunity_id = serializers.UUIDField(allow_null=True)
+    conversation_id = serializers.UUIDField(
+        source="seen_conversation_id",
+        allow_null=True,
+        help_text="La conversación de la tarea; `null` si no hay o quien consulta no puede verla "
+        "(`conversations.view` y su alcance).",
+    )
+    quote_id = serializers.UUIDField(
+        source="seen_quote_id",
+        allow_null=True,
+        help_text="La cotización de la tarea; `null` si no hay o quien consulta no puede verla "
+        "(`quotes.view` y su alcance).",
+    )
     due_at = serializers.DateTimeField(allow_null=True)
     is_all_day = serializers.BooleanField(help_text="`due_at` es un día: se muestra sin hora.")
     reminder_at = serializers.DateTimeField(allow_null=True)
@@ -130,11 +147,22 @@ class TaskSearch(BaseFilterBackend):
 
 def with_contact_name(found: QuerySet[Task], request: Any) -> QuerySet[Task]:
     """`contact_name`: el nombre del contacto si `contacts.view` y su alcance lo dejan ver, en la
-    misma consulta; si no, `NULL` (sin el permiso, `scoped()` no deja ninguna fila)."""
+    misma consulta; si no, `NULL` (sin el permiso, `scoped()` no deja ninguna fila). Igual
+    `seen_conversation_id` y `seen_quote_id` (F11-08b), con `scoped()` sobre los modelos, como el
+    historial de automatizaciones: sus listas y fichas no ocultan más filas (lo vigila su prueba).
+    """
     ectx = request_context(request)
     assert ectx is not None  # noqa: S101 — `HasPermission` ya lo comprobó
     visible = scoped(ectx, "contacts.view", contacts().filter(pk=OuterRef("contact_id")))
-    return found.annotate(contact_name=Subquery(visible.values("display_name")[:1]))
+    chats = scoped(
+        ectx, "conversations.view", Conversation.objects.filter(pk=OuterRef("conversation_id"))
+    )
+    quotes = scoped(ectx, "quotes.view", Quote.objects.filter(pk=OuterRef("quote_id")))
+    return found.annotate(
+        contact_name=Subquery(visible.values("display_name")[:1]),
+        seen_conversation_id=Subquery(chats.values("pk")[:1]),
+        seen_quote_id=Subquery(quotes.values("pk")[:1]),
+    )
 
 
 def locked(found: QuerySet[Task]) -> QuerySet[Task]:

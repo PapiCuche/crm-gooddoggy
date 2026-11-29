@@ -3152,6 +3152,9 @@
       "contact": "Cliente:",
       "contactHidden": "Cliente (sin permiso para ver su nombre)",
       "opportunity": "Ver la oportunidad",
+      "automatic": "Automática",
+      "conversation": "Abrir la conversación",
+      "quote": "Abrir la cotización",
       "edit": "Editar"
     },
     "form": {
