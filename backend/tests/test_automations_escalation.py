@@ -52,8 +52,37 @@ STEPS = (  # por paso: sujeto, episodio, modo, estado, motivo, destinatarios, in
 SUPERVISOR = "UPDATE team_members SET team_role = 'SUPERVISOR' WHERE membership_id = %s"
 
 
+SIMULATE = "UPDATE automation_rules SET mode = 'SIMULATE', simulate_since = now()"
+FINGERPRINT = (  # lo que el barrido nunca cambia: filas enteras y el conteo de eventos
+    "SELECT"
+    " (SELECT md5(coalesce(string_agg(t::text, ',' ORDER BY t.id), '')) FROM conversations t),"
+    " (SELECT md5(coalesce(string_agg(t::text, ',' ORDER BY t.id), '')) FROM quotes t),"
+    " (SELECT md5(coalesce(string_agg(t::text, ',' ORDER BY t.id), '')) FROM opportunities t),"
+    " (SELECT md5(coalesce(string_agg(t::text, ',' ORDER BY t.id), '')) FROM messages t),"
+    " (SELECT count(*) FROM outbox_events)"
+)
+
+
 def steps(migrator: DB, step: int = 2) -> list[tuple[Any, ...]]:
     return [r[1:] for r in migrator.execute(STEPS).fetchall() if r[0] == step]
+
+
+def quiet(w: NS, migrator: DB, **step: int) -> Counter[str]:
+    """Una pasada que no cambia conversaciones, cotizaciones, oportunidades, mensajes ni eventos."""
+    before = migrator.execute(FINGERPRINT).fetchone()
+    done = tick(w, None, **step)
+    assert migrator.execute(FINGERPRINT).fetchone() == before
+    return done
+
+
+def rewait(w: NS, convo: UUID, at: dt.datetime) -> None:
+    """Respondida y, antes de la pasada siguiente, otra vez esperando desde `at` (sin mensajes, la
+    hora es `last_message_at`)."""
+    answer(w, convo)
+    with tenant_scope(ctx(w.a)):
+        Conversation.objects.filter(pk=convo).update(
+            last_message_direction="INBOUND", last_message_at=at
+        )
 
 
 def test_simulate_escalates_45_minutes_after_step_one_only_writing_a_run(
@@ -91,12 +120,10 @@ def test_on_creates_urgent_tasks_once_and_closing_or_off_cancels_both_steps(
     more_assigners(w)  # ana, sam y dos más ven y asignan: el paso 1 a tres, el 2 al cuarto
     migrator.execute(ON)
     answered, retired = waiting(w), waiting(w)
-    assert tick(w) == Counter(created=2)
-    before = migrator.execute(STATE).fetchone()
+    assert quiet(w, migrator) == Counter(created=2)
     first = {r[0]: set(r[5]) for r in steps(migrator, 1)}
-    assert tick(w, minutes=45) == Counter(step2_created=2)
-    assert tick(w, minutes=45) == Counter()
-    assert migrator.execute(STATE).fetchone() == before
+    assert quiet(w, migrator, minutes=45) == Counter(step2_created=2)
+    assert quiet(w, migrator, minutes=45) == Counter()
     for subject, _, mode, state, _, who, _, ids in steps(migrator):
         assert (mode, state, len(who), len(ids)) == ("ON", "DONE", 1, 1)
         assert not first[subject] & set(who)  # sin repetir a quien recibió el paso 1
@@ -115,9 +142,9 @@ def test_on_creates_urgent_tasks_once_and_closing_or_off_cancels_both_steps(
         assert audit == [("SYSTEM", "2")]
     assert len(tasks_(migrator)) == 8
     answer(w, answered)
-    assert tick(w) == Counter(closed=2)  # los dos pasos, a cualquier hora
+    assert quiet(w, migrator) == Counter(closed=2)  # los dos pasos, a cualquier hora
     migrator.execute("UPDATE automation_rules SET mode = 'OFF'")
-    assert tick(w) == Counter(retired=2)
+    assert quiet(w, migrator) == Counter(retired=2)
     assert {r[3:5] for r in runs(migrator)} == {("CLOSED", "RESOLVED"), ("CLOSED", "RULE_CHANGED")}
     assert {t[2] for t in tasks_(migrator)} == {"CANCELLED"}
     cancelled = migrator.execute(
@@ -141,8 +168,9 @@ def test_supervisors_who_see_it_else_assigners_never_the_step_one_ones(w: NS, mi
     give(w.a, bea, {"conversations.view": "TEAM"})
     seen = waiting(w, assigned_user_id=w.vera.pk, assigned_team_id=w.team)
     more_assigners(w, 1)
-    assert tick(w, minutes=1) == Counter(simulated=1, step2_simulated=1)  # el reintento
-    assert tick(w, minutes=45) == Counter(step2_simulated=1)
+    assert tick(w, minutes=1) == Counter(simulated=1)  # sin nadie: no se reescribe cada pasada
+    assert tick(w, minutes=44) == Counter(step2_simulated=1)  # el reintento, un escalado después
+    assert tick(w, minutes=1) == Counter(step2_simulated=1)
     found = {r[0]: r[3:6] for r in steps(migrator)}
     assert found[seen] == ("DONE", None, [w.bea.pk])  # el supervisor del equipo, antes
     [newcomer] = found[unassigned][2]
@@ -340,3 +368,65 @@ def test_escalations_beyond_the_pass_cap_wait_for_the_next_pass(
     assert tick(w, minutes=45) == Counter(step2_simulated=1, capped_pass=1)
     assert tick(w, minutes=1) == Counter(step2_simulated=1)
     assert len(steps(migrator)) == 2
+
+
+def test_a_wait_that_started_again_after_step_one_never_escalates(w: NS, migrator: DB) -> None:
+    migrator.execute(SUPERVISOR, [w.m["sam"]])
+    beats = waiting(w, assigned_user_id=w.vera.pk, assigned_team_id=w.team)
+    assert tick(w) == Counter(simulated=1)
+    rewait(w, beats, w.clock[0] + dt.timedelta(minutes=40))  # entre dos pasadas, sin pausa
+    assert tick(w, minutes=45) == tick(w, minutes=45) == Counter()  # otra espera: no escala
+    run_ = sweep.Pass(TenantContext(w.a, "celery"), w.rule, "SIMULATE", 1, defaults(sweep.KEY),
+                      w.clock[0])  # fmt: skip
+    with sweep._pass_lock(run_.ctx):  # el reclamo lo vuelve a mirar en su transacción
+        assert sweep.claim(run_, beats, None, Counter(), 2) == "skipped"
+    migrator.execute(ON)
+    paused = waiting(w, assigned_user_id=w.vera.pk, assigned_team_id=w.team)
+    assert tick(w) == Counter(created=2)  # las dos, en `ON`; `beats`, desde su espera nueva
+    migrator.execute(
+        "INSERT INTO automation_switches (organization_id, paused, changed_at)"
+        " VALUES (%s, true, now())", [w.a],
+    )  # fmt: skip
+    assert tick(w, hours=1) == Counter()
+    rewait(w, paused, w.clock[0] + dt.timedelta(minutes=59))  # respondida y otra vez, en pausa
+    assert tick(w, hours=1) == Counter()
+    migrator.execute("UPDATE automation_switches SET paused = false")
+    assert tick(w, minutes=1) == Counter(step2_created=1)  # al reanudar: `beats`, no `paused`
+    on = [r[:2] for r in steps(migrator, 1) if r[2] == "ON" and r[0] == beats]
+    assert [r[:2] for r in steps(migrator) if r[2] == "ON"] == on  # su episodio de `ON`
+    assert len(tasks_(migrator)) == 3  # `paused` espera desde hace 2 minutos: no escala
+
+
+def test_the_per_person_cap_holds_between_escalations_of_one_pass(w: NS, migrator: DB) -> None:
+    migrator.execute(SUPERVISOR, [w.m["sam"]])
+    migrator.execute(ON + ", params = '{\"max_open_per_user\": 1}'")
+    for who in (w.vera, w.ana):
+        waiting(w, assigned_user_id=who.pk, assigned_team_id=w.team)
+    assert tick(w) == Counter(created=2)
+    assert tick(w, minutes=45) == Counter(step2_created=1, step2_capped=1)  # sam, una sola
+    urgent = migrator.execute("SELECT assigned_user_id FROM tasks WHERE priority = 'URGENT'")
+    assert urgent.fetchall() == [(w.sam.pk,)]
+
+
+def test_each_mode_escalates_from_its_own_step_one(w: NS, migrator: DB) -> None:
+    convo = waiting(w, assigned_user_id=w.vera.pk, assigned_team_id=w.team)  # sin supervisores
+    migrator.execute(ON)
+    assert tick(w) == Counter(created=1)  # el paso 1 de `ON`: vera
+    with tenant_scope(ctx(w.a)):
+        Conversation.objects.filter(pk=convo).update(assigned_user_id=w.ana.pk)
+    migrator.execute(SIMULATE)
+    assert tick(w, minutes=30) == Counter(simulated=1)  # el de `SIMULATE`: ana
+    migrator.execute(ON)
+    assert tick(w, minutes=15) == Counter(step2_created=1)
+    migrator.execute(SIMULATE)
+    assert tick(w, minutes=30) == Counter(step2_simulated=1)
+    found = {r[2]: r[5] for r in steps(migrator)}  # sin los destinatarios del paso 1 de su modo
+    assert found == {"ON": sorted([w.ana.pk, w.sam.pk]), "SIMULATE": [w.sam.pk]}
+
+
+def test_a_step_one_without_anyone_is_tried_again_the_next_pass(w: NS, migrator: DB) -> None:
+    rule(migrator, w.b)
+    waiting(w, org=w.b)  # en B nadie la ve ni asigna
+    assert tick(w, org=w.b) == Counter(no_recipient=1)
+    give(w.b, w.m_luis, {"conversations.view": "ORGANIZATION", "conversations.assign": None})
+    assert tick(w, org=w.b, minutes=1) == Counter(simulated=1)  # la espera es solo del paso 2

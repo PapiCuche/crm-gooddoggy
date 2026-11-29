@@ -9,7 +9,8 @@ Horario en `America/Lima` (aún sin `Organization.timezone`).
 
 El escalado, paso 2 (F11-06, D-F11-03/04): `escalate_after_minutes` después de que el paso 1 quedó
 en `DONE` (su `updated_at`, el reloj de esa pasada; solo lo mueve hacia delante un cierre que
-falla, `BEHIND`, y eso solo atrasa el escalado), en el mismo modo y episodio, con los mismos
+falla, `BEHIND`, y eso solo atrasa el escalado), si la conversación espera sin cortes desde antes de
+ese paso 1 (`awaiting_reply_since <= updated_at`), en el mismo modo y episodio, con los mismos
 cierre, topes, reintentos e interruptores; a los supervisores del equipo o a `conversations.assign`,
 sin quien recibió el paso 1."""
 
@@ -71,8 +72,9 @@ CLOSABLE = SUBJECT + (
     " AND r.status <> 'CLOSED' AND c.awaiting_reply_since IS NULL ORDER BY r.updated_at, r.id"
     " LIMIT %(limit)s"
 )
-BACKOFF = (  # §6: `FAILED`, solo pasados `2^attempts` minutos
-    " AND r.mode = %(mode)s AND (r.status = 'SKIPPED' OR r.status = 'FAILED'"
+BACKOFF = (  # §6: `FAILED`, solo pasados `2^attempts` minutos; un paso 2 sin nadie, cada escalado
+    " AND r.mode = %(mode)s AND (r.status = 'SKIPPED' AND (r.step = 1 OR r.reason <> 'NO_RECIPIENT'"
+    " OR r.updated_at <= %(escalate)s) OR r.status = 'FAILED'"
     " AND r.updated_at <= %(now)s - make_interval(mins => (2 ^ r.attempts)::int))"
 )
 RETRIES = (
@@ -84,12 +86,13 @@ RETRIES = (
     )
 )
 ESCALATIONS = (  # F11-06: un paso 1 `DONE` de este modo desde antes del corte del escalado, sin
-    # paso 2 abierto ni de su episodio; `updated_at` es el reloj de la pasada que lo dejó en `DONE`
+    # paso 2 abierto ni de su episodio, con una espera sin cortes desde ese paso 1 (no una que
+    # volvió a empezar después); `updated_at` es el reloj de la pasada que lo dejó en `DONE`
     "SELECT r.subject_id, r.episode_at FROM automation_runs r JOIN conversations c"
     " ON c.organization_id = r.organization_id AND c.id = r.subject_id"
     " WHERE r.organization_id = %(org)s AND r.rule_id = %(rule)s AND r.step = 1"
     " AND r.mode = %(mode)s AND r.status = 'DONE' AND r.updated_at <= %(escalate)s"
-    " AND c.awaiting_reply_since IS NOT NULL AND NOT EXISTS (SELECT 1 FROM automation_runs e"
+    " AND c.awaiting_reply_since <= r.updated_at AND NOT EXISTS (SELECT 1 FROM automation_runs e"
     " WHERE e.organization_id = r.organization_id AND e.rule_id = r.rule_id"
     " AND e.subject_id = r.subject_id AND e.step = 2 AND e.mode = r.mode"
     " AND (e.status <> 'CLOSED' OR e.episode_at = r.episode_at))"
@@ -320,7 +323,8 @@ def claim(
     """Reclama o reintenta el aviso (paso 1) o el escalado (paso 2, F11-06) de una conversación
     que sigue esperando; en `ON`, con sus tareas en la misma transacción (si algo falla, no queda
     ninguna de las dos). El paso 2 sale del paso 1 `DONE` abierto de este modo, releído: su episodio
-    y sin sus destinatarios, `escalate_after_minutes` después de que quedó en `DONE`."""
+    y sin sus destinatarios, `escalate_after_minutes` después de que quedó en `DONE` y solo si la
+    conversación espera desde antes (una espera que empezó después no escala)."""
     with _subject(run) as tenant:
         if run_id is not None and not _sql(tenant, LOCK_RETRY, run.sql(id=run_id)):
             return "skipped"
@@ -333,11 +337,11 @@ def claim(
             last = _sql(tenant, LAST_CLOSED, run.sql(subject=subject))[0][0]
             episode = max(waiting, last or waiting)
             early = episode > run.sql()["cutoff"]
-        elif found := _sql(tenant, STEP_ONE, run.sql(subject=subject)):
+        elif (found := _sql(tenant, STEP_ONE, run.sql(subject=subject))) and waiting <= found[0][1]:
             before, done_at, episode = found[0]
             early = done_at > run.sql()["escalate"]
         else:
-            return "skipped"  # sin paso 1 `DONE` abierto: nada que escalar
+            return "skipped"  # sin paso 1 `DONE` abierto, o la espera empezó después: no escala
         if run_id is None and early:
             return "skipped"
         chosen = recipients(tenant, conversation, run.params["max_recipients"], before)
