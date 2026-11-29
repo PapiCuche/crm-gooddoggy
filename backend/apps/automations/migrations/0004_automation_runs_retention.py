@@ -5,10 +5,12 @@ escriba filas de un tenant necesitaría su propio ADR).
 - `GRANT DELETE` sobre `automation_runs` (solo esta tabla) a `crm_app`, que borra bajo RLS dentro
   del `tenant_scope` de cada organización. `TRUNCATE` sigue revocado.
 - `automation_runs_retention` (BEFORE DELETE, por fila, INVOKER): rechaza el borrado de una fila
-  que no esté en `CLOSED` o `DEAD` o que tenga alguna de sus tres fechas (`created_at`,
-  `updated_at`, `closed_at`) a menos de 180 días (4320 horas, sin depender de la zona de la
-  sesión; justo 180 días aún no se borra). `crm_app` no puede cambiar `created_at`: ninguna fila
-  creada en los últimos 180 días se puede borrar, aunque reescriba las otras dos.
+  que, tal como está al borrarla, no esté en `CLOSED` o `DEAD` o tenga alguna de sus tres fechas
+  (`created_at`, `updated_at`, `closed_at`) a menos de 180 días (4320 horas, sin depender de la
+  zona de la sesión; justo 180 días aún no se borra). `crm_app` puede reescribir `status`,
+  `updated_at` y `closed_at`: una ejecución abierta creada hace más de 180 días la puede borrar en
+  dos sentencias (un `UPDATE` a `CLOSED` con fechas viejas y el `DELETE`, que queda auditado). No
+  puede cambiar `created_at`: ninguna fila creada en los últimos 180 días se puede borrar.
 - `automation_runs_purged` (AFTER DELETE, por sentencia, INVOKER): una fila de `audit_logs` por
   organización y sentencia con los conteos, como quien borra (RLS: la de su tenant). Sin ids de
   sujeto ni de ejecución. Sin filas borradas, no audita.

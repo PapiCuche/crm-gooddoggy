@@ -109,11 +109,16 @@ def test_exactly_180_days_stays_and_one_microsecond_more_goes(two: dict[str, Any
                                  "type": "conversation"})  # fmt: skip
             made[name] = cursor.fetchone()[0]
         assert retention.purge_batch(ctx(a), 10) == 1
+        cursor.execute(
+            "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')"
+        )
+        assert cursor.fetchone() == ("5s", "30s")  # en la transacción de la tanda
         with pytest.raises(DatabaseError) as raised, transaction.atomic():
             cursor.execute("DELETE FROM automation_runs WHERE id = %s", [made["exact"]])
         assert raised.value.__cause__.diag.constraint_name == "automation_runs_retention"  # type: ignore[union-attr]
         cursor.execute("SELECT id FROM automation_runs")
         assert cursor.fetchall() == [(made["exact"],)]
+    assert as_app(a, "SELECT current_setting('lock_timeout')") == [("0",)]  # solo esa transacción
 
 
 def test_batches_cap_a_pass_and_a_rerun_is_idempotent(
@@ -138,6 +143,18 @@ def test_batches_cap_a_pass_and_a_rerun_is_idempotent(
     assert [row[:6] for row in found] == [(a, "SYSTEM", None, "organization", a, {})] * 3
     text = json.dumps([[str(value) for value in row] for row in found])
     assert not any(str(subject) in text for subject in subjects) and str(b) not in text
+
+
+def test_the_deadline_is_checked_between_batches_too(
+    two: dict[str, Any], migrator: DB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for org, rule_id in two.values():
+        for _ in range(3):
+            put(migrator, org, rule_id, "CLOSED")
+    monkeypatch.setattr(retention, "BATCH", 2)
+    monkeypatch.setattr(retention, "RUN_SECONDS", -1)  # ya pasó: una tanda y se para
+    assert retention.purge() == Counter(organizations=1, deleted=2, capped=0, failed=0, timeout=1)
+    assert len(ids(migrator)) == 4
 
 
 def test_crm_app_deletes_only_what_the_rule_allows_and_never_unaudited(

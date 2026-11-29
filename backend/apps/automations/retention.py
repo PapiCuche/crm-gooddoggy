@@ -5,10 +5,12 @@ Borra solo ejecuciones `CLOSED` o `DEAD` con sus tres fechas a más de 180 días
 comprobar (`automation_runs_retention`) y audita cada sentencia con los conteos
 (`automation_runs_purged`, migración 0004). Una `DEAD` sigue abierta para el barrido (bloquea su
 sujeto, `automation_runs_open_uq`): solo se elige cuando su episodio terminó (la conversación ya no
-espera, espera desde después de `episode_at` o ya no existe), así que la purga no vuelve a armar un
-aviso del mismo episodio. Las `DEAD` de cotizaciones se quedan hasta que F11-09 defina su episodio.
-Las tareas enlazadas (`task_ids`, sin FK) no se tocan. Con `AUTOMATIONS_ENABLED` apagado no
-consulta nada."""
+espera, espera desde después de `episode_at` o ya no existe), así que la purga no suele volver a
+armar un aviso del mismo episodio. Excepción: en el caso b) de F11-04, `awaiting_reply_since` puede
+pasar a una hora posterior dentro de un mismo episodio; la purga puede entonces volver a armar el
+aviso, lo mismo que haría el barrido si hubiera visto la ventana sin espera. Las `DEAD` de
+cotizaciones se quedan hasta que F11-09 defina su episodio. Las tareas enlazadas (`task_ids`, sin
+FK) no se tocan. Con `AUTOMATIONS_ENABLED` apagado no consulta nada."""
 
 import time
 from collections import Counter
@@ -49,22 +51,20 @@ def purge_batch(ctx: TenantContext, limit: int) -> int:
 
 def purge() -> dict[str, int]:
     """Todas las organizaciones (cualquier estado: el historial envejece igual), hasta
-    `MAX_BATCHES` tandas cada una; un fallo no detiene a las demás. Solo cuentas en el log."""
+    `MAX_BATCHES` tandas cada una y `RUN_SECONDS` en total (se mira entre tandas); un fallo no
+    detiene a las demás. Solo cuentas en el log."""
     done = Counter(organizations=0, deleted=0, capped=0, failed=0, timeout=0)
     if not globally_on():
         return dict(done)
-    started = time.monotonic()
+    deadline = time.monotonic() + RUN_SECONDS
     for organization_id in list(Organization.objects.order_by("pk").values_list("pk", flat=True)):
-        if time.monotonic() - started > RUN_SECONDS:
-            done["timeout"] += 1  # las que faltan, mañana
-            break
         done["organizations"] += 1
         ctx = TenantContext(organization_id, "celery")
         try:
             for _ in range(MAX_BATCHES):
                 deleted = purge_batch(ctx, BATCH)
                 done["deleted"] += deleted
-                if deleted < BATCH:
+                if deleted < BATCH or time.monotonic() > deadline:
                     break
             else:
                 done["capped"] += 1
@@ -72,5 +72,8 @@ def purge() -> dict[str, int]:
             logger.error("automations.purge_failed", organization_id=str(organization_id),
                          error=type(error).__name__)  # fmt: skip
             done["failed"] += 1
+        if time.monotonic() > deadline:
+            done["timeout"] += 1  # lo que falte, mañana
+            break
     logger.info("automations.runs_purged", **done)
     return dict(done)
