@@ -106,5 +106,10 @@ class AutomationRun(TenantModel):
             ),
         ]
         indexes = [
-            models.Index(fields=["organization_id", "created_at"], name="automation_runs_age_idx")
+            models.Index(fields=["organization_id", "created_at"], name="automation_runs_age_idx"),
+            models.Index(  # F11-05b: los reintentos de una regla, sin recorrer las abiertas
+                fields=["organization_id", "rule", "updated_at"],
+                condition=models.Q(status__in=["SKIPPED", "FAILED"]),
+                name="automation_runs_retry_idx",
+            ),
         ]
