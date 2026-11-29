@@ -7,27 +7,29 @@ import { type FormEvent, useId, useRef, useState } from "react";
 import { useTenant } from "@/components/app-shell/tenant-context";
 import { Button } from "@/components/ui/button";
 import { automationsRuleUpdate, getAutomationsRetrieveQueryKey } from "@/lib/api/client";
-import type { AutomationModeEnum, AutomationRule } from "@/lib/api/model";
+import type { AutomationModeEnum, AutomationRule, Automations } from "@/lib/api/model";
 import { apiErrorKey } from "@/lib/api-errors";
 import type { ApiError } from "@/lib/http";
 import { text } from "@/lib/message-text";
 
 import messages from "../../../messages/es-PE.json";
+import { SimulateSummary, WHEN } from "./automation-runs";
 
 const MODES: readonly AutomationModeEnum[] = ["OFF", "SIMULATE", "ON"];
 const WEEK = [1, 2, 3, 4, 5, 6, 7];
 // Los rangos de `apps.automations.params` (`min`/`max` orientan; el formulario no los valida:
-// solo un número vacío se detiene aquí). La API es la que valida.
+// solo un campo vacío, número u hora, se detiene aquí). La API es la que valida.
 const NUMBERS: Record<string, readonly [number, number]> = {
   ...{ first_after_minutes: [1, 1440], escalate_after_minutes: [1, 1440], max_recipients: [1, 3] },
   ...{ max_open_per_user: [1, 100], after_hours: [1, 720], before_expiry_hours: [0, 720] },
 };
 const OWN = ["SIMULATION_TOO_SHORT", "STALE_VERSION", "VALIDATION_ERROR"];
 const FIELD = "border-foreground/50 bg-surface h-11 w-full rounded-[10px] border px-3 text-[16px]";
-export const WHEN = { dateStyle: "medium", timeStyle: "short" } as const;
 // Un día ISO (1 = lunes) con el nombre corto del idioma: el 1 de enero de 2024 fue lunes.
 const dayOf = (day: number) => new Date(Date.UTC(2024, 0, day));
 export type Said = { text: string; alert?: boolean } | null;
+const start = (rule: AutomationRule) => ({ mode: rule.mode, params: rule.params, reviewed: false });
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 // Una regla (F11-08a, ADR-049 §2, E2): su modo y sus parámetros; con `automations.manage` se
 // edita y sin él se lee. `ON` solo tras 7 días en SIMULATE (`on_allowed_at`) y con la revisión
@@ -41,14 +43,20 @@ export function AutomationRuleCard({ rule, manage }: { rule: AutomationRule; man
   const key = getAutomationsRetrieveQueryKey(organization.slug);
   const name = text(messages.automations.rules, `${rule.key}.name`) ?? rule.key;
   const id = useId();
-  // Lo que se edita; vuelve a lo guardado cuando cambia la versión: al guardar o al releer tras
-  // `STALE_VERSION` (la pantalla no relee al volver a la pestaña).
-  const [draft, setDraft] = useState({ mode: rule.mode, params: rule.params, reviewed: false });
-  const [base, setBase] = useState(rule.version);
-  if (base !== rule.version) {
-    setBase(rule.version);
-    setDraft({ mode: rule.mode, params: rule.params, reviewed: false });
-  }
+  // Lo que se edita y la regla de la que parte (`from`). Si la regla cambia de versión (el guardado
+  // de otra regla trae la lectura entera, o se relee), un borrador sin cambios la sigue, igual que
+  // tras el guardado propio (`own`); uno con cambios se queda y lo avisa. Guardar envía la versión
+  // de partida: la API responde `STALE_VERSION` y nunca se pisa un cambio en silencio.
+  const [from, setFrom] = useState(rule);
+  const [draft, setDraft] = useState(() => start(rule));
+  const [own, setOwn] = useState<number | null>(null);
+  const reset = (next: AutomationRule) => {
+    setFrom(next);
+    setDraft(start(next));
+  };
+  const dirty = draft.mode !== from.mode || !same(draft.params, from.params);
+  if (from.version !== rule.version && (!dirty || rule.version === own)) reset(rule);
+  const changed = from.version !== rule.version;
   const [said, setSaid] = useState<Said>(null);
   const [missing, setMissing] = useState(false);
   const sending = useRef(false);
@@ -64,13 +72,11 @@ export function AutomationRuleCard({ rule, manage }: { rule: AutomationRule; man
     event.preventDefault();
     if (sending.current) return;
     const params = Object.fromEntries(
-      Object.entries(draft.params).filter(
-        ([k, v]) => JSON.stringify(v) !== JSON.stringify(rule.params[k]),
-      ),
+      Object.entries(draft.params).filter(([k, v]) => !same(v, from.params[k])),
     );
-    const mode = draft.mode === rule.mode ? undefined : draft.mode;
+    const mode = draft.mode === from.mode ? undefined : draft.mode;
     if (!mode && Object.keys(params).length === 0) return setSaid({ text: t("unchanged") });
-    const empty = Object.keys(NUMBERS).find((param) => draft.params[param] === "");
+    const empty = Object.keys(draft.params).find((param) => draft.params[param] === "");
     if (empty) return setSaid({ alert: true, text: t("errors.field", { field: label(empty) }) });
     if (toOn && !draft.reviewed) {
       setMissing(true);
@@ -80,17 +86,23 @@ export function AutomationRuleCard({ rule, manage }: { rule: AutomationRule; man
     setBusy(true);
     setSaid(null);
     try {
-      const body = { version: rule.version, ...(mode ? { mode } : {}) };
+      const body = { version: from.version, ...(mode ? { mode } : {}) };
       const value = await automationsRuleUpdate(organization.slug, rule.key, {
         ...body,
         ...(Object.keys(params).length ? { params } : {}),
       });
       await queryClient.cancelQueries({ queryKey: key });
       queryClient.setQueryData(key, value);
+      setOwn(value.rules.find((one) => one.key === rule.key)?.version ?? null);
       setSaid({ text: t("saved", { name }) });
     } catch (error) {
       const code = (error as ApiError).code;
-      if (code === "STALE_VERSION") void queryClient.invalidateQueries({ queryKey: key });
+      if (code === "STALE_VERSION") {
+        await queryClient.invalidateQueries({ queryKey: key });
+        const fresh = queryClient.getQueryData<Automations>(key)?.rules;
+        const current = fresh?.find((one) => one.key === rule.key);
+        if (current) reset(current);
+      }
       // De un 400, solo el nombre del parámetro (antes de «:»), con su etiqueta; nunca su texto.
       const bad = String((error as ApiError).fields?.params ?? "").split(":")[0] ?? "";
       const why = OWN.includes(code) ? t(`errors.${code}`) : errors(`api.${apiErrorKey(error)}`);
@@ -135,6 +147,7 @@ export function AutomationRuleCard({ rule, manage }: { rule: AutomationRule; man
         </span>
       </div>
       <p className="text-muted text-sm">{text(messages.automations.rules, `${rule.key}.about`)}</p>
+      <SimulateSummary rule={rule} />
       {manage ? (
         <form onSubmit={(event) => void save(event)} className="flex flex-col gap-4" noValidate>
           <fieldset className="flex flex-col gap-2">
@@ -224,6 +237,24 @@ export function AutomationRuleCard({ rule, manage }: { rule: AutomationRule; man
               ),
             )}
           </fieldset>
+          {changed ? (
+            <div className="flex flex-col items-start gap-2">
+              <p role="status" className="text-sm">
+                {t("changed")}
+              </p>
+              <Button
+                type="button"
+                variant="ghost"
+                className="border-border min-h-11 border sm:min-h-9"
+                onClick={() => {
+                  reset(rule);
+                  setSaid(null);
+                }}
+              >
+                {t("reload")}
+              </Button>
+            </div>
+          ) : null}
           <Button variant="primary" className="min-h-11 self-start sm:min-h-9" aria-disabled={busy}>
             {busy ? t("saving") : t("save")}
           </Button>
