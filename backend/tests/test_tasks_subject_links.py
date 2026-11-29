@@ -78,6 +78,12 @@ def test_a_subject_out_of_the_viewers_own_scope_is_null_like_no_link(
         t["other_quote"]: (None, None),
         t["manual"]: (None, None),
     }
+    team = links(linked.sam)  # Supervisor, `TEAM`: ve las tareas de vera, su compañera
+    assert team == {  # la cotización de vera por equipo; su conversación es solo suya (sin equipo)
+        t["chat"]: (None, None), t["other_chat"]: (None, None),
+        t["quote"]: (None, str(quotes["vera"])), t["other_quote"]: (None, None),
+        t["manual"]: (None, None),
+    }  # fmt: skip
     owner = links(linked.ana)  # la Owner ve todas, con su alcance de organización
     assert owner[t["other_chat"]] == (str(convs["ana"]), None)
     assert owner[t["other_quote"]] == (None, str(quotes["ana"]))
