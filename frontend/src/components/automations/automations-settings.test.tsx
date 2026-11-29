@@ -15,6 +15,8 @@ import { TenantProvider } from "@/components/app-shell/tenant-context";
 import type { AutomationRule, AutomationRun, Automations, SelfContext } from "@/lib/api/model";
 import { mockApi, renderApp } from "@/test-utils";
 
+import { WHEN } from "./automation-runs";
+
 const BASE = "/api/v1/o/acme/automations";
 const GET = `GET ${BASE}/`;
 const PATCH = `PATCH ${BASE}/rules/conversation.unanswered/`;
@@ -326,13 +328,20 @@ describe("Automatizaciones: historial y resumen de SIMULATE (F11-08a2)", () => {
     const hidden = { type: "quote", id: null, number: null, visible: false };
     serve({
       [GET]: ok(state(rule)),
-      [RUNS]: page([
-        run({}),
-        run({ id: "r2", rule_key: "quote.no_response", mode: "ON", step: 2, subject: hidden }),
-        run({ id: "r3", recipients: ["u2", "u3"] }),
-        run({ id: "r4", status: "SKIPPED", reason: "CAPPED", recipients: [] }),
-        run({ id: "r5", created_at: before, recipients: ["u3"] }), // antes de entrar en SIMULATE
-      ]),
+      [RUNS]: page(
+        [
+          run({}),
+          run({ id: "r2", rule_key: "quote.no_response", mode: "ON", step: 2, subject: hidden }),
+          run({ id: "r3", recipients: ["u2", "u3"] }),
+          run({ id: "r4", status: "SKIPPED", reason: "CAPPED", recipients: [] }),
+          // No suman tareas: otra regla, ON, un fallo y una anterior a entrar en SIMULATE.
+          run({ id: "r6", rule_key: "quote.no_response", recipients: ["u3"] }),
+          run({ id: "r7", mode: "ON", recipients: ["u3"], task_ids: ["t1"] }),
+          run({ id: "r8", status: "FAILED", reason: "DB_ERROR", recipients: ["u3"] }),
+          run({ id: "r5", created_at: before, recipients: ["u3"] }),
+        ],
+        "c9",
+      ),
       [MEMBERS]: page([member("u2", "Luis", "Paz"), member("u3", "Rosa", "Díaz")]),
     });
     show(OWNER);
@@ -354,8 +363,10 @@ describe("Automatizaciones: historial y resumen de SIMULATE (F11-08a2)", () => {
         .getAllByRole("listitem")
         .map((li) => li.textContent),
     ).toEqual(["Luis Paz: 2 tareas", "Rosa Díaz: 1 tarea"]);
-    expect(summary).toHaveTextContent(/Según las 3 ejecuciones cargadas desde .+\.$/);
+    // Quedan páginas, pero más antiguas que `simulate_since`: el cálculo ya está completo.
+    expect(summary).toHaveTextContent(/Según las 4 ejecuciones cargadas desde .+\.$/);
     expect(summary).not.toHaveTextContent("No es el total");
+    expect(screen.getByRole("button", { name: "Cargar más" })).toBeVisible();
     expect(within(await card("Cotización sin respuesta")).queryByText(SUMMARY)).toBeNull();
   });
 
@@ -378,18 +389,22 @@ describe("Automatizaciones: historial y resumen de SIMULATE (F11-08a2)", () => {
   });
 
   it("«Cargar más» trae la página siguiente; el resumen dice que no es el total", async () => {
+    const NEWEST = new Date(Date.now() - HOUR).toISOString();
     let down = true;
     const older = new Date(Date.now() - DAY).toISOString();
     serve({
       [GET]: ok(state(simulating(2))),
-      [RUNS]: page([run({})], "c2"),
+      [RUNS]: page([run({ created_at: NEWEST })], "c2"),
       [`${RUNS}&cursor=c2`]: () =>
         down ? fail(500, "INTERNAL_ERROR") : page([run({ id: "r2", created_at: older })]),
     });
     show(SUPERVISOR);
     const rule = await card(RULE);
+    // La fecha es la de la ejecución más antigua cargada, no la de entrar en SIMULATE.
+    const at = new Intl.DateTimeFormat("es-PE", { ...WHEN, timeZone: "America/Lima" });
+    const first = `Según la 1 ejecución cargada desde ${at.format(new Date(NEWEST))}.`;
     expect(
-      await within(rule).findByText(/^Según la 1 ejecución cargada desde .+\. No es el total/),
+      await within(rule).findByText(`${first} No es el total`, { exact: false }),
     ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Cargar más" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Algo salió mal de nuestro lado");
