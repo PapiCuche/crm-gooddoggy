@@ -7,7 +7,8 @@
 # F1-20f: también el lock común del servidor (host-lock.sh; lo prueba con un lock compartido de un
 # instante, sin escribir) y la otra aplicación (neighbor-watch.sh --once).
 # Comprueba todo y escribe una línea por condición: «ok <condición>» o «BLOQUEA <condición>: <motivo>».
-# Los motivos solo llevan rutas, fechas, números y umbrales: nunca contenidos de archivos ni del entorno.
+# Los motivos solo llevan rutas, fechas, números, umbrales, nombres de etiquetas y de contenedores y
+# códigos HTTP: nunca contenidos de archivos, del entorno ni de las respuestas de GitHub.
 # Uso: sudo infra/prod/cd-preflight.sh   → 0: todo en verde; 1: alguna bloquea; 2: uso incorrecto.
 set -uo pipefail
 
@@ -230,9 +231,34 @@ check_neighbor() {
 }
 
 # GitHub, sin credenciales: el repositorio es público. -q: sin ~/.curlrc, que podría añadir cabeceras.
+# Una etiqueta que no existe (o renombrada) hace que la consulta de issues devuelva [] (F1-20d2): antes
+# se pide la etiqueta, que tiene que responder 200 con ese nombre exacto. Deja el motivo en $why.
+label_exists() { # <etiqueta>
+  local out rc code body
+  out=$(curl -q -fsS --proto =https --max-time 10 -H 'Accept: application/vnd.github+json' -w '\n%{http_code}' \
+    "https://api.github.com/repos/$incident_repo/labels/$1" 2> /dev/null)
+  rc=$?
+  code=${out##*$'\n'}
+  body=$(printf '%s' "${out%$'\n'*}" | tr -d ' \t\r\n')
+  if [ "$rc" = 0 ] && [ "$code" = 200 ]; then
+    case $body in
+      '{'*'"name":"'"$1"'"'*'}') return 0 ;;
+      '{'*'"name":"'*'}') why="falta la etiqueta $1 (GitHub devuelve otro nombre)" ;;
+      *) why="respuesta inesperada de GitHub (etiqueta $1)" ;;
+    esac
+  elif [ "$code" = 404 ]; then
+    why="falta la etiqueta $1"
+  elif [ "$code" != 200 ] && [[ $code =~ ^[1-5][0-9]{2}$ ]]; then # 200 con curl fallido: cortada
+    why="GitHub responde HTTP $code (etiqueta $1)"
+  else
+    why="no se puede consultar GitHub (etiqueta $1)"
+  fi
+  return 1
+}
 check_incident() {
-  local label body fail=""
+  local label body why fail=""
   for label in $incident_labels; do
+    label_exists "$label" || { fail="$fail; $why"; continue; }
     if ! body=$(curl -q -fsS --proto =https --max-time 10 -H 'Accept: application/vnd.github+json' \
       "https://api.github.com/repos/$incident_repo/issues?state=open&labels=$label&per_page=1" 2> /dev/null); then
       fail="$fail; no se puede consultar GitHub (etiqueta $label)"

@@ -4,7 +4,8 @@
 # `curl`, `date`, `df` y `nproc` falsos que anotan cada llamada y marcan VIOLATION ante cualquier orden
 # que no sea de lectura. Cada condición tiene su prueba de bloqueo y la de lo que no se puede leer
 # (falla cerrado). F1-20f: el lock común (un flock falso que solo acepta el sondeo compartido y, si
-# hay flock, otro proceso con el lock de verdad) y la otra aplicación (neighbor-watch.sh --once). Tras cada ejecución, el árbol es idéntico
+# hay flock, otro proceso con el lock de verdad) y la otra aplicación (neighbor-watch.sh --once). F1-20d2: las
+# etiquetas de incidente existen con su nombre exacto (GET /labels/<etiqueta>). Tras cada ejecución, el árbol es idéntico
 # (solo lectura), runtime.env (una FIFO con un canario) no se ha abierto y el canario no sale. Uso: bash infra/prod/test-cd-preflight.sh
 set -euo pipefail
 src=$(cd "$(dirname "$0")" && pwd)
@@ -19,7 +20,7 @@ cleanup() {
 }
 trap cleanup EXIT
 srv="$work/srv" bin="$work/bin" out="$work/out"
-mkdir -p "$srv/etc" "$srv/state" "$srv/backup" "$srv/proc" "$srv/gh" "$bin"
+mkdir -p "$srv/etc" "$srv/state" "$srv/backup" "$srv/proc" "$srv/gh/labels" "$bin"
 chmod 700 "$srv/state"
 canary="canary-$$-not-for-output"
 export CALLS="$work/calls" CONTAINERS="$srv/containers" GH="$srv/gh" PROBE="$work/probe"
@@ -74,8 +75,20 @@ for a; do
     -u | --user | -X | --request | -d | --data* | -F | -T | -o | -K | --config | -n | --netrc* | -b | *uthorization* | *oken*)
       echo "VIOLATION curl $a" >> "$CALLS"; exit 99 ;;
   esac
-  url=$a
+  [ "${prev:-}" != -w ] || w=$a
+  prev=$a url=$a
 done
+# GET /labels/<etiqueta>: $GH/labels/<etiqueta> lleva el código HTTP en la 1.ª línea y el cuerpo
+# después; si no existe, la red está caída. Como curl -f: sin cuerpo si el código es de error.
+case $url in https://api.github.com/repos/PapiCuche/crm-gooddoggy/labels/*)
+  [ "${w:-}" = '\n%{http_code}' ] || { echo "VIOLATION curl -w ${w:-}" >> "$CALLS"; exit 99; }
+  f="$GH/labels/${url##*/}"
+  [ -f "$f" ] || { printf '\n000'; exit 6; }
+  code=$(head -n 1 "$f")
+  [ "$code" -lt 400 ] || { printf '\n%s' "$code"; exit 22; }
+  tail -n +2 "$f" && printf '\n%s' "$code"
+  exit "${FAKE_CURL_RC:-0}" ;;
+esac
 case $url in https://api.github.com/repos/PapiCuche/crm-gooddoggy/issues\?state=open\&labels=*\&per_page=1) ;; *) echo "VIOLATION curl $url" >> "$CALLS"; exit 99 ;; esac
 label=${url#*labels=} label=${label%%&*}
 [ -f "$GH/$label" ] || exit 7
@@ -179,6 +192,10 @@ baseline() {
   mkdir -m 755 "$srv/host" && (umask 022 && : > "$srv/host/lock")
   export FAKE_HOST_BUSY=""
   printf '[ ]\n' > "$GH/stop-the-line"
+  for l in incident stop-the-line; do # como la API de verdad: con espacios y otros campos
+    printf '200\n{\n  "id": 1,\n  "url": "https://api.github.com/repos/PapiCuche/crm-gooddoggy/labels/%s",\n  "name": "%s",\n  "default": false\n}\n' "$l" "$l" > "$GH/labels/$l"
+  done
+  export FAKE_CURL_RC=""
   printf '# campañas de la otra aplicación\n\n2026-11-27 # campaña\n2026-12-20..2027-01-02\n' > "$srv/etc/deploy-freeze"
   chmod 644 "$srv/etc/deploy-freeze"
 }
@@ -233,7 +250,9 @@ echo "ok   sin docker compose ni .env"
 
 passes "servidor sano, martes 10:00 en Lima"
 grep -q '^docker exec ' "$CALLS" || fail "no probó /health/ready"
-[ "$(grep -c '^curl -q -fsS --proto =https ' "$CALLS")" = 2 ] || fail "no consultó las dos etiquetas por https"
+[ "$(grep -c '^curl -q -fsS --proto =https ' "$CALLS")" = 4 ] || fail "no consultó las dos etiquetas y sus issues por https"
+[ "$(grep -o 'crm-gooddoggy/[a-z]*[/?]' "$CALLS" | tr '\n' ' ')" = "crm-gooddoggy/labels/ crm-gooddoggy/issues? crm-gooddoggy/labels/ crm-gooddoggy/issues? " ] ||
+  fail "no pidió cada etiqueta antes de sus issues"
 run --force
 if [ "$rc" != 2 ] || [ -s "$CALLS" ]; then fail "con argumentos: exit $rc o llamó a algo"; fi
 echo "ok   uso: un argumento sale con 2 sin comprobar nada"
@@ -384,6 +403,25 @@ rm "$GH/incident"
 blocks incidente "no se puede consultar GitHub (etiqueta incident)"
 echo '{"message": "API rate limit exceeded"}' > "$GH/stop-the-line"
 blocks incidente "respuesta inesperada de GitHub (etiqueta stop-the-line)"
+# F1-20d2: la etiqueta tiene que existir con ese nombre exacto; si no, la consulta de issues daría [].
+printf '404\n{"message": "Not Found"}\n' > "$GH/labels/incident"
+blocks incidente "falta la etiqueta incident"
+if grep -q 'labels=incident&' "$CALLS"; then fail "consultó los issues de una etiqueta que no existe"; fi
+printf '404\n' > "$GH/labels/incident" && printf '404\n' > "$GH/labels/stop-the-line"
+blocks incidente "falta la etiqueta incident; falta la etiqueta stop-the-line"
+printf '200\n{"name": "Incident", "default": false}\n' > "$GH/labels/incident"
+blocks incidente "falta la etiqueta incident (GitHub devuelve otro nombre)"
+printf '200\n{"name": "stop-the-line-old"}\n' > "$GH/labels/stop-the-line"
+blocks incidente "falta la etiqueta stop-the-line (GitHub devuelve otro nombre)"
+printf '200\n<html>%s</html>\n' "$canary" > "$GH/labels/stop-the-line"
+blocks incidente "respuesta inesperada de GitHub (etiqueta stop-the-line)"
+printf '200\n[{"name": "incident"}]\n' > "$GH/labels/incident"
+blocks incidente "respuesta inesperada de GitHub (etiqueta incident)"
+printf '403\n' > "$GH/labels/incident"
+blocks incidente "GitHub responde HTTP 403 (etiqueta incident)"
+rm "$GH/labels/incident"
+blocks incidente "no se puede consultar GitHub (etiqueta incident)"
+FAKE_CURL_RC=18 blocks incidente "no se puede consultar GitHub (etiqueta incident); no se puede consultar GitHub (etiqueta stop-the-line)" # 200 cortada
 
 # Ventana de la fase 1 en hora de Lima (UTC−5).
 at 2026 11 30 9 0 && passes "lunes 09:00"
