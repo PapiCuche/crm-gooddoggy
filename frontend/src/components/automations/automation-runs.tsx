@@ -2,7 +2,7 @@
 
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useFormatter, useTranslations } from "next-intl";
-import { useId } from "react";
+import { useId, useState } from "react";
 
 import { useTenant } from "@/components/app-shell/tenant-context";
 import { useMembers } from "@/components/inbox/members";
@@ -155,12 +155,15 @@ export function RunHistory() {
 // solo sobre las ejecuciones ya cargadas. Suma los `recipients` de todas: el barrido pasa las
 // `DONE` a `CLOSED` y les deja los suyos, y las `SKIPPED`, `FAILED` o `DEAD` no tienen ninguno.
 // Dice siempre sobre cuántas y desde cuándo: si quedan páginas más nuevas que `simulate_since`
-// sin cargar más allá, el cálculo empieza en la más antigua cargada.
+// sin cargar más allá, el cálculo empieza en la más antigua cargada. Lo mismo si entró hace más de
+// `KEPT_DAYS`: la purga del historial (F11-10) ya pudo borrar las cerradas de antes.
+const KEPT_DAYS = 180;
 export function SimulateSummary({ rule }: { rule: AutomationRule }) {
   const t = useTranslations("automations.summary");
   const format = useFormatter();
   const [runs, rows] = useRuns();
   const people = usePeople();
+  const [now] = useState(() => Date.now()); // la hora al abrir la pantalla
   const since = rule.mode === "SIMULATE" ? rule.simulate_since : null;
   if (!since || !runs.data) return null;
   const start = Date.parse(since);
@@ -169,7 +172,8 @@ export function SimulateSummary({ rule }: { rule: AutomationRule }) {
       run.rule_key === rule.key && run.mode === "SIMULATE" && Date.parse(run.created_at) >= start,
   );
   const oldest = rows.at(-1)?.created_at;
-  const partial = runs.hasNextPage && !!oldest && Date.parse(oldest) > start;
+  const purged = start < now - KEPT_DAYS * 86_400_000;
+  const partial = (runs.hasNextPage || purged) && !!oldest && Date.parse(oldest) > start;
   const who = people(mine.flatMap((run) => run.recipients));
   const total = who.reduce((sum, one) => sum + one.count, 0);
   return (

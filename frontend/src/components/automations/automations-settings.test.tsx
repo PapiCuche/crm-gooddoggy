@@ -429,6 +429,15 @@ describe("Automatizaciones: historial y resumen de SIMULATE (F11-08a2)", () => {
     expect(screen.queryByRole("button", { name: "Cargar más" })).toBeNull();
   });
 
+  it("en SIMULATE hace más de 180 días: la purga (F11-10) pudo borrar, no es el total", async () => {
+    const NEWEST = new Date(Date.now() - HOUR).toISOString();
+    serve({ [GET]: ok(state(simulating(200))), [RUNS]: page([run({ created_at: NEWEST })]) });
+    show(SUPERVISOR);
+    const at = new Intl.DateTimeFormat("es-PE", { ...WHEN, timeZone: "America/Lima" });
+    const text = `Según la 1 ejecución cargada desde ${at.format(new Date(NEWEST))}. No es el total`;
+    expect(await within(await card(RULE)).findByText(text, { exact: false })).toBeVisible();
+  });
+
   it("historial vacío; si falla, se dice, no hay resumen y se puede reintentar", async () => {
     let down = true;
     serve({

@@ -1,7 +1,8 @@
 """Automatizaciones internas de seguimiento (F11-02; ADR-049 §4). Tres tablas tenant-owned con
 FORCE RLS: la configuración de cada regla, el interruptor de la organización y el historial de
 ejecuciones. Los CHECK, las FKs compuestas y los privilegios por columna de `crm_app` están en la
-migración 0001; `crm_app` no borra ninguna de las tres."""
+migración 0001. `crm_app` no borra reglas ni interruptores; de `automation_runs` borra solo lo que
+deja la purga de 180 días (F11-10, migración 0004: disparador que lo limita y lo audita)."""
 
 from django.contrib.postgres.fields import ArrayField
 from django.db import models

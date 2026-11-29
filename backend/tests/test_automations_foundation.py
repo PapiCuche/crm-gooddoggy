@@ -124,7 +124,8 @@ def test_crm_app_never_deletes_truncates_or_rewrites_keys_and_identity(
     run(migrator, crm.a, pk)
     migrator.execute(SWITCH, [crm.a, False])
     for table in ("automation_rules", "automation_switches", "automation_runs"):
-        assert refused(crm.a, f"DELETE FROM {table}") == "42501"  # noqa: S608
+        denied = "automation_runs_retention" if table == "automation_runs" else "42501"
+        assert refused(crm.a, f"DELETE FROM {table}") == denied  # noqa: S608 — F11-10: la purga
         assert refused(crm.a, f"TRUNCATE {table}") == "42501"
         assert refused(crm.a, f"UPDATE {table} SET organization_id = organization_id") == "42501"  # noqa: S608
     for column in ("key", "id", "created_at"):

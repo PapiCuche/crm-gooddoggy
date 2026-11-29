@@ -1,8 +1,11 @@
 """F11-05a (ADR-049 §3, §7): `automations.sweep` (beat, 60 s) encola `automations.evaluate` por
-organización accesible. Con `AUTOMATIONS_ENABLED` apagado ninguna de las dos toca la base."""
+organización accesible. Con `AUTOMATIONS_ENABLED` apagado ninguna de las dos toca la base.
+F11-10: `automations.purge_runs` (beat, a diario) purga el historial a 180 días; apagado,
+tampoco consulta nada."""
 
 from uuid import UUID
 
+from apps.automations import retention
 from apps.automations import sweep as sweeper
 from apps.automations.commands import globally_on
 from apps.organizations.models import Organization
@@ -47,3 +50,9 @@ def sweep() -> dict[str, int]:
                          error=type(error).__name__)  # fmt: skip
             done["failed"] += 1
     return done
+
+
+@platform_task(name="automations.purge_runs", ignore_result=True)
+def purge_runs() -> dict[str, int]:
+    """Las ejecuciones cerradas o muertas de más de 180 días (`retention.purge`); solo cuentas."""
+    return retention.purge()

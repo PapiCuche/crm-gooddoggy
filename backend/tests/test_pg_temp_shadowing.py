@@ -68,6 +68,8 @@ FUNCTIONS = (
     "public.conversations_reply_wait()",  # F11-04, INVOKER
     "public.messages_sending_stamped()",  # F7b-21, INVOKER
     "public.credentials_stamped()",
+    "public.automation_runs_retention()",  # F11-10, INVOKER
+    "public.automation_runs_purged()",
 )
 
 
