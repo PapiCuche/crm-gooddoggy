@@ -12,7 +12,10 @@ import { isOpen } from "./task-time";
 // Una tarea en una lista (F5-08c). Todo texto que escribió otra persona (título, descripción,
 // nombre del cliente) va como texto plano. El nombre del cliente llega `null` si quien consulta
 // no puede ver ese contacto (D-F6-10; un Supervisor ve tareas de su equipo con clientes que no
-// son suyos): se dice sin nombre y sin enlace a una ficha que tampoco abriría.
+// son suyos): se dice sin nombre y sin enlace a una ficha que tampoco abriría. F11-08b: la que
+// creó una automatización (`source = AUTOMATION`) lo dice con «Automática», y la de una
+// conversación o una cotización enlaza a ella solo si la API da su id (`null` si quien mira no la
+// ve con su alcance: entonces no hay enlace, como sin vínculo).
 export function TaskRow({
   task,
   late,
@@ -44,8 +47,13 @@ export function TaskRow({
         !isOpen(task) && "opacity-75",
       )}
     >
-      <p className="font-medium">
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">
         <Plain>{task.title}</Plain>
+        {task.source === "AUTOMATION" ? (
+          <span className="border-foreground/20 bg-surface-raised rounded-full border px-2 py-0.5 text-xs leading-4 font-medium">
+            {t("row.automatic")}
+          </span>
+        ) : null}
       </p>
       <p className="text-muted flex flex-wrap gap-x-3 gap-y-1 text-sm">
         <span>{t(`types.${task.type}`)}</span>
@@ -84,6 +92,28 @@ export function TaskRow({
             className="underline-offset-4 hover:underline"
           >
             {t("row.opportunity")}
+          </Link>
+        </p>
+      ) : null}
+      {task.conversation_id ? (
+        <p className="text-sm">
+          <Link
+            href={`/o/${slug}/inbox?c=${task.conversation_id}`}
+            prefetch={false}
+            className="underline-offset-4 hover:underline"
+          >
+            {t("row.conversation")}
+          </Link>
+        </p>
+      ) : null}
+      {task.quote_id ? (
+        <p className="text-sm">
+          <Link
+            href={`/o/${slug}/cotizaciones/${task.quote_id}`}
+            prefetch={false}
+            className="underline-offset-4 hover:underline"
+          >
+            {t("row.quote")}
           </Link>
         </p>
       ) : null}

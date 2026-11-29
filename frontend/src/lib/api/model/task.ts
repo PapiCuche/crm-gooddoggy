@@ -26,6 +26,16 @@ export interface Task {
   contact: TaskContactRef;
   /** @nullable */
   opportunity_id: string | null;
+  /**
+   * La conversación de la tarea; `null` si no hay o quien consulta no puede verla (`conversations.view` y su alcance).
+   * @nullable
+   */
+  conversation_id: string | null;
+  /**
+   * La cotización de la tarea; `null` si no hay o quien consulta no puede verla (`quotes.view` y su alcance).
+   * @nullable
+   */
+  quote_id: string | null;
   /** @nullable */
   due_at: string | null;
   /** `due_at` es un día: se muestra sin hora. */

@@ -396,7 +396,8 @@ def test_my_tasks_lists_an_automation_task_with_its_fixed_text(w: SimpleNamespac
         f"Responder a la conversación {w.convo.number}", "AUTOMATION", "PENDING", "HIGH",
     )  # fmt: skip
     assert row["description"] == automation.TEMPLATES[(UNANSWERED, 1)].description
-    assert "conversation_id" not in row and "created_by_user_id" not in row  # la API no cambia
+    assert "created_by_user_id" not in row  # el autor no sale
+    assert "conversation_id" in row  # F11-08b: según el alcance (test_tasks_subject_links)
     detail = signed(w.vera).get(f"/api/v1/o/org-a/tasks/{task.pk}/")
     assert detail.status_code == 200 and detail.json()["source"] == "AUTOMATION"
 

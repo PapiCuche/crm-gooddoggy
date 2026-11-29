@@ -152,6 +152,9 @@ ignore_imports = [
     # F11-03 (ADR-049 §4): la tarea automática lee el número y el contacto de su sujeto
     "apps.tasks.automation -> apps.conversations.models",
     "apps.tasks.automation -> apps.quotes.models",
+    # F11-08b: la tarea enlaza a su conversación o cotización solo si quien la ve puede verla
+    "apps.tasks.api.tasks -> apps.conversations.models",
+    "apps.tasks.api.tasks -> apps.quotes.models",
 ]
 
 [[tool.importlinter.contracts]]

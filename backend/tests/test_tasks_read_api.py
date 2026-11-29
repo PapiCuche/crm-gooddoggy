@@ -29,6 +29,7 @@ TASKS = "/api/v1/o/org-a/tasks/"
 UNAUTHENTICATED = (401, b'{"code":"NOT_AUTHENTICATED"}')
 FIELDS = {
     "id", "type", "title", "description", "assigned_user_id", "contact", "opportunity_id",
+    "conversation_id", "quote_id",
     "due_at", "is_all_day", "reminder_at", "status", "priority", "completed_at",
     "completed_by_user_id", "cancel_reason", "source", "created_at", "updated_at", "version",
 }  # fmt: skip

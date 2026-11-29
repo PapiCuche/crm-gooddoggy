@@ -20280,6 +20280,18 @@ components:
           type: string
           format: uuid
           nullable: true
+        conversation_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: La conversación de la tarea; `null` si no hay o quien consulta
+            no puede verla (`conversations.view` y su alcance).
+        quote_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: La cotización de la tarea; `null` si no hay o quien consulta
+            no puede verla (`quotes.view` y su alcance).
         due_at:
           type: string
           format: date-time
@@ -20324,6 +20336,7 @@ components:
       - completed_at
       - completed_by_user_id
       - contact
+      - conversation_id
       - created_at
       - description
       - due_at
@@ -20331,6 +20344,7 @@ components:
       - is_all_day
       - opportunity_id
       - priority
+      - quote_id
       - reminder_at
       - source
       - status

@@ -375,3 +375,62 @@ describe("crear y cambiar una tarea", () => {
     }
   });
 });
+
+describe("Mis tareas: las automáticas (F11-08b)", () => {
+  const CHAT = "0193a000-0000-7000-8000-00000000c0c0";
+  const QUOTE = "0193a000-0000-7000-8000-0000000000a1";
+  const row = (title: string) => screen.getByText(title).closest("li")!;
+
+  it("marca «Automática» y enlaza a su conversación o a su cotización", async () => {
+    serve(() =>
+      page(
+        task("c", { source: "AUTOMATION", conversation_id: CHAT }),
+        task("q", { source: "AUTOMATION", type: "QUOTE", quote_id: QUOTE }),
+        task("m"),
+        task("ai", { source: "AI" }), // otra fuente: no es una automatización
+      ),
+    );
+    show("tasks.view");
+    await screen.findByText("Tarea c");
+    const chat = within(row("Tarea c"));
+    expect(chat.getByText("Automática")).toBeVisible();
+    expect(chat.getByRole("link", { name: "Abrir la conversación" })).toHaveAttribute(
+      "href",
+      `/o/acme/inbox?c=${CHAT}`,
+    );
+    expect(chat.queryByRole("link", { name: "Abrir la cotización" })).toBeNull();
+    const quote = within(row("Tarea q"));
+    expect(quote.getByText("Automática")).toBeVisible();
+    expect(quote.getByRole("link", { name: "Abrir la cotización" })).toHaveAttribute(
+      "href",
+      `/o/acme/cotizaciones/${QUOTE}`,
+    );
+    const manual = within(row("Tarea m"));
+    expect(manual.queryByText("Automática")).toBeNull();
+    expect(manual.queryAllByRole("link")).toEqual([]);
+    expect(within(row("Tarea ai")).queryByText("Automática")).toBeNull();
+  });
+
+  it("sin acceso al sujeto (la API da null) dice «Automática» sin enlace", async () => {
+    serve(() =>
+      page(task("x", { source: "AUTOMATION", title: "Responder a la conversación C-9" })),
+    );
+    show("tasks.view");
+    const shown = within(
+      (await screen.findByText("Responder a la conversación C-9")).closest("li")!,
+    );
+    expect(shown.getByText("Automática")).toBeVisible();
+    expect(shown.queryAllByRole("link")).toEqual([]);
+  });
+
+  it("una automática cancelada sigue marcada y en la lista, con su estado", async () => {
+    serve(() =>
+      page(task("k", { source: "AUTOMATION", status: "CANCELLED", conversation_id: CHAT })),
+    );
+    show("tasks.view");
+    const shown = within((await screen.findByText("Tarea k")).closest("li")!);
+    expect(shown.getByText("Automática")).toBeVisible();
+    expect(shown.getByText("Cancelada")).toBeVisible();
+    expect(shown.getByRole("link", { name: "Abrir la conversación" })).toBeVisible();
+  });
+});

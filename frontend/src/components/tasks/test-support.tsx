@@ -21,6 +21,7 @@ export const task = (id: string, changes: Partial<Task> = {}) =>
   ({
     ...{ id, type: "CALL", title: `Tarea ${id}`, description: "", assigned_user_id: "u1" },
     ...{ contact: { id: null, display_name: null }, opportunity_id: null },
+    ...{ conversation_id: null, quote_id: null },
     ...{ due_at: "2026-11-11T19:00:00Z", is_all_day: false, reminder_at: null },
     ...{ status: "PENDING", priority: "MEDIUM", completed_at: null, completed_by_user_id: null },
     ...{ cancel_reason: null, source: "MANUAL", created_at: "x", updated_at: "x", version: 2 },
