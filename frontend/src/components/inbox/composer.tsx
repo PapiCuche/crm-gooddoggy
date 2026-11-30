@@ -66,6 +66,15 @@ const BY_STATUS: Record<number, ApiErrorKey> = {
   413: "MEDIA_TOO_LARGE",
   415: "MEDIA_TYPE_NOT_ALLOWED",
 };
+// UX-INBOX-04d: un resultado desconocido. La red cayó, o respondió sin el `code` de la API (que siempre
+// lo pone, también en un 500) un 502/504 del proxy o un 520/524 de una CDN delante (el 524 llega a los
+// 100 s con la petición ya en el origen): pudo guardarse. Va del lado seguro: Caddy también da 502/504
+// con el backend caído y el borde compartido un 502 a un cuerpo demasiado grande, y esos solo piden
+// confirmar. Un 503 o un 500 sin `code` sigue como siempre (el intento conserva su id); con `code`,
+// decide la API.
+const UNKNOWN = [502, 504, 520, 524];
+const unknown = (error: ApiError) =>
+  error.code === "NETWORK_ERROR" || (error.bare && UNKNOWN.includes(error.status));
 const failure = (error: ApiError): ApiErrorKey => {
   const key = apiErrorKey(error);
   return (key === "INTERNAL_ERROR" && BY_STATUS[error.status]) || key;
@@ -275,6 +284,7 @@ function ComposeBox({
   const text = useDraftsValue((all) => all.get(draft).text);
   const busy = useDraftsValue((all) => all.get(draft).sending);
   const unsure = useDraftsValue((all) => !!all.get(draft).attempt?.unsure);
+  const unsureFile = useDraftsValue((all) => !!all.get(draft).attempt?.media); // el dudoso llevaba archivo
   const notice = useDraftsValue((all) => all.get(draft).notice ?? null);
   const press = useDraftsValue((all) => all.get(draft).press ?? null);
   const attemptId = useDraftsValue((all) => all.get(draft).attempt?.id ?? null);
@@ -297,8 +307,9 @@ function ComposeBox({
   const [file, setFile] = useState<File | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null); // el archivo elegido no se adjuntó
   // UX-INBOX-04c: el primer «Enviar» tras un archivo dudoso; vale solo para ese texto y ese archivo.
-  const [armed, setArmed] = useState<{ text: string; file: File | null } | null>(null);
-  const confirmed = armed?.text === text && armed.file === file;
+  // Atado a su intento: armado para otro dudoso anterior no confirma el de ahora.
+  const [armed, setArmed] = useState<{ id: string; text: string; file: File | null } | null>(null);
+  const confirmed = armed?.id === attemptId && armed.text === text && armed.file === file;
   const picker = useRef<HTMLInputElement>(null);
   const settleUntil = useRef(0); // hasta cuándo un Enter no envía lo recién insertado
   const tap = useCoarse() ? "Touch" : ""; // la ayuda de teclas y la tecla del teléfono
@@ -492,7 +503,7 @@ function ComposeBox({
       const tried = drafts.get(request.draft).attempt;
       const grown = tried?.id === request.client_message_id && tried.first !== request.body;
       if (error.code === "CLIENT_MESSAGE_ID_TAKEN" && !tried?.unsure) forget(request); // sigue dudoso
-      if (error.code === "NETWORK_ERROR" && request.file) {
+      if (unknown(error) && !note) {
         drafts.update(request.draft, ({ attempt }) =>
           attempt?.id === request.client_message_id
             ? { attempt: { ...attempt, unsure: true } }
@@ -501,7 +512,7 @@ function ComposeBox({
       }
       const reason = failure(error);
       if (DROP_FILE_ON.includes(reason)) {
-        forget(request);
+        if (!tried?.unsure) forget(request); // el pie que queda no sale con otro id sin confirmar
         setFile(null);
         setRefusal(errors(`api.${reason}`));
         return;
@@ -518,7 +529,9 @@ function ComposeBox({
             ? t("idTakenGrown")
             : reason === "CLIENT_MESSAGE_ID_TAKEN" && request.file
               ? t("idTakenMedia")
-              : errors(`api.${reason}`),
+              : unknown(error) && error.bare
+                ? t("unknown", { note: String(note) })
+                : errors(`api.${reason}`),
       );
     },
   });
@@ -531,13 +544,16 @@ function ComposeBox({
     // respuesta, el mismo id no deja que salga dos veces. Otro texto empieza un intento nuevo.
     let tried = drafts.get(draft).attempt;
     const sameFile = tried?.media ? file !== null && file === sentFile.current : file === null;
-    // Uno dudoso solo se repite idéntico: con otro texto, el mismo id chocaría y otro lo duplicaría.
-    const same = tried?.unsure ? text === tried.first : text.startsWith(tried?.first ?? "");
+    // Un archivo dudoso solo se repite idéntico: con otro pie, el mismo id chocaría y otro lo
+    // duplicaría. Un texto dudoso que solo creció conserva su id (F8-09b): si el primero llegó, el
+    // servidor responde que el id está ocupado y no sale dos veces; otro texto pide confirmar.
+    const same =
+      tried?.unsure && tried.media ? text === tried.first : text.startsWith(tried?.first ?? "");
     if (!tried || !same || !sameFile) {
       // Su archivo pudo llegar: el primer toque solo avisa (y un doble toque no confirma: `SETTLE`).
       if (tried?.unsure && !confirmed) {
         settleUntil.current = performance.now() + SETTLE;
-        return setArmed({ text, file });
+        return setArmed({ id: tried.id, text, file });
       }
       tried = { id: uuid(), first: text, media: file !== null };
     }
@@ -783,7 +799,8 @@ function ComposeBox({
       {quick.notice}
       {unsure ? (
         <p role="status" className="text-sm font-medium max-sm:col-span-2">
-          {t("unsure.warning")} {confirmed ? t(file ? "unsure.file" : "unsure.text") : null}
+          {t("unsure.warning", { file: String(unsureFile) })}{" "}
+          {confirmed ? t(file || !unsureFile ? "unsure.file" : "unsure.text") : null}
         </p>
       ) : null}
       {held ? (

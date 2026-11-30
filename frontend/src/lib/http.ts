@@ -11,14 +11,24 @@ export class ApiError extends Error {
   readonly code: string;
   readonly fields?: Record<string, unknown>;
   readonly retryAfter?: number; // segundos enteros de `Retry-After`; la forma de fecha se ignora
+  // La respuesta no traía el `code` de la API (que siempre lo pone, también en un 500): la dio otro,
+  // p. ej. el proxy. `code` es entonces `INTERNAL_ERROR`.
+  readonly bare: boolean;
 
-  constructor(status: number, code: string, fields?: Record<string, unknown>, retryAfter?: number) {
+  constructor(
+    status: number,
+    code: string,
+    fields?: Record<string, unknown>,
+    retryAfter?: number,
+    bare = false,
+  ) {
     super(code);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.fields = fields;
     this.retryAfter = retryAfter;
+    this.bare = bare;
   }
 }
 
@@ -76,13 +86,15 @@ export async function apiFetch<T>(
   if (!response.ok) {
     const error = (body ?? {}) as { code?: unknown; fields?: unknown };
     const wait = response.headers.get("Retry-After") ?? "";
+    const coded = typeof error.code === "string";
     throw new ApiError(
       response.status,
-      typeof error.code === "string" ? error.code : "INTERNAL_ERROR",
+      coded ? (error.code as string) : "INTERNAL_ERROR",
       typeof error.fields === "object" && error.fields !== null && !Array.isArray(error.fields)
         ? (error.fields as Record<string, unknown>)
         : undefined,
       /^[1-9]\d{0,8}$/.test(wait) ? Number(wait) : undefined,
+      !coded,
     );
   }
   onStatus?.(response.status);

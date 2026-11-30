@@ -581,7 +581,8 @@ describe("borradores por organización, conversación y modo (UX-INBOX-04)", () 
     net.expire();
     expect(await screen.findByRole("alert")).toHaveTextContent("No hay conexión con el servidor");
     expect(await box()).not.toHaveAttribute("readonly");
-    expect(screen.queryByText(/Puede que el archivo/)).toBeNull(); // sin archivo, nada que dudar
+    expect(screen.queryByText(/Puede que el archivo/)).toBeNull(); // sin archivo: dice «el mensaje»
+    expect(screen.getByText(/Puede que el mensaje ya se haya enviado/)).toBeVisible(); // UX-INBOX-04d
     await away();
     expect(await box()).toHaveValue("Hola Rosa");
     net.answer();
@@ -1108,5 +1109,148 @@ describe("envío retenido sin conexión: 5 minutos o «Cancelar» (UX-INBOX-06f)
     await waitFor(() => expect(media()).toHaveLength(1));
     const sent = (media()[0]![1]!.body as FormData).get("client_message_id");
     expect(new Set([sent, ...pressedIds(client)]).size).toBe(1);
+  });
+});
+
+describe("resultado desconocido tras un 502/504 del proxy (UX-INBOX-04d)", () => {
+  const pause = () => act(() => new Promise((resolve) => setTimeout(resolve, 550))); // tras `SETTLE`
+  const doubt = /Puede que el mensaje ya se haya enviado/;
+  const fail = async (reply: Reply) => {
+    let next = reply;
+    const s = server({ send: () => next });
+    show();
+    await openChat();
+    await type("Hola Rosa");
+    fireEvent.click(sendButton());
+    await screen.findByRole("alert");
+    return Object.assign(s, { reply: (r: Reply) => void (next = r) });
+  };
+
+  it.each([502, 504, 520, 524])(
+    "un %i sin `code` es dudoso: lo sumado lleva su id; otro texto pide confirmar y sale con otro",
+    async (status) => {
+      const s = await fail({ status });
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "El servidor no confirmó si se envió. Si reintentas sin cambiar nada",
+      );
+      expect(screen.getByText(doubt)).toHaveAttribute("role", "status");
+      s.reply({ status: 409, body: { code: "CLIENT_MESSAGE_ID_TAKEN" } }); // el primero sí llegó
+      await type("Hola Rosa, ¿cómo estás?"); // solo creció: el mismo id, el servidor no lo duplica
+      fireEvent.click(sendButton());
+      expect(await screen.findByText(/primera parte ya se haya enviado/)).toBeVisible();
+      expect(screen.getByText(doubt)).toBeVisible(); // sigue dudoso
+      await type("¿Cómo estás?"); // otro texto: el primer toque solo avisa
+      fireEvent.click(sendButton());
+      fireEvent.click(sendButton()); // doble toque: el segundo no confirma
+      expect(await screen.findByText(/se enviará como mensaje nuevo/)).toBeVisible();
+      await settle();
+      expect(s.posts()).toHaveLength(2);
+      s.reply({ status: 202, body: saved("s2", "¿Cómo estás?") });
+      await pause();
+      fireEvent.click(sendButton());
+      await waitFor(() => expect(s.posts()).toHaveLength(3));
+      const [first, grown, other] = s.ids();
+      expect(grown).toBe(first);
+      expect(other).not.toBe(first);
+      await waitFor(() => expect(screen.queryByText(doubt)).toBeNull());
+    },
+  );
+
+  it("una confirmación armada para un dudoso anterior no vale para el siguiente", async () => {
+    const s = await fail({ status: 502 });
+    await type("Chau");
+    fireEvent.click(sendButton()); // arma la confirmación de este dudoso
+    expect(await screen.findByText(/se enviará como mensaje nuevo/)).toBeVisible();
+    await pause();
+    s.reply({ status: 202, body: saved("s1", "Hola Rosa") });
+    await type("Hola Rosa"); // el idéntico sale y lo resuelve
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(box()).resolves.toHaveValue(""));
+    s.reply({ status: 502 });
+    await type("Precio?");
+    fireEvent.click(sendButton());
+    expect(await screen.findByText(doubt)).toBeVisible(); // otro dudoso, otro intento
+    await type("Chau");
+    fireEvent.click(sendButton()); // un solo toque: solo avisa
+    expect(await screen.findByText(/se enviará como mensaje nuevo/)).toBeVisible();
+    await settle();
+    expect(s.posts().map(({ body }) => body)).toEqual(["Hola Rosa", "Hola Rosa", "Precio?"]);
+  });
+
+  it("tras un 504 sin `code`, el reintento idéntico sale sin confirmar y con el mismo id", async () => {
+    const s = await fail({ status: 504, body: { detail: "upstream timeout" } });
+    expect(screen.getByText(doubt)).toBeVisible();
+    s.reply({ status: 202, body: saved("s1", "Hola Rosa") });
+    fireEvent.click(sendButton("Reintentar"));
+    await waitFor(() => expect(box()).resolves.toHaveValue(""));
+    const [first, again] = s.ids();
+    expect(again).toBe(first); // el servidor devuelve el ya guardado
+    expect(screen.queryByText(doubt)).toBeNull();
+  });
+
+  it("sin red también es dudoso en una respuesta sin archivo: otro texto pide confirmar", async () => {
+    const s = server({ send: () => ({ status: 202, body: saved("s2", "Adiós") }) });
+    const inner = s.api.getMockImplementation()!;
+    let down = true;
+    s.api.mockImplementation(async (input, init) => {
+      if (init?.method !== "POST" || !down) return inner(input, init);
+      down = false;
+      throw new TypeError("Failed to fetch"); // pudo llegar: no se sabe
+    });
+    show();
+    await openChat();
+    await type("Hola Rosa");
+    fireEvent.click(sendButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent("No hay conexión con el servidor");
+    expect(screen.getByText(doubt)).toBeVisible();
+    await type("Adiós");
+    fireEvent.click(sendButton());
+    expect(await screen.findByText(/se enviará como mensaje nuevo/)).toBeVisible();
+    await settle();
+    expect(s.posts()).toHaveLength(1);
+    await pause();
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(s.posts()).toHaveLength(2));
+    const [first, second] = s.ids();
+    expect(second).not.toBe(first);
+  });
+
+  it.each([
+    [502, { code: "INTERNAL_ERROR" }, "Algo salió mal de nuestro lado"],
+    [503, { code: "RATE_LIMITED" }, "Demasiados intentos"],
+    [503, undefined, "Algo salió mal de nuestro lado"], // el proxy sin backend: no llegó a la API
+    [500, undefined, "Algo salió mal de nuestro lado"],
+  ])("un %i con %j no es dudoso: lo de siempre", async (status, body, said) => {
+    const s = await fail({ status, body });
+    expect(screen.getByRole("alert")).toHaveTextContent(said);
+    expect(screen.queryByText(doubt)).toBeNull();
+    await type("Otro texto"); // otro texto empieza otro intento, sin aviso
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(s.posts()).toHaveLength(2));
+    const [first, second] = s.ids();
+    expect(second).not.toBe(first);
+  });
+
+  it("una nota tras un 502 sin `code` lo dice, sin el aviso de dos toques (no sale al cliente)", async () => {
+    const s = server();
+    const inner = s.api.getMockImplementation()!;
+    const notes: string[] = [];
+    s.api.mockImplementation(async (input, init) => {
+      if (!String(input).endsWith("/1/notes/")) return inner(input, init);
+      notes.push(JSON.parse(String(init!.body)).client_message_id);
+      return new Response(null, { status: 502 });
+    });
+    show(grants("conversations.view", "messages.note"));
+    await openChat();
+    await type("Llamar mañana", "Nota interna");
+    fireEvent.click(sendButton("Guardar nota"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "El servidor no confirmó si se guardó la nota.",
+    );
+    expect(screen.queryByText(/Puede que/)).toBeNull();
+    await type("Llamar el lunes", "Nota interna");
+    fireEvent.click(sendButton("Guardar nota"));
+    await waitFor(() => expect(notes).toHaveLength(2));
+    expect(notes[1]).not.toBe(notes[0]);
   });
 });
