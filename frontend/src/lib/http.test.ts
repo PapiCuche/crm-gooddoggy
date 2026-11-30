@@ -156,6 +156,7 @@ describe("apiFetch", () => {
     const replies: [Response, boolean][] = [
       [new Response("<h1>502</h1>", { status: 502 }), true],
       [new Response(null, { status: 504 }), true],
+      [new Response("error code: 524", { status: 524 }), true], // una CDN delante
       [json(502, { detail: "upstream" }), true],
       [json(502, { code: 7 }), true], // un `code` que no es texto no es de la API
       [json(503, { code: "MEDIA_SCAN_UNAVAILABLE" }), false],

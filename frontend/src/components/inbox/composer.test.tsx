@@ -1126,7 +1126,7 @@ describe("resultado desconocido tras un 502/504 del proxy (UX-INBOX-04d)", () =>
     return Object.assign(s, { reply: (r: Reply) => void (next = r) });
   };
 
-  it.each([502, 504])(
+  it.each([502, 504, 520, 524])(
     "un %i sin `code` es dudoso: lo sumado lleva su id; otro texto pide confirmar y sale con otro",
     async (status) => {
       const s = await fail({ status });
@@ -1155,6 +1155,27 @@ describe("resultado desconocido tras un 502/504 del proxy (UX-INBOX-04d)", () =>
       await waitFor(() => expect(screen.queryByText(doubt)).toBeNull());
     },
   );
+
+  it("una confirmación armada para un dudoso anterior no vale para el siguiente", async () => {
+    const s = await fail({ status: 502 });
+    await type("Chau");
+    fireEvent.click(sendButton()); // arma la confirmación de este dudoso
+    expect(await screen.findByText(/se enviará como mensaje nuevo/)).toBeVisible();
+    await pause();
+    s.reply({ status: 202, body: saved("s1", "Hola Rosa") });
+    await type("Hola Rosa"); // el idéntico sale y lo resuelve
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(box()).resolves.toHaveValue(""));
+    s.reply({ status: 502 });
+    await type("Precio?");
+    fireEvent.click(sendButton());
+    expect(await screen.findByText(doubt)).toBeVisible(); // otro dudoso, otro intento
+    await type("Chau");
+    fireEvent.click(sendButton()); // un solo toque: solo avisa
+    expect(await screen.findByText(/se enviará como mensaje nuevo/)).toBeVisible();
+    await settle();
+    expect(s.posts().map(({ body }) => body)).toEqual(["Hola Rosa", "Hola Rosa", "Precio?"]);
+  });
 
   it("tras un 504 sin `code`, el reintento idéntico sale sin confirmar y con el mismo id", async () => {
     const s = await fail({ status: 504, body: { detail: "upstream timeout" } });

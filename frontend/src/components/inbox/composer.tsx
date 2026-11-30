@@ -66,12 +66,15 @@ const BY_STATUS: Record<number, ApiErrorKey> = {
   413: "MEDIA_TOO_LARGE",
   415: "MEDIA_TYPE_NOT_ALLOWED",
 };
-// UX-INBOX-04d: un resultado desconocido. La red cayó, o el proxy respondió 502/504 sin el `code` de la
-// API (la API siempre lo pone, también en un 500): perdió o dejó de esperar la respuesta de una
-// petición que ya había pasado, que pudo guardarse. Un 503 o un 500 sin `code` no llegó a la API
-// (sin backend disponible, o un fallo del propio proxy): el de siempre. Con `code`, decide la API.
+// UX-INBOX-04d: un resultado desconocido. La red cayó, o respondió sin el `code` de la API (que siempre
+// lo pone, también en un 500) un 502/504 del proxy o un 520/524 de una CDN delante (el 524 llega a los
+// 100 s con la petición ya en el origen): pudo guardarse. Va del lado seguro: Caddy también da 502/504
+// con el backend caído y el borde compartido un 502 a un cuerpo demasiado grande, y esos solo piden
+// confirmar. Un 503 o un 500 sin `code` sigue como siempre (el intento conserva su id); con `code`,
+// decide la API.
+const UNKNOWN = [502, 504, 520, 524];
 const unknown = (error: ApiError) =>
-  error.code === "NETWORK_ERROR" || (error.bare && (error.status === 502 || error.status === 504));
+  error.code === "NETWORK_ERROR" || (error.bare && UNKNOWN.includes(error.status));
 const failure = (error: ApiError): ApiErrorKey => {
   const key = apiErrorKey(error);
   return (key === "INTERNAL_ERROR" && BY_STATUS[error.status]) || key;
@@ -304,8 +307,9 @@ function ComposeBox({
   const [file, setFile] = useState<File | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null); // el archivo elegido no se adjuntó
   // UX-INBOX-04c: el primer «Enviar» tras un archivo dudoso; vale solo para ese texto y ese archivo.
-  const [armed, setArmed] = useState<{ text: string; file: File | null } | null>(null);
-  const confirmed = armed?.text === text && armed.file === file;
+  // Atado a su intento: armado para otro dudoso anterior no confirma el de ahora.
+  const [armed, setArmed] = useState<{ id: string; text: string; file: File | null } | null>(null);
+  const confirmed = armed?.id === attemptId && armed.text === text && armed.file === file;
   const picker = useRef<HTMLInputElement>(null);
   const settleUntil = useRef(0); // hasta cuándo un Enter no envía lo recién insertado
   const tap = useCoarse() ? "Touch" : ""; // la ayuda de teclas y la tecla del teléfono
@@ -549,7 +553,7 @@ function ComposeBox({
       // Su archivo pudo llegar: el primer toque solo avisa (y un doble toque no confirma: `SETTLE`).
       if (tried?.unsure && !confirmed) {
         settleUntil.current = performance.now() + SETTLE;
-        return setArmed({ text, file });
+        return setArmed({ id: tried.id, text, file });
       }
       tried = { id: uuid(), first: text, media: file !== null };
     }

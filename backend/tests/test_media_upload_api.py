@@ -504,7 +504,8 @@ def test_the_replay_rechecks_the_permission_and_the_scope_under_the_lock(
             commands.replayed_media(me, **wanted)
 
 
-WAITING = "SELECT count(*) FROM pg_locks WHERE NOT granted"
+# Quien espera a la conexión `holder` (su pid), no cualquier espera del clúster.
+WAITING = "SELECT count(*) FROM pg_locks WHERE NOT granted AND %s = ANY(pg_blocking_pids(pid))"
 
 
 def test_the_replay_checks_the_scope_on_the_row_it_locked(
@@ -541,11 +542,12 @@ def test_the_replay_checks_the_scope_on_the_row_it_locked(
     with psycopg.connect(migrator_conninfo()) as holder:
         holder.execute(mine, [inbox.vera.pk, convo])  # a otra persona; bloqueada, sin confirmar
         thread.start()
+        blocker = [holder.info.backend_pid]
         for _ in range(200):
-            if not thread.is_alive() or migrator.execute(WAITING).fetchone() == (1,):
+            if not thread.is_alive() or migrator.execute(WAITING, blocker).fetchone() == (1,):
                 break
             time.sleep(0.05)
-        waited = thread.is_alive() and migrator.execute(WAITING).fetchone() == (1,)
+        waited = thread.is_alive() and migrator.execute(WAITING, blocker).fetchone() == (1,)
         holder.commit()
     thread.join(timeout=30)
     assert waited  # esperó a la fila: no la leyó sin bloqueo

@@ -323,7 +323,7 @@ describe("adjuntar desde el cuadro de redacción (F7-09b3)", () => {
     expect(s.forms()[2]!.get("client_message_id")).not.toBe(first);
   });
 
-  it.each([502, 504])(
+  it.each([502, 504, 520, 524])(
     "un %i del proxy sin `code` es dudoso: el idéntico lleva su id; otro pie pide confirmar (UX-INBOX-04d)",
     async (status) => {
       let reply: Reply = { status };
