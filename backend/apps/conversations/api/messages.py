@@ -37,6 +37,7 @@ from core.tenancy import context
 
 TAKEN = "Ese id externo ya es de otro mensaje."
 BAD_CONTACT = "No es un contacto de la organización que puedas ver."
+MINE = (Direction.OUTBOUND, Direction.INTERNAL)  # lo que escribe una persona del equipo
 
 
 def shows_body(ectx: Any, found: Conversation) -> bool:
@@ -81,7 +82,8 @@ class MessageSerializer(serializers.Serializer[Any]):
         allow_null=True, help_text="`null` si no se puede ver el contacto (`contacts.view`)."
     )
     client_message_id = serializers.UUIDField(
-        allow_null=True, help_text="Solo en los mensajes salientes de quien consulta."
+        allow_null=True,
+        help_text="Solo en los mensajes salientes y las notas internas de quien consulta.",
     )
     delivery_status = serializers.CharField(allow_null=True, help_text="Solo en lo saliente.")
     provider_error_code = serializers.ChoiceField(
@@ -122,8 +124,9 @@ class MessageSerializer(serializers.Serializer[Any]):
     def to_representation(self, instance: Message) -> dict[str, Any]:
         data: dict[str, Any] = super().to_representation(instance)
         mine = context.current()
-        own = instance.direction == "OUTBOUND" and instance.sender_user_id == mine.user_id  # type: ignore[union-attr]
-        if not own:  # la clave de idempotencia solo le sirve a quien envió
+        # UX-INBOX-06g: también en sus notas, para que su pantalla no las dibuje dos veces.
+        own = instance.direction in MINE and instance.sender_user_id == mine.user_id  # type: ignore[union-attr]
+        if not own:  # la clave de idempotencia solo le sirve a quien envió o anotó
             data["client_message_id"] = None
         if not self.context.get("show_body", False):  # D-F6-10; sin el dato, cerrado
             data["body"] = None

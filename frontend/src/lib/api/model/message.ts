@@ -24,7 +24,7 @@ export interface Message {
    */
   body: string | null;
   /**
-   * Solo en los mensajes salientes de quien consulta.
+   * Solo en los mensajes salientes y las notas internas de quien consulta.
    * @nullable
    */
   client_message_id: string | null;

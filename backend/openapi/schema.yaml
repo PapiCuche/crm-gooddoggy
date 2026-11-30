@@ -15846,7 +15846,8 @@ components:
           type: string
           format: uuid
           nullable: true
-          description: Solo en los mensajes salientes de quien consulta.
+          description: Solo en los mensajes salientes y las notas internas de quien
+            consulta.
         delivery_status:
           type: string
           nullable: true

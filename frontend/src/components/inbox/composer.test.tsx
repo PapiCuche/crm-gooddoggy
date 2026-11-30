@@ -771,78 +771,116 @@ describe("sin conexión y reintentos (UX-INBOX-06c)", () => {
     expect(screen.queryByText(/aún no se envió/)).toBeNull();
   });
 
-  it("la respuesta se perdió tras guardarse: el reintento lleva su id y se ve una sola burbuja", async () => {
-    const s = server();
+  // El servidor guarda el envío (o la nota) y la primera respuesta se pierde; luego, lo guardado.
+  const loseFirst = (s: ReturnType<typeof server>, changes: Partial<Message> = {}) => {
     const inner = s.api.getMockImplementation()!;
-    let lost = true;
-    let [gate, open] = [Promise.resolve(), () => {}];
+    const sent: string[] = [];
+    const retry = { gate: Promise.resolve() }; // el reintento tarda: se mira la pantalla
     s.api.mockImplementation(async (input, init) => {
       if (init?.method !== "POST") return inner(input, init);
       const { client_message_id } = JSON.parse(String(init.body));
       // Como `messages_client_uq`: el mismo id devuelve lo que ya estaba guardado.
-      s.stored[0] ??= saved("s1", "Hola Rosa", { client_message_id });
-      if (lost) {
-        lost = false;
-        throw new TypeError("Failed to fetch");
-      }
-      await gate; // el reintento tarda: se mira la pantalla mientras sale
+      s.stored[0] ??= saved("s1", "Hola Rosa", { client_message_id, ...changes });
+      if (sent.push(client_message_id) === 1) throw new TypeError("Failed to fetch");
+      await retry.gate;
       return new Response(JSON.stringify(s.stored[0]), { status: 202 });
     });
+    return { sent, retry };
+  };
+  const NOTE = { direction: "INTERNAL", message_type: "NOTE", delivery_status: null } as const;
+
+  it.each([
+    ["una respuesta", "Responder al cliente", "Enviar", "Enviando…", {}],
+    ["una nota", "Nota interna", "Guardar nota", "Guardando…", NOTE],
+  ] as const)(
+    "%s ya guardada cuya respuesta se perdió: el reintento lleva su id y se ve una sola vez",
+    async (_, field, button, busy, changes) => {
+      const s = server();
+      const { sent, retry } = loseFirst(s, changes);
+      show(grants("conversations.view", "messages.send", "messages.note"));
+      await openChat();
+      if (changes !== NOTE) await box(field);
+      else fireEvent.click(screen.getByRole("button", { name: field }));
+      await type("Hola Rosa", field);
+      fireEvent.click(sendButton(button));
+      expect(await screen.findByRole("alert")).toHaveTextContent("No hay conexión con el servidor");
+      const list = await log();
+      await within(list).findByText("Hola Rosa"); // la relectura ya trae lo guardado
+      const own = () => within(list).queryAllByText("Hola Rosa").length;
+      const seen: number[] = [];
+      const watcher = new MutationObserver(() => seen.push(own()));
+      watcher.observe(list, { subtree: true, childList: true, characterData: true });
+      let open = () => {};
+      retry.gate = new Promise<void>((resolve) => (open = resolve));
+      fireEvent.click(sendButton("Reintentar"));
+      await waitFor(() => expect(sendButton(busy)).toBeInTheDocument());
+      await settle();
+      expect(own()).toBe(1); // mientras sale el reintento, sin la burbuja duplicada
+      open();
+      await waitFor(() => expect(box(field)).resolves.toHaveValue(""));
+      await settle();
+      watcher.disconnect();
+      expect(sent).toHaveLength(2);
+      expect(new Set(sent).size).toBe(1);
+      expect(own()).toBe(1);
+      expect(seen.filter((n) => n !== 1)).toEqual([]); // nunca dos (ni ninguna)
+      expect(s.stored).toHaveLength(1);
+    },
+  );
+
+  it("sin conexión, el reintento de lo ya guardado no marca en pausa la fila del servidor", async () => {
+    const s = server();
+    loseFirst(s);
     show();
     await openChat();
     await type("Hola Rosa");
     fireEvent.click(sendButton());
-    expect(await screen.findByRole("alert")).toHaveTextContent("No hay conexión con el servidor");
     const list = await log();
-    await within(list).findByText("Hola Rosa"); // la relectura ya trae lo guardado
-    const own = () => within(list).queryAllByText("Hola Rosa").length;
-    const seen: number[] = [];
-    const watcher = new MutationObserver(() => seen.push(own()));
-    watcher.observe(list, { subtree: true, childList: true, characterData: true });
-    gate = new Promise<void>((resolve) => (open = resolve));
+    expect(await within(list).findByText("En cola")).toBeVisible(); // la fila guardada, no la burbuja
+    act(() => onlineManager.setOnline(false));
     fireEvent.click(sendButton("Reintentar"));
-    await waitFor(() => expect(sendButton("Enviando…")).toBeInTheDocument());
+    await waitFor(() => expect(sendButton("En espera")).toBeInTheDocument());
     await settle();
-    expect(own()).toBe(1); // mientras sale el reintento, sin la burbuja duplicada
-    open();
-    await waitFor(() => expect(box()).resolves.toHaveValue(""));
-    await settle();
-    watcher.disconnect();
-    const [first, retry] = s.ids();
-    expect(retry).toBe(first);
-    expect(own()).toBe(1);
-    expect(seen.filter((n) => n !== 1)).toEqual([]); // nunca dos (ni ninguna)
-    expect(s.stored).toHaveLength(1);
+    expect(within(list).getByText("En cola")).toBeVisible(); // lo dice su estado real
+    expect(within(list).queryByText(/Sin conexión/)).toBeNull(); // solo una burbuja `pending-…`
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
   });
 
-  it("una nota ya guardada que llega en una relectura antes de su respuesta se ve una sola vez", async () => {
-    const s = server();
-    const inner = s.api.getMockImplementation()!;
-    let open = () => {};
-    const gate = new Promise<void>((resolve) => (open = resolve));
-    s.api.mockImplementation(async (input, init) => {
-      if (init?.method !== "POST") return inner(input, init);
-      // Como la API: una nota vuelve sin `client_message_id` (solo lo lleva lo saliente propio).
-      const changes = {
-        direction: "INTERNAL",
-        message_type: "NOTE",
-        client_message_id: null,
-      } as const;
-      s.stored.push(saved("n1", "Llamar mañana", changes)); // guardada; la respuesta tarda
-      await gate;
-      return new Response(JSON.stringify(s.stored[0]), { status: 201 });
-    });
-    const { client } = show(grants("conversations.view", "messages.note"));
-    await openChat();
-    await type("Llamar mañana", "Nota interna");
-    fireEvent.click(sendButton("Guardar nota"));
-    await waitFor(() => expect(s.stored).toHaveLength(1));
-    await act(() => client.invalidateQueries({ queryKey: messagesKey("acme", "1") })); // un evento
-    const notes = async () => (await settle(), within(await log()).getAllByText("Llamar mañana"));
-    expect(await notes()).toHaveLength(1);
-    open();
-    expect(await notes()).toHaveLength(1);
-  });
+  it.each([
+    ["ya guardada", true],
+    ["aún sin guardar", false],
+  ])(
+    "una nota %s que llega en una relectura antes de su respuesta se ve una sola vez",
+    async (_, early) => {
+      const s = server();
+      const inner = s.api.getMockImplementation()!;
+      let open = () => {};
+      const gate = new Promise<void>((resolve) => (open = resolve));
+      s.api.mockImplementation(async (input, init) => {
+        if (init?.method !== "POST") return inner(input, init);
+        // UX-INBOX-06g: a quien la escribe, la API le da el `client_message_id` de su nota.
+        const { client_message_id } = JSON.parse(String(init.body));
+        const store = () =>
+          s.stored.push(saved("n1", "Llamar mañana", { ...NOTE, client_message_id }));
+        if (early) store(); // guardada; la respuesta tarda
+        await gate;
+        if (!early) store();
+        return new Response(JSON.stringify(s.stored[0]), { status: 201 });
+      });
+      const { client } = show(grants("conversations.view", "messages.note"));
+      await openChat();
+      await type("Llamar mañana", "Nota interna");
+      fireEvent.click(sendButton("Guardar nota"));
+      await waitFor(() =>
+        expect(s.api.mock.calls.some(([, i]) => i?.method === "POST")).toBe(true),
+      );
+      await act(() => client.invalidateQueries({ queryKey: messagesKey("acme", "1") })); // un evento
+      const notes = async () => (await settle(), within(await log()).getAllByText("Llamar mañana"));
+      expect(await notes()).toHaveLength(1);
+      open();
+      expect(await notes()).toHaveLength(1);
+    },
+  );
 
   it("de un envío en pausa la pantalla solo conoce su id: ni el texto ni el archivo", () => {
     const file = new File(["x"], "privado.pdf", { type: "application/pdf" });
@@ -855,20 +893,32 @@ describe("sin conexión y reintentos (UX-INBOX-06c)", () => {
     expect(pausedId(state(true, "error"))).toBeNull();
   });
 
-  it("solo conserva las burbujas en curso de su conversación, y no la que el servidor ya trae", () => {
+  it("solo conserva las burbujas de un envío en curso de su conversación, y no la que el servidor ya trae", () => {
     const client = new QueryClient();
-    const pending = (id: string) =>
-      saved(`pending-${id}`, "…", { client_message_id: id }) as Message;
+    const sending = (id: string) =>
+      void client
+        .getMutationCache()
+        .build(client, { mutationFn: () => new Promise(() => {}) })
+        .execute({ client_message_id: id });
+    ["a", "b", "c", "n", "z"].forEach(sending); // «g» ya terminó: su burbuja es un fantasma
+    const pending = (id: string, changes: Partial<Message> = {}) =>
+      saved(`pending-${id}`, "…", { client_message_id: id, ...changes });
     const pages = (...rows: Message[]) => ({
       pages: [{ results: rows, next: null }],
       pageParams: [""],
     });
     const old = saved("s0", "ya no está en la primera página", { client_message_id: "c" });
-    client.setQueryData(messagesKey("acme", "1"), pages(pending("a"), pending("b"), old));
+    const rows = [
+      pending("a"),
+      pending("n", { direction: "INTERNAL" }),
+      pending("g"),
+      pending("b"),
+    ];
+    client.setQueryData(messagesKey("acme", "1"), pages(...rows, old));
     client.setQueryData(messagesKey("acme", "2"), pages(pending("z"))); // otra conversación
     const fetched = { results: [saved("s1", "ok", { client_message_id: "b" })], next: null };
     const kept = keepPending(client, messagesKey("acme", "1"), fetched).results;
-    expect(kept.map(({ id }) => id)).toEqual(["pending-a", "s1"]);
+    expect(kept.map(({ id }) => id)).toEqual(["pending-a", "pending-n", "s1"]);
     const empty = { results: [], next: null };
     expect(keepPending(client, messagesKey("acme", "3"), empty)).toBe(empty);
   });
@@ -1252,5 +1302,95 @@ describe("resultado desconocido tras un 502/504 del proxy (UX-INBOX-04d)", () =>
     fireEvent.click(sendButton("Guardar nota"));
     await waitFor(() => expect(notes).toHaveLength(2));
     expect(notes[1]).not.toBe(notes[0]);
+  });
+});
+
+describe("una relectura cruzada con el final del envío (UX-INBOX-06g)", () => {
+  // Lo que se ve de un texto en el chat (el cuadro no cuenta).
+  const bubbles = (text: string) =>
+    screen.queryAllByText(text).filter(({ tagName }) => tagName !== "TEXTAREA").length;
+  // La próxima relectura del chat lee al servidor ya y no responde hasta `free()`.
+  const stallReread = (s: ReturnType<typeof server>) => {
+    let free = () => {};
+    const gate = new Promise<void>((resolve) => (free = resolve));
+    const inner = s.api.getMockImplementation()!;
+    let reads = 0;
+    s.api.mockImplementation(async (input, init) => {
+      const reread = init?.method !== "POST" && String(input).endsWith("/1/messages/");
+      if (!reread || reads++) return inner(input, init);
+      const answer = await inner(input, init); // sin lo que se guarde después
+      await gate;
+      return answer;
+    });
+    return { free: () => act(async () => free()), reads: () => reads };
+  };
+
+  it.each([
+    ["sale bien", "antes", false, false],
+    ["sale bien", "después", false, true],
+    ["pierde su respuesta", "antes", true, false],
+    ["pierde su respuesta", "después", true, true],
+  ])(
+    "el envío %s y la relectura llega %s del final: al final se ve lo guardado, una vez",
+    async (_, __, lost, late) => {
+      const s = server();
+      const inner = s.api.getMockImplementation()!;
+      let open = () => {};
+      const gate = new Promise<void>((resolve) => (open = resolve));
+      s.api.mockImplementation(async (input, init) => {
+        if (init?.method !== "POST") return inner(input, init);
+        const { client_message_id } = JSON.parse(String(init.body));
+        await gate;
+        s.stored.push(saved("s1", "Hola Rosa", { client_message_id }));
+        if (lost) throw new TypeError("Failed to fetch"); // guardado, sin respuesta
+        return new Response(JSON.stringify(s.stored[0]), { status: 202 });
+      });
+      const { client } = show();
+      await openChat();
+      await type("Hola Rosa");
+      fireEvent.click(sendButton());
+      await waitFor(() => expect(bubbles("Hola Rosa")).toBe(1));
+      const seen: number[] = [];
+      const watcher = new MutationObserver(() => seen.push(bubbles("Hola Rosa")));
+      watcher.observe(document.body, { subtree: true, childList: true, characterData: true });
+      const reread = stallReread(s);
+      act(() => void client.invalidateQueries({ queryKey: messagesKey("acme", "1") })); // un evento
+      await waitFor(() => expect(reread.reads()).toBe(1));
+      if (!late) await reread.free(); // sin lo guardado: la burbuja en curso se conserva
+      await settle();
+      expect(bubbles("Hola Rosa")).toBe(1);
+      act(open);
+      await waitFor(() => expect(sendButton(lost ? "Reintentar" : "Enviar")).toBeInTheDocument());
+      await reread.free(); // la relectura vieja, cancelada al terminar: no borra lo guardado
+      await settle();
+      watcher.disconnect();
+      expect(
+        within(await screen.findByRole("list", { name: "Mensajes" })).getAllByText("Hola Rosa"),
+      ).toHaveLength(1);
+      if (!lost) expect(seen.filter((n) => n !== 1)).toEqual([]); // nunca dos ni ninguna
+    },
+  );
+
+  it("una burbuja fantasma «En cola» de un envío ya fallido se va con la siguiente relectura", async () => {
+    const s = server({ send: () => ({ status: 500, body: { code: "INTERNAL_ERROR" } }) });
+    const { client } = show();
+    await openChat();
+    await type("Hola Rosa");
+    fireEvent.click(sendButton());
+    await screen.findByRole("alert");
+    const [id] = s.ids();
+    const ghost = saved(`pending-${id}`, "Hola Rosa", { client_message_id: id });
+    const key = messagesKey("acme", "1");
+    // Lo que deja una carrera perdida: la burbuja del envío fallido vuelve a la caché.
+    act(() =>
+      client.setQueryData<{ pages: { results: Message[] }[] }>(key, (data) => ({
+        ...data!,
+        pages: [{ ...data!.pages[0]!, results: [ghost] }],
+      })),
+    );
+    expect(await screen.findByText("En cola")).toBeVisible();
+    await act(() => client.invalidateQueries({ queryKey: key }));
+    await waitFor(() => expect(screen.queryByText("En cola")).toBeNull());
+    expect(bubbles("Hola Rosa")).toBe(0);
   });
 });
