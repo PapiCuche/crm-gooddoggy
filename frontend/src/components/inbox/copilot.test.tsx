@@ -60,6 +60,18 @@ const handoff = (reason: string | null) => ({ handoff: { requested: true, reason
 // Lo que devuelve la ruta de insertar (el texto guardado y auditado), distinto del que se mostró:
 // el cuadro recibe este.
 const SAVED = "Texto guardado 🐶: [verificar] soles.";
+// Lo que la API responde al envío: el mensaje guardado (el chat lo dibuja), no un cuerpo vacío.
+const SENT = {
+  status: 202,
+  body: {
+    ...{ id: "s1", direction: "OUTBOUND", sender_type: "USER", message_type: "TEXT", body: "Hola" },
+    ...{
+      client_message_id: "cm-s1",
+      delivery_status: "QUEUED",
+      created_at: "2026-11-04T16:00:00Z",
+    },
+  },
+};
 const SETTLE = 500; // el de `composer.tsx`
 const wait = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
 
@@ -86,7 +98,7 @@ function server(
     [SUGGEST]: options.suggest ?? { status: 201, body: suggestion },
     [INSERT]: options.insert ?? { status: 200, body: { text: SAVED } },
     [SUMMARY]: options.summary ?? { status: 201, body: summary },
-    [`POST ${BASE}/1/messages/`]: options.send ?? { status: 202, body: {} },
+    [`POST ${BASE}/1/messages/`]: options.send ?? SENT,
   });
   const inner = api.getMockImplementation()!;
   api.mockImplementation(async (input, init) => {
@@ -418,7 +430,7 @@ describe("copiloto: reintentos y teclado (F8-09b)", () => {
 
   it("tras un envío sin respuesta, insertar no cambia el id del reintento", async () => {
     let tries = 0;
-    const s = server({ send: () => (tries++ === 0 ? offline() : { status: 202, body: {} }) });
+    const s = server({ send: () => (tries++ === 0 ? offline() : SENT) });
     show();
     await openChat();
     fireEvent.change(await box(), { target: { value: "Hola" } });

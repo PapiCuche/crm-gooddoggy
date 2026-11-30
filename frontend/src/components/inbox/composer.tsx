@@ -159,16 +159,81 @@ export const pausedId = (sending: Sending) =>
 // notas de quien escribe, UX-INBOX-06g). `onSuccess`/`onError` quitan la burbuja y releen: cancelan
 // otra lectura. Solo se conserva la de un envío aún en curso (también en pausa sin conexión): una
 // que quedó de un envío ya terminado (una carrera) se va con la siguiente relectura.
-export function keepPending(client: QueryClient, key: QueryKey, page: PaginatedMessageList) {
+// `resumed` (UX-INBOX-06h): las rehechas de `useResumed`, si ninguna fila trae ya su id.
+export function keepPending(
+  client: QueryClient,
+  key: QueryKey,
+  page: PaginatedMessageList,
+  resumed: readonly Message[] = [],
+) {
   const sending = client.getMutationCache().findAll({ status: "pending" }).map(outgoingId);
-  const mine = client.getQueryData<Pages>(key)?.pages[0]?.results ?? [];
+  const cached = client.getQueryData<Pages>(key);
+  const mine = cached?.pages[0]?.results ?? [];
+  const fetched = (row: Message) =>
+    page.results.some(({ client_message_id }) => client_message_id === row.client_message_id);
   const kept = mine.filter(
     (row) =>
       row.id === `pending-${row.client_message_id}` &&
       sending.includes(row.client_message_id) &&
-      !page.results.some(({ client_message_id }) => client_message_id === row.client_message_id),
+      !fetched(row),
   );
-  return kept.length ? { ...page, results: [...kept, ...page.results] } : page;
+  const back = resumed.filter((row) => !fetched(row) && !holds(cached, row.client_message_id));
+  const extra = [...back.toReversed(), ...kept]; // la primera página va del más nuevo al más antiguo
+  return extra.length ? { ...page, results: [...extra, ...page.results] } : page;
+}
+
+const kind = (chosen: File) => FILES[chosen.type]?.kind ?? "IMAGE"; // solo se adjunta uno de `FILES`
+// La burbuja `pending-…` de un envío, desde sus variables. Sin vista previa del archivo: solo su clase.
+function pendingBubble(
+  request: Outgoing,
+  note: boolean,
+  userId: string,
+  labels: (media: "IMAGE" | "DOCUMENT") => string,
+  at: number,
+): Message {
+  const media = request.file ? kind(request.file) : null;
+  return {
+    ...{ id: `pending-${request.client_message_id}`, sender_type: "USER" },
+    ...{ direction: note ? "INTERNAL" : "OUTBOUND" },
+    ...{ message_type: note ? "NOTE" : (media ?? "TEXT") },
+    ...{ sender_user_id: userId },
+    ...{ body: media && !request.body.trim() ? labels(media) : request.body },
+    ...{ client_message_id: request.client_message_id },
+    ...{ delivery_status: note ? null : "QUEUED", created_at: new Date(at).toISOString() },
+    ...{ sent_at: null, delivered_at: null, read_at: null, failed_at: null },
+    ...{ provider_error_code: null, provider_error_detail: null, attachment: null },
+    dispatch_attempts: 0,
+  };
+}
+
+// UX-INBOX-06h: la caché de mensajes no sobrevive a otra conversación (`gcTime: 0`). Al volver, las
+// burbujas de los envíos de esta conversación aún en curso (también en pausa) se rehacen desde la
+// `MutationCache`: solo las de su borrador (organización, conversación y modo) y su toque vigente
+// (cancelado, caducado o ya terminado, no). Mientras la lista no llega se dibujan solas; con ella,
+// `keepPending` las pone en su primera página, donde `onSuccess`/`onError` las quitan como siempre.
+export function useResumed(conversationId: string) {
+  const client = useQueryClient();
+  const { user } = useTenant();
+  const labels = useTranslations("inbox.media");
+  const drafts = useDraftsValue((all) => all);
+  // Solo para volver a dibujar: cada toque y cada envío en curso o que termina.
+  useDraftsValue((all) => all.get(all.key(conversationId, "reply")).press?.id);
+  useDraftsValue((all) => all.get(all.key(conversationId, "note")).press?.id);
+  useMutationState({ filters: { status: "pending" }, select: outgoingId });
+  return () =>
+    client
+      .getMutationCache()
+      .findAll({ status: "pending" })
+      .flatMap(({ state }) => {
+        const request = state.variables as Outgoing | undefined;
+        const mode = (["reply", "note"] as const).find(
+          (mode) => request?.draft === drafts.key(conversationId, mode),
+        );
+        const live = mode && request!.press === drafts.get(request!.draft).press?.id;
+        return live
+          ? [pendingBubble(request!, mode === "note", user.id, labels, state.submittedAt)]
+          : [];
+      });
 }
 
 // El cuadro de redacción (F6-04c y F6-05c): dos modos con su propio borrador, su propia ruta y su
@@ -339,7 +404,6 @@ function ComposeBox({
   const closed = !note && conversation.status === "CLOSED";
   const over = count > max;
   const empty = text.trim() === "" && !file;
-  const kind = (chosen: File) => FILES[chosen.type]?.kind ?? "IMAGE"; // solo se adjunta uno de `FILES`
   // `/atajo` o su botón abren las respuestas rápidas (F6-08b): elegir solo cambia el cuadro.
   const quick = useQuickReplies({
     enabled: !note && !closed,
@@ -445,19 +509,7 @@ function ComposeBox({
     onMutate: async (request) => {
       await client.cancelQueries({ queryKey: key });
       onQueued();
-      const media = request.file ? kind(request.file) : null;
-      const pending: Message = {
-        ...{ id: `pending-${request.client_message_id}`, sender_type: "USER" },
-        ...{ direction: note ? "INTERNAL" : "OUTBOUND" },
-        ...{ message_type: note ? "NOTE" : (media ?? "TEXT") },
-        ...{ sender_user_id: user.id },
-        ...{ body: media && !request.body.trim() ? labels(media) : request.body },
-        ...{ client_message_id: request.client_message_id },
-        ...{ delivery_status: note ? null : "QUEUED", created_at: new Date().toISOString() },
-        ...{ sent_at: null, delivered_at: null, read_at: null, failed_at: null },
-        ...{ provider_error_code: null, provider_error_detail: null, attachment: null },
-        dispatch_attempts: 0,
-      };
+      const pending = pendingBubble(request, note, user.id, labels, Date.now());
       // Un reintento de lo que el servidor ya guardó (la respuesta se perdió) no se dibuja dos veces.
       client.setQueryData<Pages>(key, (data) =>
         holds(data, request.client_message_id)
