@@ -7,7 +7,9 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from apps.access.selectors import can, execution_context, scoped
@@ -133,26 +135,51 @@ def test_notes_reach_only_who_holds_messages_note_over_that_conversation(
     assert seen == {"visible"}  # ajena: sin notas
 
 
-def test_the_client_message_id_is_shown_only_on_the_viewers_own_outbound_messages(
+def test_the_client_message_id_is_shown_only_on_the_viewers_own_outbound_messages_and_notes(
     inbox: SimpleNamespace,
 ) -> None:
-    convo, key = inbox.convs["nobody"], uuid4()
+    convo = inbox.convs["nobody"]
     own = {"direction": "OUTBOUND", "sender_type": "USER", "delivery_status": "QUEUED"}
-    say(inbox.a, convo, "mío", sender_user_id=inbox.ana.pk, client_message_id=key, **own)
-    say(inbox.a, convo, "de sam", sender_user_id=inbox.sam.pk, client_message_id=uuid4(), **own)
+    noted = {"direction": "INTERNAL", "message_type": "NOTE", "sender_type": "USER"}
+    made = {
+        (who, kind): say(inbox.a, convo, f"{who} {kind}", sender_user_id=user.pk,
+                         client_message_id=uuid4(), **fields)
+        for who, user in (("ana", inbox.ana), ("sam", inbox.sam))
+        for kind, fields in (("out", own), ("note", noted))
+    }  # fmt: skip
     say(inbox.a, convo, "del cliente")
-    rows = {
-        r["body"]: r for r in signed(inbox.ana).get(f"{BASE}{convo}/messages/").json()["results"]
-    }
-    assert rows["mío"]["client_message_id"] == str(key)
-    assert (
-        rows["de sam"]["client_message_id"] is None
-        and rows["del cliente"]["client_message_id"] is None
-    )
-    assert (
-        rows["mío"]["delivery_status"] == "QUEUED"
-        and rows["del cliente"]["delivery_status"] is None
-    )
+
+    def seen(user: Any) -> dict[str, Any]:
+        rows = signed(user).get(f"{BASE}{convo}/messages/").json()["results"]
+        return {r["id"]: r["client_message_id"] for r in rows}
+
+    for viewer, user in (("ana", inbox.ana), ("sam", inbox.sam)):  # lo saliente, como siempre
+        shown = {pk: cid for pk, cid in seen(user).items() if cid is not None}
+        assert shown == {
+            str(m.pk): str(m.client_message_id) for (who, _), m in made.items() if who == viewer
+        }, viewer  # UX-INBOX-06g: y sus notas; las ajenas y lo del cliente, `null`
+    rows = signed(inbox.ana).get(f"{BASE}{convo}/messages/").json()["results"]
+    states = {r["body"]: r["delivery_status"] for r in rows}
+    assert (states["ana out"], states["ana note"], states["del cliente"]) == ("QUEUED", None, None)
+
+
+def test_the_list_costs_the_same_queries_with_more_own_and_foreign_notes(
+    inbox: SimpleNamespace,
+) -> None:
+    convo, ana = inbox.convs["nobody"], signed(inbox.ana)
+    noted = {"direction": "INTERNAL", "message_type": "NOTE", "sender_type": "USER"}
+
+    def queries() -> int:
+        with CaptureQueriesContext(connection) as captured:
+            assert ana.get(f"{BASE}{convo}/messages/").status_code == 200
+        return len(captured)
+
+    say(inbox.a, convo, "una", sender_user_id=inbox.ana.pk, client_message_id=uuid4(), **noted)
+    one = queries()
+    for index in range(10):
+        user = inbox.ana if index % 2 else inbox.sam
+        say(inbox.a, convo, f"n{index}", sender_user_id=user.pk, client_message_id=uuid4(), **noted)
+    assert queries() == one
 
 
 def test_a_failed_message_shows_its_closed_reason_and_nothing_else_of_the_failure(

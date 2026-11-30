@@ -147,25 +147,29 @@ const edit = (data: Pages | undefined, change: (rows: Message[], newest: boolean
 const holds = (data: Pages | undefined, id: string | null) =>
   !!data?.pages.some((page) => page.results.some((row) => row.client_message_id === id));
 
-// UX-INBOX-06c: releer la primera página conserva las respuestas `pending-…` de esta conversación
-// salvo la que ya trae el servidor (mismo `client_message_id`); una nota no: la API no da su id y
-// saldría dos veces. `onSuccess`/`onError` quitan la burbuja y releen: cancelan otra lectura.
+// Un envío en pausa (sin conexión): la pantalla solo sabe su id, nunca el texto ni el archivo.
+type Sending = { state: { isPaused: boolean; status: string; variables?: unknown } }; // mutación
+const outgoingId = ({ state }: Sending) =>
+  (state.variables as Partial<Outgoing> | undefined)?.client_message_id ?? null;
+export const pausedId = (sending: Sending) =>
+  sending.state.isPaused && sending.state.status === "pending" ? outgoingId(sending) : null;
+
+// UX-INBOX-06c: releer la primera página conserva las burbujas `pending-…` de esta conversación
+// salvo la que ya trae el servidor (mismo `client_message_id`, que la API da en lo saliente y en las
+// notas de quien escribe, UX-INBOX-06g). `onSuccess`/`onError` quitan la burbuja y releen: cancelan
+// otra lectura. Solo se conserva la de un envío aún en curso (también en pausa sin conexión): una
+// que quedó de un envío ya terminado (una carrera) se va con la siguiente relectura.
 export function keepPending(client: QueryClient, key: QueryKey, page: PaginatedMessageList) {
+  const sending = client.getMutationCache().findAll({ status: "pending" }).map(outgoingId);
   const mine = client.getQueryData<Pages>(key)?.pages[0]?.results ?? [];
   const kept = mine.filter(
     (row) =>
-      row.direction === "OUTBOUND" &&
       row.id === `pending-${row.client_message_id}` &&
+      sending.includes(row.client_message_id) &&
       !page.results.some(({ client_message_id }) => client_message_id === row.client_message_id),
   );
   return kept.length ? { ...page, results: [...kept, ...page.results] } : page;
 }
-// Un envío en pausa (sin conexión): la pantalla solo sabe su id, nunca el texto ni el archivo.
-type Sending = { state: { isPaused: boolean; status: string; variables?: unknown } }; // mutación
-export const pausedId = ({ state }: Sending) =>
-  state.isPaused && state.status === "pending"
-    ? ((state.variables as Partial<Outgoing> | undefined)?.client_message_id ?? null)
-    : null;
 
 // El cuadro de redacción (F6-04c y F6-05c): dos modos con su propio borrador, su propia ruta y su
 // propio identificador. «Responder al cliente» (`POST …/messages/`, `messages.send`) y «Nota

@@ -68,6 +68,27 @@ def test_a_note_is_internal_never_sent_and_idempotent(inbox: SimpleNamespace, mi
     assert listed["last_message_preview"] is None
 
 
+def test_only_the_author_gets_back_the_id_of_a_note_in_the_answer_and_the_list(
+    inbox: SimpleNamespace,
+) -> None:
+    convo, key, ana, sam = inbox.convs["nobody"], str(uuid4()), signed(inbox.ana), signed(inbox.sam)
+    made = note(ana, convo, client_message_id=key).json()
+    assert made["client_message_id"] == key  # UX-INBOX-06g: su pantalla la reconoce
+    assert note(ana, convo, client_message_id=key).json() == made  # el reintento, igual
+    url = f"{BASE}{convo}/messages/"
+    assert {r["id"]: r for r in ana.get(url).json()["results"]}[made["id"]] == made
+    theirs = {r["id"]: r for r in sam.get(url).json()["results"]}[made["id"]]  # sam ve las notas
+    assert theirs["client_message_id"] is None and key not in str(theirs)
+    give(inbox.b, inbox.m_luis, {"conversations.view": "ORGANIZATION",
+                                 "messages.note": "ORGANIZATION"})  # fmt: skip
+    other, luis = BASE.replace("org-a", "org-b"), signed(inbox.luis)
+    mine = send(luis, "post", f"{other}{inbox.convs['b']}/notes/", {"client_message_id": key,
+                                                                     "body": "x"})  # fmt: skip
+    assert mine.status_code == 201 and mine.json()["client_message_id"] == key  # otra org, su id
+    assert reply(ana.get(f"{other}{inbox.convs['b']}/messages/")) == NOT_FOUND
+    assert reply(luis.get(url)) == NOT_FOUND
+
+
 def run_dispatch(inbox: SimpleNamespace, message: Message) -> Any:
     with tenant_scope(ctx(inbox.a, inbox.ana)) as tenant:
         return commands.claim_outbound(tenant, message_id=message.pk)

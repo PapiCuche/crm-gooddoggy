@@ -200,6 +200,7 @@ def test_the_outbox_reaches_the_connection_with_only_type_ids_and_time(
         SECRET not in t for (t,) in migrator.execute("SELECT payload::text FROM outbox_events")
     )
     cid, mid, pii = uuid4(), uuid4(), {"body": SECRET, "name": "Ana", "phone": "+51"}
+    pii["client_message_id"] = str(uuid4())  # UX-INBOX-06g: la clave de quien envió tampoco
     sent = realtime.outgoing("message.updated", mid, {"conversation_id": str(cid), **pii}, "t")
     assert sent and set(sent["event"]) == {"type", "message_id", "conversation_id", "at"}
     assert realtime.outgoing("contact.created", mid, {"conversation_id": str(cid)}, "t") is None
