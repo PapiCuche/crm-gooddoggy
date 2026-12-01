@@ -22,7 +22,9 @@ from apps.organizations.branches import (
     TEXT_MAX,
     TIMEZONE_MAX,
     BranchCodeTaken,
+    branch_timezone,
     create_branch,
+    set_organization_timezone,
     update_branch,
 )
 from apps.organizations.models import Branch, Team, TeamMember
@@ -180,6 +182,41 @@ class BranchView(APIView):
         except Branch.DoesNotExist:
             raise NotFound from None
         return Response(BranchSerializer(branch).data)
+
+
+class OrganizationSettingsSerializer(serializers.Serializer[Any]):
+    timezone = serializers.CharField(
+        max_length=TIMEZONE_MAX,
+        help_text="Zona horaria IANA de la organización: el horario de las automatizaciones.",
+    )
+
+    def validate_timezone(self, value: str) -> str:
+        try:
+            return branch_timezone(value)
+        except ValueError:
+            raise serializers.ValidationError("Zona horaria IANA desconocida.") from None
+
+
+class OrganizationSettingsView(APIView):
+    """La configuración de la organización del contexto (F11-11): `PATCH` cambia su zona horaria
+    (`organization.manage`, Owner) y la audita. Cualquier otro campo se ignora."""
+
+    required_permissions = {"PATCH": "organization.manage"}
+
+    @extend_schema(
+        operation_id="organization_settings_update",
+        tags=["organization"],
+        request=OrganizationSettingsSerializer,
+        responses={200: OrganizationSettingsSerializer, **errors(400, 401, 403, 404)},
+        description="Cambia la zona horaria. La misma que ya tiene no escribe ni audita.",
+    )
+    def patch(self, request: Request, **kwargs: Any) -> Response:
+        wanted = OrganizationSettingsSerializer(data=request.data)
+        wanted.is_valid(raise_exception=True)
+        tenant = context.current()
+        assert tenant is not None  # noqa: S101 — `HasPermission` ya lo comprobó
+        zone = set_organization_timezone(tenant, wanted.validated_data["timezone"])
+        return Response({"timezone": zone})
 
 
 class TeamSerializer(serializers.Serializer[Any]):
