@@ -54,7 +54,7 @@ case $1 in
     fi
     shift 3
     [ -z "$FAIL_INSPECT" ] || exit 1
-    for id; do grep " $id\$" "$CONTAINERS" || exit 1; done ;;
+    for id; do grep " $id\$" "$CONTAINERS" | sed "s/\$/ ${RESTARTS:-0}/" | grep . || exit 1; done ;;
   exec)
     [ $# = 5 ] && [ "$3" = python ] && [ "$4" = -c ] && [ "$5" = "$(cat "$PROBE")" ] || violation exec
     grep -q "^backend .* $2\$" "$CONTAINERS" || violation "exec en otro contenedor"
@@ -331,6 +331,27 @@ FAKE_HANG="info" blocks disco "no responde en 30 s"
 FAKE_HANG="ps" blocks produccion "docker ps falla o no responde en 30 s"
 FAKE_HANG="inspect" blocks produccion "docker inspect falla o no responde en 30 s"
 FAKE_HANG="exec" blocks produccion "/health/ready no responde 200"
+
+# F1-20e2: --observe (ventana de observación del agente): solo producción y la marca, más los reinicios;
+# sin GitHub, ventana, backup ni la otra aplicación.
+observe() { # observe <exit> <texto que tiene que salir>
+  run --observe
+  if [ "$rc" != "$1" ] || ! grep -qF -- "$2" "$out"; then fail "--observe: exit $rc, se esperaba $1 con «$2»"; fi
+  [ "$(grep -cE '^(ok|BLOQUEA) ' "$out")" = 2 ] || fail "--observe mira más que producción y la marca"
+  if grep -qE '^(curl|docker info)' "$CALLS"; then fail "--observe consulta GitHub o el disco"; fi
+  baseline
+}
+observe 0 "reinicios 0"
+RESTARTS=2 observe 0 "reinicios 20"
+RESTARTS=x observe 0 "reinicios x" # ilegible: el agente lo trata como un reinicio
+sed -i.bak 's/^backend running healthy/backend running unhealthy/' "$CONTAINERS" && rm "$CONTAINERS.bak"
+observe 1 "BLOQUEA produccion: no está sano: backend(running/unhealthy)"
+FAIL_PROBE=1 observe 1 "/health/ready no responde 200"
+echo "vigilante" > "$srv/state/cd-halted"
+observe 1 "BLOQUEA parada: existe $srv/state/cd-halted"
+run --observe x
+[ "$rc" = 2 ] || fail "--observe con más argumentos: exit $rc"
+echo "ok   --observe: producción, marca y reinicios"
 
 # Lock de los despliegues y del backup, y la marca de parada: bloquean y siguen ahí.
 mkdir "$srv/state/lock"

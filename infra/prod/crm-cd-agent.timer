@@ -1,0 +1,10 @@
+# Cada 2 min desde que termina el ciclo anterior (ADR-048 §11): nunca dos a la vez.
+[Unit]
+Description=Good Doggy CRM: agente de entrega continua
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=2min
+
+[Install]
+WantedBy=timers.target
