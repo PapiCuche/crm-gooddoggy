@@ -426,15 +426,15 @@ En modo `approve`, cada ciclo hace esto, en orden. Si un paso falla, no desplieg
 3. **Un run aprobado se ejecuta una sola vez.** Si su id ya está en `/var/lib/crm-cd/consumed`, se rechaza.
 4. **Procedencia y `cd-preflight.sh`.** Un preflight en rojo espera 10 min antes de repetirse, porque gasta la cuota anónima de GitHub. Además, avisa una sola vez por release y condición.
 5. **Justo antes de ejecutar,** vuelve a comprobar:
-   - que la aprobación no ha caducado;
    - que no existe la marca `cd-halted`;
    - que el canal de avisos es válido;
    - que CI está en verde en el rango: para cada workflow que corrió por `push` en `(base, SHA]`, su última ejecución en el rango terminó en `success`;
-   - que ningún commit posterior de `main` revierte uno del rango (V6 y V12).
+   - que ningún commit posterior de `main` revierte uno del rango (V6 y V12);
+   - y, después de todo eso, que la aprobación no ha caducado y que la `REVISION` en marcha sigue siendo la base.
 6. **Anota el run en `consumed`,** antes de lanzar nada. Si el agente se cae después, ese run no se vuelve a desplegar.
 7. **Prepara el despliegue.** `git checkout --detach <SHA>` y escribe `release-<SHA>.env` (`0600`) con las líneas verificadas.
 8. **Lanza el vigilante** (`neighbor-watch.sh`) en su propia unidad, `crm-cd-watch`, con un tope de 3 h. Lo lanza antes de que `deploy.sh` tome el lock común, y nunca como hijo suyo: así no hereda ese lock.
-9. **Lanza `deploy.sh <release>`** en su propia unidad, `crm-cd-deploy`, y espera a que termine. Nunca usa `--allow-revision-mismatch`, `--resume` ni `--rollback` salvo en el paso 11.
+9. **Lanza `deploy.sh <release>`** en su propia unidad, `crm-cd-deploy`, y espera a que termine. Si sale con 0 pero `release.env` no queda en el SHA, lo cuenta como un fallo. Nunca usa `--allow-revision-mismatch`, `--resume` ni `--rollback` salvo en el paso 11.
 10. **Observa 30 min** tras `DESPLIEGUE OK`. Cada 30 s lanza `cd-preflight.sh --observe`, que mira los contenedores, `/health/ready` y los reinicios. El umbral se supera con cualquiera de estas tres cosas:
     - un contenedor del CRM se reinicia (o el número de reinicios no se puede leer);
     - aparece la marca de parada (el vigilante la pone si la otra aplicación falla o falta memoria);

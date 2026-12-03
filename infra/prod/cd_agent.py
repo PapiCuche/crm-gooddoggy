@@ -64,7 +64,6 @@ ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C", "G
        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}  # no token, no credential helper
 PREFLIGHT = [str(ROOT / "infra/prod/cd-preflight.sh")]
 ATTEST = [sys.executable, "-I", str(ROOT / "infra/prod/verify_attestations.py")]
-# F1-20e2. The commands are module constants so that the tests can put fakes in their place.
 DEPLOY_DIR = "/var/lib/crm-deploy"  # deploy.sh's state: the stop mark cd-halted (§9)
 DEPLOY, WATCH = str(ROOT / "infra/prod/deploy.sh"), str(ROOT / "infra/prod/neighbor-watch.sh")
 OBSERVE = [str(ROOT / "infra/prod/cd-preflight.sh"), "--observe"]
@@ -159,7 +158,6 @@ def git_out(repo: str, *args: str) -> str | None:
 
 
 def owned(path: pathlib.Path) -> None:
-    """Root's (or the tests' user), not a symlink, no group/other write: what root executes or trusts (#1222)."""
     info = os.lstat(path)
     if stat.S_ISLNK(info.st_mode) or info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022:
         raise Refused(f"{path} must be root's, not a link, without group/other write")
@@ -170,7 +168,6 @@ def halted() -> bool:
 
 
 def halt(reason: str) -> None:
-    """Stops the line (§9). An earlier mark stays as it is: only the owner removes it (deploy.sh --resume)."""
     os.makedirs(DEPLOY_DIR, mode=0o700, exist_ok=True)
     try:
         fd = os.open(os.path.join(DEPLOY_DIR, "cd-halted"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -392,8 +389,6 @@ class Agent:
                 self.notify(self.urls(quiet=True), "bloqueado", found[1], rel, self.started)
         raise Refused("cd-preflight.sh is not green (§7)")
 
-    # --- F1-20e2: one execution per approved run (§8, §9 and §10) ---
-
     def ledger(self, name: str) -> list[str]:
         path = self.state / name
         return path.read_text().split("\n") if path.exists() else []
@@ -415,7 +410,6 @@ class Agent:
             return []
 
     def notify(self, urls: list[str], event: str, step: str, rel: dict, start: float, high: bool = False) -> None:
-        """Only the event, short SHA, class, step, duration and run link (§10). The URL goes to curl on stdin."""
         body = json.dumps({"event": event, "sha": rel["sha"][:12], "class": rel["class"], "step": step,
                            "duration_s": int(clock() - start), "priority": "high" if high else "normal",
                            "run": f"https://github.com/{REPO}/actions/runs/{rel['run_id']}"}, sort_keys=True)
@@ -427,7 +421,6 @@ class Agent:
         self.log(f"notice {event} ({step}): delivered to {sent} of {len(urls)}")
 
     def range_checks(self, base: str, sha: str) -> None:
-        """§7 right before executing: CI green over (base, SHA] and no later commit of main reverts one of it."""
         commits = (git_out(self.git_dir, "rev-list", f"{base}..{sha}") or "").split()
         if not 1 <= len(commits) <= MAX_RANGE or not all(rr.SHA.fullmatch(c) for c in commits):
             raise Refused(f"range (base, SHA] unreadable or longer than {MAX_RANGE} commits")
@@ -458,19 +451,20 @@ class Agent:
         for path in (self.state, *(pathlib.Path(self.git_dir, x) for x in ("", ".git", ".git/hooks", ".git/config", "infra/prod"))):
             owned(path)
         urls = self.urls()
-        if self.now + dt.timedelta(seconds=clock() - self.started) >= when(rel["expires_at"], "expires_at"):
-            raise Refused("approval expired before the execution (§5)")
         if halted():
             raise Refused("cd-halted exists: the line is stopped (§9)")
         if run_id in self.ledger("consumed"):
             raise Refused(f"release run {run_id} was already executed")
         self.range_checks(rel["base"], sha)
+        if self.now + dt.timedelta(seconds=clock() - self.started) >= when(rel["expires_at"], "expires_at") or \
+                self.revision() != rel["base"]:
+            raise Refused("approval expired or production no longer at the base, right before executing (§5)")
         self.append("consumed", run_id)  # before anything runs: a crash never deploys the same approval twice
         write(self.state / "executing", run_id)
         start = clock()
         try:
             self.deploy(rel, urls, start)
-        except Exception as error:
+        except BaseException as error:  # SIGINT too: the deploy unit goes on unobserved
             halt(f"error of the agent in the middle of the run ({type(error).__name__})")
             self.notify(urls, "fallo", "agente", rel, start, high=True)
             raise
@@ -492,7 +486,7 @@ class Agent:
         if run_out([*UNIT, "--unit=crm-cd-watch", f"--property=RuntimeMaxSec={WATCH_MAX}", WATCH], 60)[0]:
             return self.stop(rel, urls, start, "vigilante", "neighbor-watch.sh does not start", "fallo")
         rc = run_out([*UNIT, "--unit=crm-cd-deploy", "--wait", DEPLOY, str(release)], None)[0]
-        if rc:
+        if rc or self.revision() != rel["sha"]:  # exit 0 without the release in production is a failure too
             run_out([*SYSTEMCTL, "stop", "crm-cd-watch.service"], 60)
             return self.stop(rel, urls, start, "deploy.sh", f"deploy.sh exit {rc}", "fallo")
         self.log(f"DEPLOY OK {rel['sha']}: observing for {WINDOW // 60} min")
@@ -515,7 +509,6 @@ class Agent:
                          "vuelta-atras" if done else "fallo")
 
     def observe(self) -> str | None:
-        """§9: restarts, /health/ready and the containers (cd-preflight.sh --observe), and the stop mark."""
         end, bad, first = clock() + WINDOW, 0, None
         while clock() < end:
             if halted():
@@ -532,7 +525,6 @@ class Agent:
         return None
 
     def unsafe(self, rel: dict, deployed: float) -> str | None:
-        """Decision 7 and E2: a rollback only when it is the approved procedure (README «Volver atrás»)."""
         if rel["class"] not in rr.APPROVABLE:
             return f"class {rel['class']}"
         if clock() - deployed > WINDOW:
@@ -549,7 +541,6 @@ def run(argv: list[str], timeout: int) -> bool:
 
 
 def run_out(argv: list[str], timeout: int | None, stdin: str | None = None) -> tuple[int, str]:
-    """(exit code, stdout). stderr is never kept: curl could echo the notice URL there."""
     try:
         done = subprocess.run(argv, check=False, capture_output=True, text=True, timeout=timeout, env=ENV, input=stdin)
     except (OSError, subprocess.SubprocessError):

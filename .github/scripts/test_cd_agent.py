@@ -54,12 +54,12 @@ if name == "observe":  # HALT: the watcher sets the mark; TAMPER: someone deploy
     rc, _, text = pop("observe", "0 reinicios 0").partition(" ")
     if text in ("HALT", "TAMPER"):
         (D / ("deploy/cd-halted" if text == "HALT" else "etc/release.env.previous")).write_text("REVISION=" + "f" * 40)
-    sys.exit(print(text) or int(rc))
+    sys.exit(print("reinicios 0" if text == "HALT" else text) or int(rc))
 if name == "systemd-run":
     unit = [a for a in args if a.startswith("--unit=")][0][7:]
-    rc = int(pop(unit, "0"))
-    cur, prev = D / "etc/release.env", D / "etc/release.env.previous"
-    if rc == 0 and unit == "crm-cd-deploy":
+    rc, _, how = pop(unit, "0").partition(" ")  # "0 silent": exit 0 without deploying
+    rc, cur, prev = int(rc), D / "etc/release.env", D / "etc/release.env.previous"
+    if rc == 0 and unit == "crm-cd-deploy" and not how:
         prev.write_text(cur.read_text())
         cur.write_text(pathlib.Path(args[-1]).read_text())
     if rc == 0 and unit == "crm-cd-rollback":
@@ -511,8 +511,9 @@ class AgentTest(unittest.TestCase):
         ci = f"actions/runs?head_sha={self.sha}&event=push&per_page=100"
         hooks = pathlib.Path(self.repo.root, ".git/hooks")
         cases = [("halt", "cd-halted exists"), ("ci", "CI not green in the range (§7): backend"),
-                 ("expiry", "approval expired before the execution"), ("hooks", "without group/other write"),
-                 ("revert", "reverts one of the range")]  # the revert commit stays: last
+                 ("expiry", "approval expired or production"), ("hooks", "without group/other write"),
+                 ("revert", "reverts one of the range"), ("base", "production no longer at the base")]  # both stay: last
+        moved = lambda base, sha: (self.d / "etc/release.env").write_text(f"REVISION={self.repo.docs}\n")
         for case, reason in cases:
             with self.subTest(case=case):
                 self.fresh()
@@ -523,7 +524,9 @@ class AgentTest(unittest.TestCase):
                 hooks.chmod(0o777 if case == "hooks" else 0o755)
                 if case == "revert":
                     self.repo.git("commit", "-q", "--allow-empty", "-m", f"Revert\n\nThis reverts commit {self.sha[:10]}.")
-                text = self.cycle(fresh=False)[1]
+                with mock.patch.object(agent.Agent, "range_checks", side_effect=moved) if case == "base" else \
+                        contextlib.nullcontext():  # someone deploys while the range is checked
+                    text = self.cycle(fresh=False)[1]
                 self.assertIn(reason, text)
                 self.assertEqual(self.units(), [])
                 self.assertFalse((self.state / "consumed").exists())
@@ -557,10 +560,12 @@ class AgentTest(unittest.TestCase):
             rel_agent.range_checks(self.base, self.base)
 
     def test_deploy_or_watcher_failure_stops_the_line_without_observing(self):
-        for unit, units in (("crm-cd-deploy", ["crm-cd-watch", "crm-cd-deploy"]), ("crm-cd-watch", ["crm-cd-watch"])):
-            with self.subTest(unit=unit):
+        for unit, value, units in (("crm-cd-deploy", 1, ["crm-cd-watch", "crm-cd-deploy"]),
+                                   ("crm-cd-deploy", "0 silent", ["crm-cd-watch", "crm-cd-deploy"]),
+                                   ("crm-cd-watch", 1, ["crm-cd-watch"])):
+            with self.subTest(unit=unit, value=value):
                 self.fresh()
-                self.script(unit, 1)
+                self.script(unit, value)
                 self.cycle(fresh=False)
                 self.assertEqual(self.units(), units)  # never a rollback after a failed deploy.sh: it did its own
                 self.assertEqual(self.calls("observe"), [])
@@ -573,7 +578,7 @@ class AgentTest(unittest.TestCase):
         self.fresh()
         self.script("observe", *probes)
         self.script("crm-cd-rollback", rollback_rc)
-        self.cycle(fresh=False)
+        self.out = self.cycle(fresh=False)[1]
         return self.units()
 
     def test_observation_breach_rolls_back_once_only_when_safe(self):
@@ -583,6 +588,7 @@ class AgentTest(unittest.TestCase):
                                (("0 HALT",), "the stop mark appeared")):
             with self.subTest(reason=reason):
                 self.assertEqual(self.observed(*probes), ["crm-cd-watch", "crm-cd-deploy", "crm-cd-rollback"])
+                self.assertIn(reason, self.out)
                 self.assertEqual(self.calls("systemd-run")[-1][1][-3:], ["--wait", agent.DEPLOY, "--rollback"])
                 self.assertEqual(self.repo.git("rev-parse", "HEAD"), self.base)  # the procedure of the README
                 self.assertEqual((self.d / "etc/release.env").read_text(), f"REVISION={self.base}\n")
@@ -603,10 +609,14 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(a.unsafe({**rel, "class": "B"}, self.tick() - agent.WINDOW - 5), "outside the observation window")
 
     def test_a_run_cut_or_failing_midway_stops_the_line_and_never_redeploys(self):
-        with mock.patch.object(agent.Agent, "deploy", side_effect=RuntimeError("boom")):
-            self.assertEqual(self.executed()[0], 1)
-        self.assertIn("error of the agent in the middle of the run (RuntimeError)", self.mark())
-        self.assertEqual(((self.state / "consumed").read_text(), (self.state / "executing").exists()), ("7", False))
+        for error in (RuntimeError, KeyboardInterrupt):  # SIGINT is not an Exception
+            with self.subTest(error=error), mock.patch.object(agent.Agent, "deploy", side_effect=error("boom")):
+                if error is KeyboardInterrupt:
+                    self.assertRaises(KeyboardInterrupt, self.cycle)
+                else:
+                    self.assertEqual(self.executed()[0], 1)
+                self.assertIn(f"error of the agent in the middle of the run ({error.__name__})", self.mark())
+                self.assertEqual(((self.state / "consumed").read_text(), (self.state / "executing").exists()), ("7", False))
         self.fresh()
         (self.state / "executing").write_text("7")  # a power cut: the unit's ExecStopPost did not run
         before = len(self.opener.requests)
