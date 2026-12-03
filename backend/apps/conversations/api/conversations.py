@@ -11,9 +11,10 @@ contacto (`contacts.view` y su alcance); si no, `null`. Los mensajes y el simula
 `…/accounts/` (UX-INBOX-02d): solo `id`, `platform` y `name` de las cuentas de las que se ven.
 """
 
+from collections.abc import Mapping
 from typing import Any
 
-from django.db.models import Case, Exists, F, OuterRef, QuerySet, Subquery, When
+from django.db.models import Case, Exists, F, OuterRef, Q, QuerySet, Subquery, When
 from drf_spectacular.utils import extend_schema, extend_schema_field, extend_schema_view
 from rest_framework import generics, serializers
 from rest_framework.filters import BaseFilterBackend
@@ -200,7 +201,15 @@ def with_contact_content(found: QuerySet[Conversation], request: Any) -> QuerySe
     )
 
 
-class ConversationsQuery:
+class VisibleConversations:
+    """Las conversaciones que `ScopeFilter` oculta (`hidden_unless`, ADR-003 §4) son las mismas en
+    la lista, el detalle, «Sin responder» y las opciones de cuenta (UX-INBOX-02e): se declaran solo
+    aquí, y ninguna vista lo redefine (tests/test_conversation_account_filter.py). Hoy, ninguna."""
+
+    hidden_unless: Mapping[str, Q] | None = None
+
+
+class ConversationsQuery(VisibleConversations):
     def get_queryset(self) -> QuerySet[Conversation]:
         found = selectors.conversations()
         request = getattr(self, "request", None)
@@ -253,7 +262,7 @@ class ConversationView(ConversationsQuery, generics.RetrieveAPIView):
         "el número.",
     ),
 )
-class UnansweredCountView(generics.GenericAPIView[Conversation]):
+class UnansweredCountView(VisibleConversations, generics.GenericAPIView[Conversation]):
     required_permissions = {"GET": "conversations.view"}
     filter_backends = [ScopeFilter, ConversationFilters]  # en este orden
     filters = ("box", "platform", "account")
@@ -276,7 +285,7 @@ class UnansweredCountView(generics.GenericAPIView[Conversation]):
         "`platform` y `name`; no pide `channels.manage`. Por creación (ADR-016).",
     ),
 )
-class AccountOptionsView(generics.ListAPIView):
+class AccountOptionsView(VisibleConversations, generics.ListAPIView):
     required_permissions = {"GET": "conversations.view"}
     serializer_class = AccountOptionSerializer
     filter_backends = [ScopeFilter]  # recorta las conversaciones; las cuentas salen de ellas
