@@ -645,6 +645,7 @@ class AgentTest(unittest.TestCase):
         self.assertEqual((code, (self.state / "deployable.json").read_text()), (0, "{}"))
         self.assertIn("another run of the agent is in progress", text)
         self.assertEqual((self.opener.requests, self.argv), ([], []))
+        agent.fcntl.flock(fd, agent.fcntl.LOCK_UN)
         self.state.chmod(0o777)  # it holds the ledger and the attested cache
         self.refused("must be root's, not a link, without group/other write", code=1)
 
