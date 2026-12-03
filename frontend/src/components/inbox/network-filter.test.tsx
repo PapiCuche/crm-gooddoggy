@@ -239,6 +239,74 @@ describe("filtro por cuenta del Inbox (UX-INBOX-02d)", () => {
     expect(asked(api).some((url) => url.endsWith("?cursor=c1"))).toBe(false);
   });
 
+  it("una cuenta elegida que deja de ser opción sigue en el selector como «Otra cuenta»", async () => {
+    let gone = false; // el tiempo real relee las opciones y la de Instagram ya no está
+    mockApi({
+      [LIST]: page([rosa, ines]),
+      [OPTIONS]: () => (gone ? page([LIMA]) : page([LIMA, IG])),
+      [`${LIST}?account=ch-INSTAGRAM`]: page([ines]),
+    });
+    const { client } = show();
+    const select = await picker();
+    fireEvent.change(select, { target: { value: "ch-INSTAGRAM" } });
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Rosa Díaz/ })).toBeNull());
+    gone = true;
+    await act(() => client.invalidateQueries());
+    await waitFor(() =>
+      expect(within(select).queryByRole("option", { name: "Instagram · Tienda IG" })).toBeNull(),
+    );
+    expect(await picker()).toHaveValue("ch-INSTAGRAM"); // con una sola opción, el filtro se ve
+    const texts = within(select)
+      .getAllByRole("option")
+      .map((one) => one.textContent);
+    expect(texts).toEqual(["Todas las cuentas", "WhatsApp · Ventas Lima", "Otra cuenta"]);
+    expect(
+      (within(select).getByRole("option", { name: "Otra cuenta" }) as HTMLOptionElement).selected,
+    ).toBe(true);
+    expect(document.querySelector("[data-account-icon]")).toBeNull(); // su red ya no se sabe
+    fireEvent.change(select, { target: { value: "" } }); // y se puede quitar
+    expect(await screen.findByRole("button", { name: /Rosa Díaz/ })).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole("combobox", { name: "Cuenta" })).toBeNull());
+  });
+
+  it("solo con la cuenta elegida, la lista vacía dice que nada coincide", async () => {
+    mockApi({
+      [LIST]: page([rosa, ines]),
+      [OPTIONS]: page([LIMA, IG]),
+      [`${LIST}?account=ch-WHATSAPP`]: page([]),
+    });
+    show();
+    fireEvent.change(await picker(), { target: { value: "ch-WHATSAPP" } });
+    expect(await screen.findByText("Ninguna conversación coincide con los filtros.")).toBeVisible();
+    expect(screen.queryByText("Todavía no hay conversaciones.")).toBeNull();
+  });
+
+  it("elegir una cuenta después de un chip de red conserva la red", async () => {
+    const api = mockApi({
+      [LIST]: page([rosa, ines]),
+      [OPTIONS]: page([LIMA, IG]),
+      [`${LIST}?platform=INSTAGRAM`]: page([ines]),
+      [`${LIST}?platform=INSTAGRAM&account=ch-INSTAGRAM`]: page([ines]),
+    });
+    show();
+    const select = await picker();
+    fireEvent.click(chips().getByRole("button", { name: "Instagram" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Rosa Díaz/ })).toBeNull());
+    fireEvent.change(select, { target: { value: "ch-INSTAGRAM" } });
+    await waitFor(() =>
+      expect(asked(api)).toContain(
+        "/api/v1/o/acme/conversations/?platform=INSTAGRAM&account=ch-INSTAGRAM",
+      ),
+    );
+    expect(await screen.findByRole("button", { name: /Inés Soto/ })).toBeVisible();
+    expect(chips().getByRole("button", { name: "Instagram" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(await picker()).toHaveValue("ch-INSTAGRAM");
+    expect(asked(api)).not.toContain("/api/v1/o/acme/conversations/?account=ch-INSTAGRAM");
+  });
+
   it("con una sola cuenta, o si sus opciones no cargan, no hay selector", async () => {
     mockApi({ [LIST]: page([rosa]), [OPTIONS]: page([LIMA]) });
     show();

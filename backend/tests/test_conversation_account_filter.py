@@ -10,9 +10,11 @@ import pytest
 from django.db.models import Q
 from django.test import Client
 from django.utils import timezone
+from rest_framework.views import APIView
 
+from apps.access.permissions import ScopeFilter
 from apps.contacts.models import Contact
-from apps.conversations.api.conversations import AccountOptionsView
+from apps.conversations.api import conversations as views
 from apps.conversations.models import ChannelAccount, Conversation
 from core.tenancy.scope import tenant_scope
 from tests import test_conversations_api as api
@@ -113,12 +115,34 @@ def test_deleted_accounts_stay_only_while_a_visible_conversation_uses_them(
     assert keys(accounts, options(signed(accounts.vera))) == {"IG", "SB"}  # la de sam no
 
 
-def test_a_conversation_hidden_by_the_view_does_not_bring_its_account(
+def test_a_conversation_the_views_hide_leaves_the_list_and_brings_no_account(
     accounts: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    hide = {"conversations.view": Q(channel_account_id=accounts.by["WA"].pk)}
-    monkeypatch.setattr(AccountOptionsView, "hidden_unless", hide, raising=False)
-    assert keys(accounts, options(signed(accounts.ana))) == {"SB", "IG", "MSG", "OWN"}
+    stamp(accounts.a, accounts.convs["sam"], last_message_preview="Hola",
+          last_message_direction="INBOUND")  # fmt: skip
+    ana, wa, sam = signed(accounts.ana), accounts.by["WA"].pk, accounts.convs["sam"]
+    assert ids(ana, account=wa) == [sam] and count(ana, account=wa) == 1  # sin ocultar, se ve
+    hide = {"conversations.view": Q(channel_account_id=wa)}  # sin segundo factor: oculta
+    monkeypatch.setattr(views.VisibleConversations, "hidden_unless", hide)
+    assert keys(accounts, options(ana)) == {"SB", "IG", "MSG", "OWN"}
+    assert ids(ana, account=wa) == [] and count(ana, account=wa) == 0
+    assert reply(ana.get(f"{BASE}{sam}/")) == NOT_FOUND
+    rows = options(ana, BASE, limit=200)
+    assert {r["id"] for r in options(ana)} == {r["channel"]["id"] for r in rows}
+
+
+def test_no_conversation_view_declares_hidden_rows_of_its_own() -> None:
+    """Si una vista ganara su propio `hidden_unless`, las demás lo saltarían en silencio."""
+    found: list[type[APIView]] = [
+        v for v in vars(views).values() if isinstance(v, type) and issubclass(v, APIView)
+    ]
+    wanted = {"ConversationsView", "ConversationView", "UnansweredCountView", "AccountOptionsView"}
+    assert {view.__name__ for view in found} == wanted
+    for view in found:
+        assert ScopeFilter in view.filter_backends, view.__name__
+        assert issubclass(view, views.VisibleConversations), view.__name__
+        own = [k for k in view.__mro__ if "hidden_unless" in vars(k)]
+        assert own == [views.VisibleConversations], view.__name__
 
 
 def test_every_option_comes_once_across_pages(accounts: SimpleNamespace) -> None:

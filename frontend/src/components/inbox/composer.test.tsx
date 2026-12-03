@@ -1394,3 +1394,207 @@ describe("una relectura cruzada con el final del envío (UX-INBOX-06g)", () => {
     expect(bubbles("Hola Rosa")).toBe(0);
   });
 });
+
+describe("la burbuja pendiente tras cambiar de conversación (UX-INBOX-06h)", () => {
+  afterEach(() => onlineManager.setOnline(true));
+  const online = (on: boolean) => act(() => onlineManager.setOnline(on));
+  const log = () => screen.queryByRole("list", { name: "Mensajes" });
+  const bubbles = (text: string | RegExp) =>
+    log() ? within(log()!).queryAllByText(text, { ignore: "textarea" }) : [];
+  const away = async () => (await openChat(/Juan Pérez/), await openChat());
+  // El servidor guarda lo enviado con su id (`early`: antes de responder) y responde al abrir `go`.
+  const echo = (s: ReturnType<typeof server>, early = false) => {
+    const inner = s.api.getMockImplementation()!;
+    let go = () => {};
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    s.api.mockImplementation(async (input, init) => {
+      if (init?.method !== "POST") return inner(input, init);
+      const { client_message_id } = JSON.parse(String(init.body));
+      const row = () => saved("s1", "Hola Rosa", { client_message_id });
+      if (early) s.stored.push(row());
+      await gate;
+      if (!early) s.stored.push(row());
+      return new Response(JSON.stringify(s.stored[0]), { status: 202 });
+    });
+    return () => go();
+  };
+  // Cada cambio del chat a la vista: cuántas burbujas «Hola Rosa» se ven (nunca dos).
+  const watch = () => {
+    const seen: number[] = [];
+    const watcher = new MutationObserver(() => seen.push(bubbles("Hola Rosa").length));
+    watcher.observe(document.body, { subtree: true, childList: true, characterData: true });
+    return () => (watcher.disconnect(), seen);
+  };
+
+  it.each([
+    ["llega la respuesta", false],
+    ["una relectura trae la fila antes que la respuesta", true],
+  ])("un envío en curso sigue a la vista al volver; %s: una sola burbuja", async (_, early) => {
+    const s = server();
+    const go = echo(s, early);
+    const { client } = show(grants("conversations.view", "messages.send", "messages.note"));
+    await openChat();
+    await type("Hola Rosa");
+    fireEvent.click(sendButton());
+    expect(
+      await within(await screen.findByRole("list", { name: "Mensajes" })).findByText("En cola"),
+    ).toBeVisible();
+    await openChat(/Juan Pérez/);
+    expect(bubbles("Hola Rosa")).toEqual([]); // nada de Rosa en el chat de Juan
+    await openChat();
+    await waitFor(() => expect(bubbles("Hola Rosa")).toHaveLength(1));
+    expect(within(log()!).getByText("En cola")).toBeVisible();
+    expect(sendButton("Enviando…")).toBeInTheDocument();
+    const stop = watch();
+    // Escribir otro borrador mientras sale (la nota, o el cuadro de la respuesta) no la esconde.
+    fireEvent.change(await box(), { target: { value: "Hola Rosa\n\nB" } });
+    fireEvent.click(screen.getByRole("button", { name: "Nota interna" }));
+    await type("Otra cosa", "Nota interna");
+    await settle();
+    expect(bubbles("Hola Rosa")).toHaveLength(1);
+    await act(() => client.invalidateQueries({ queryKey: messagesKey("acme", "1") })); // un evento
+    await settle();
+    expect(bubbles("Hola Rosa")).toHaveLength(1);
+    go();
+    await waitFor(() => expect(within(log()!).queryByText("En cola")).toBeVisible());
+    await waitFor(() => expect(log()!.querySelector('[data-id^="pending-"]')).toBeNull());
+    await settle();
+    expect(stop().filter((n) => n !== 1)).toEqual([]);
+    expect(bubbles("Hola Rosa")).toHaveLength(1);
+    expect(s.posts()).toHaveLength(1);
+  });
+
+  it("un envío pulsado mientras el chat aún carga ya se ve, bajo «Cargando…»", async () => {
+    const s = server();
+    const go = echo(s);
+    const inner = s.api.getMockImplementation()!;
+    let load = () => {};
+    const loaded = new Promise<void>((resolve) => (load = resolve));
+    s.api.mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/1/messages/") && init?.method !== "POST") await loaded;
+      return inner(input, init);
+    });
+    show();
+    await openChat();
+    await type("Hola Rosa");
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(bubbles("Hola Rosa")).toHaveLength(1));
+    expect(screen.getByText("Cargando mensajes…")).toBeVisible();
+    load();
+    go();
+    await waitFor(() => expect(sendButton()).toBeInTheDocument());
+    await waitFor(() => expect(bubbles("Hola Rosa")).toHaveLength(1));
+  });
+
+  it("una nota en curso vuelve como nota; si falla tras volver, se va", async () => {
+    const s = server();
+    const net = hangPosts(s.api);
+    show(grants("conversations.view", "messages.note"));
+    await openChat();
+    await type("Llamar mañana", "Nota interna");
+    fireEvent.click(sendButton("Guardar nota"));
+    await waitFor(() => expect(net.waits).toHaveLength(1));
+    await away();
+    const note = (
+      await within(await screen.findByRole("list", { name: "Mensajes" })).findByText(
+        "Llamar mañana",
+      )
+    ).closest("li")!;
+    expect(within(note).getByText(/^Nota interna · solo la ve/)).toBeVisible();
+    expect(within(note).queryByText("En cola")).toBeNull();
+    expect(sendButton("Guardando…")).toBeInTheDocument();
+    net.expire(); // sin respuesta: falla
+    await waitFor(() => expect(bubbles("Llamar mañana")).toEqual([]));
+    expect(await box("Nota interna")).toHaveValue("Llamar mañana");
+  });
+
+  it("un envío retenido vuelve con «Sin conexión», el plazo y «Cancelar»; sale una vez", async () => {
+    const s = server();
+    const go = echo(s);
+    show();
+    await openChat();
+    online(false);
+    await type("Hola Rosa");
+    fireEvent.click(sendButton());
+    await screen.findByText("Sin conexión: aún no se envió");
+    await openChat(/Juan Pérez/);
+    expect(screen.queryByText("Sin conexión: aún no se envió")).toBeNull();
+    await openChat();
+    expect(await screen.findByText("Sin conexión: aún no se envió")).toBeVisible();
+    expect(bubbles("Hola Rosa")).toHaveLength(1);
+    expect(screen.getByText(/Se enviará solo si vuelve la conexión en \d:\d\d/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Cancelar envío" })).toBeVisible();
+    fireEvent.change(await box(), { target: { value: "Hola Rosa B" } }); // otro texto, sin pulsar
+    await settle();
+    expect(bubbles("Hola Rosa")).toHaveLength(1);
+    online(true);
+    await waitFor(() => expect(s.posts()).toHaveLength(1));
+    expect(screen.queryByText(/Sin conexión/)).toBeNull();
+    go();
+    await waitFor(() => expect(log()!.querySelector('[data-id^="pending-"]')).toBeNull());
+    expect(bubbles("Hola Rosa")).toHaveLength(1);
+    expect(s.posts()).toHaveLength(1);
+  });
+
+  it("un medio retenido vuelve con su clase; «Cancelar» tras volver lo quita y nada sale", async () => {
+    const s = server();
+    show();
+    await openChat();
+    online(false);
+    const png = new File(["x"], "foto.png", { type: "image/png" });
+    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [png] } });
+    fireEvent.click(sendButton());
+    await screen.findByText("Sin conexión: aún no se envió");
+    await away();
+    const bubble = (await screen.findByText("Sin conexión: aún no se envió")).closest("li")!;
+    expect(within(bubble).getByText("Imagen")).toBeVisible();
+    expect(bubble.querySelector("img")).toBeNull(); // sin vista previa del archivo
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar envío" }));
+    await waitFor(() => expect(log()).toBeNull());
+    online(true);
+    await settle();
+    expect(s.api.mock.calls.filter(([, init]) => init?.method === "POST")).toEqual([]);
+  });
+
+  it("A→B→A deprisa: una sola burbuja y nunca en el chat de otra conversación", async () => {
+    const s = server();
+    s.wait();
+    show();
+    await openChat();
+    await type("Hola Rosa");
+    fireEvent.click(sendButton());
+    await screen.findByText("En cola");
+    const stop = watch();
+    fireEvent.click(screen.getByRole("button", { name: /Juan Pérez/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Rosa Díaz/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Juan Pérez/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(/Juan/),
+    );
+    await settle();
+    expect(bubbles("Hola Rosa")).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: /Rosa Díaz/ }));
+    await waitFor(() => expect(bubbles("Hola Rosa")).toHaveLength(1));
+    await settle();
+    expect(Math.max(...stop())).toBe(1);
+    s.go();
+    await waitFor(() => expect(sendButton()).toBeInTheDocument());
+  });
+
+  it("no rehace envíos de otra organización ni de un toque que ya no es el vigente", async () => {
+    server();
+    const { client } = show();
+    const pending = (draft: string, body: string) =>
+      void client
+        .getMutationCache()
+        .build(client, { mutationFn: () => new Promise(() => {}) })
+        .execute({ client_message_id: body, body, draft, press: "p1" });
+    pending("o2/1/reply", "ajeno"); // otra organización, misma conversación
+    pending("o1/1/reply", "viejo"); // la suya, pero ese toque ya no está en el borrador
+    pending("o1/2/reply", "de Juan");
+    await openChat();
+    await settle();
+    expect(screen.queryByText(/ajeno|viejo|de Juan/)).toBeNull();
+    expect(await screen.findByText("Todavía no hay mensajes en esta conversación.")).toBeVisible();
+  });
+});
