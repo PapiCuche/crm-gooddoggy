@@ -1,6 +1,6 @@
 # ADR-042: Excepción acotada y con caducidad en `pnpm audit` para GHSA-fc5q (picomatch, sin corrección)
 
-- **Status:** Accepted (2026-11-17, decisión del propietario registrada en #928)
+- **Status:** Superseded by [ADR-051](ADR-051-audit-exception-picomatch-ghsa-fc5q-withdrawn.md) (Accepted 2026-11-17, decisión del propietario registrada en #928)
 - **Date:** 2026-11-17
 - **Deciders:** propietario del producto (#928); redactado por el agente de SEC-DEV-03.
 - **Work items:** SEC-DEV-03 ([#928](https://github.com/PapiCuche/crm-gooddoggy/issues/928)); retirada en SEC-DEV-04 ([#929](https://github.com/PapiCuche/crm-gooddoggy/issues/929))
