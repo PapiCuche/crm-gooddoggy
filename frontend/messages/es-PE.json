@@ -2452,8 +2452,8 @@
       "RETRYING": "Reintentando",
       "UNCONFIRMED": "Sin confirmar"
     },
-    "paused": "Sin conexión: aún no se envió",
-    "pausedNote": "Sin conexión: aún no se guardó",
+    "paused": "{retry, select, true {Sin conexión: este reintento aún no salió (el anterior pudo llegar)} other {Sin conexión: aún no se envió}}",
+    "pausedNote": "{retry, select, true {Sin conexión: este reintento aún no salió (el anterior pudo guardarse)} other {Sin conexión: aún no se guardó}}",
     "failure": {
       "CONVERSATION_CLOSED": "La conversación estaba cerrada.",
       "CHANNEL_UNAVAILABLE": "El canal no estaba conectado.",
@@ -2561,6 +2561,8 @@
         "cancel": "Cancelar",
         "cancelLabel": "{note, select, true {Cancelar nota} other {Cancelar envío}}",
         "expired": "{retry, select, true {Este reintento no salió: pasaron 5 minutos sin conexión. Revisa la conversación: el intento anterior pudo {note, select, true {guardarse} other {llegar}}.} other {{note, select, true {No se guardó: pasaron 5 minutos sin conexión.} other {No se envió: pasaron 5 minutos sin conexión.}}}} {file, select, true {El texto y el archivo siguen en el cuadro.} other {El texto sigue en el cuadro.}}",
+        "clock": "{retry, select, true {Este reintento no salió: la hora del equipo cambió mientras esperaba la conexión. Revisa la conversación: el intento anterior pudo {note, select, true {guardarse} other {llegar}}.} other {{note, select, true {No se guardó: la hora del equipo cambió mientras esperaba la conexión.} other {No se envió: la hora del equipo cambió mientras esperaba la conexión.}}}} {file, select, true {El texto y el archivo siguen en el cuadro.} other {El texto sigue en el cuadro.}}",
+        "left": "Ya salió; no se puede cancelar.",
         "cancelled": "{retry, select, true {Cancelado: este reintento no salió. Revisa la conversación: el intento anterior pudo {note, select, true {guardarse} other {llegar}}.} other {{note, select, true {Cancelado: no se guardó nada.} other {Cancelado: no se envió nada.}}}} {file, select, true {El texto y el archivo siguen en el cuadro.} other {El texto sigue en el cuadro.}}"
       },
       "unsure": {
