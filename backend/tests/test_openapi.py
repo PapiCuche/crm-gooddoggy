@@ -163,6 +163,7 @@ def test_schema_endpoint_serves_the_contract_without_internal_routes() -> None:
         "/api/v1/o/{org_slug}/members/{membership_id}/roles/{role_id}/",
         "/api/v1/o/{org_slug}/members/{membership_id}/branch/",
         "/api/v1/o/{org_slug}/members/{membership_id}/status/",
+        "/api/v1/o/{org_slug}/organization/",  # F11-11
         "/api/v1/o/{org_slug}/permissions/",
         "/api/v1/o/{org_slug}/pricing/price-lists/",  # F3-40b
         "/api/v1/o/{org_slug}/pricing/price-lists/{price_list_id}/",

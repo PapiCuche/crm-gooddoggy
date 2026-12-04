@@ -50,6 +50,7 @@ import {
   keepPending,
   messagesKey,
   pausedId,
+  useResumed,
   writableModes,
 } from "./composer";
 import { AI_USE, useCopilot } from "./copilot";
@@ -177,20 +178,24 @@ export function ChatPanel({
   // La región `status`: la cuenta anterior, si hay una subida por anunciar y lo que dice (0, nada).
   const [voice, setVoice] = useState({ last: 0, due: false, said: 0 });
   const key = messagesKey(slug, conversation.id);
+  const resumed = useResumed(conversation.id);
   const list = useInfiniteQuery<PaginatedMessageList, ApiError>({
     queryKey: key,
-    // La más reciente conserva la burbuja de un envío propio en curso (UX-INBOX-06c).
+    // La más reciente conserva la burbuja de un envío propio en curso (UX-INBOX-06c y 06h).
     queryFn: async ({ client, pageParam, signal }) => {
       const cursor = pageParam ? { cursor: pageParam as string } : undefined;
       const page = await conversationMessagesList(slug, conversation.id, cursor, { signal });
-      return cursor ? page : keepPending(client, key, page);
+      return cursor ? page : keepPending(client, key, page, resumed());
     },
     initialPageParam: "",
     getNextPageParam: (last) => last.next ?? undefined,
     gcTime: 0,
   });
   // Cada página viene del más nuevo al más antiguo, y la primera es la más reciente.
-  const rows = (list.data?.pages ?? []).toReversed().flatMap((page) => page.results.toReversed());
+  // Sin la lista aún (cargando, o en pausa sin conexión), lo propio aún en curso (UX-INBOX-06h).
+  const rows = list.data
+    ? list.data.pages.toReversed().flatMap((page) => page.results.toReversed())
+    : resumed();
   const newest = rows.findLast(({ id }) => !id.startsWith("pending-"))?.id ?? null;
   const pages = list.data?.pages.length ?? 0;
   const after = rows.findIndex(({ id }) => id === seen);
@@ -257,6 +262,19 @@ export function ChatPanel({
     return () => observer.disconnect();
   }, []);
   const name = conversation.contact.display_name;
+  const log = rows.length ? (
+    <ol aria-label={t("chat.label")} className="flex flex-col gap-3">
+      {rows.map((message) => (
+        <Bubble
+          key={message.id}
+          message={message}
+          paused={message.id.startsWith("pending-") && paused.includes(message.client_message_id)}
+          conversationId={conversation.id}
+          platform={conversation.channel.platform}
+        />
+      ))}
+    </ol>
+  ) : null;
   let body;
   if (!list.data && problem) {
     body = (
@@ -273,22 +291,8 @@ export function ChatPanel({
         {t("chat.loading")}
       </p>
     );
-  } else if (rows.length === 0) {
+  } else if (!log) {
     body = <p className="text-muted">{t("chat.empty")}</p>;
-  } else {
-    body = (
-      <ol aria-label={t("chat.label")} className="flex flex-col gap-3">
-        {rows.map((message) => (
-          <Bubble
-            key={message.id}
-            message={message}
-            paused={message.id.startsWith("pending-") && paused.includes(message.client_message_id)}
-            conversationId={conversation.id}
-            platform={conversation.channel.platform}
-          />
-        ))}
-      </ol>
-    );
   }
 
   return (
@@ -482,6 +486,7 @@ export function ChatPanel({
               </p>
             ) : null}
             {body}
+            {log}
           </div>
         </div>
       </div>
