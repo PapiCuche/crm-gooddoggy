@@ -31,7 +31,11 @@ export function setUrlConversation(id: string | null, push: boolean) {
 
 const CLOSED = 150; // px: más que la barra de direcciones (56), menos que cualquier teclado
 // iOS no encoge el viewport con el teclado (Android sí): mientras se escribe, `--keyboard-vh`.
-export function useKeyboardHeight(panel: RefObject<HTMLElement | null>, scroller: typeof panel) {
+export function useKeyboardHeight(
+  panel: RefObject<HTMLElement | null>,
+  scroller: typeof panel,
+  shut: (closed: boolean) => void, // de `useComposing`: estable
+) {
   useEffect(() => {
     const [root, box, viewport] = [panel.current, scroller.current, window.visualViewport];
     if (!root || !box || !viewport) return;
@@ -41,19 +45,27 @@ export function useKeyboardHeight(panel: RefObject<HTMLElement | null>, scroller
       (pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 8);
     const follow = () => ((seen = box.clientHeight), pinned && (box.scrollTop = box.scrollHeight));
     const keep = window.ResizeObserver ? new ResizeObserver(follow) : null; // jsdom no lo trae
-    // Android cierra el teclado sin quitar el foco: si lo visible crece más que una barra de
-    // direcciones desde lo menor visto (con el mismo ancho: girar no cuenta), se suelta el cuadro.
-    let [typing, low, wide] = [null as HTMLTextAreaElement | null, 0, 0];
+    // Android cierra el teclado sin quitar el foco y no avisa. Lo visible (en píxeles de pantalla:
+    // ampliar con los dedos no cuenta), con el mismo ancho (girar no cuenta): si crece más que una
+    // barra de direcciones desde lo menor visto y vuelve cerca de lo mayor, no hay teclado que tape;
+    // si queda más abajo de lo mayor, sí (salir de la búsqueda de emojis o GIF no lo cierra). Un
+    // teclado flotante, uno físico o la pantalla dividida que crece dan lo mismo que cerrarlo, y
+    // ninguna señal los distingue (`navigator.virtualKeyboard`, solo en Chromium, mide lo que el
+    // teclado tapa, y uno flotante no tapa): por eso no se quita el foco, solo vuelve la cabecera
+    // completa, y lo compacto vuelve cuando lo visible encoge otra vez (UX-INBOX-03d).
+    let [low, high, wide] = [0, 0, 0];
     const fit = () => {
       const seen = Math.round(viewport.height * viewport.scale);
       root.style.setProperty("--keyboard-vh", `${seen}px`);
-      if (viewport.width !== wide) [low, wide] = [seen, viewport.width];
-      low = Math.min(low, seen);
-      if (seen - low > CLOSED && coarse()) typing?.blur();
+      if (viewport.width !== wide) [low, high, wide] = [seen, seen, viewport.width];
+      [low, high] = [Math.min(low, seen), Math.max(high, seen)];
+      if (!coarse()) return;
+      if (high - seen > CLOSED) shut(false);
+      else if (seen - low > CLOSED) shut(true);
     };
     const start = ({ target }: FocusEvent) =>
       target instanceof HTMLTextAreaElement &&
-      ((typing = target), (wide = 0), fit(), viewport.addEventListener("resize", fit));
+      ((wide = 0), fit(), viewport.addEventListener("resize", fit));
     const stop = () => {
       viewport.removeEventListener("resize", fit);
       root.style.removeProperty("--keyboard-vh");
@@ -68,13 +80,16 @@ export function useKeyboardHeight(panel: RefObject<HTMLElement | null>, scroller
       keep?.disconnect();
       stop();
     };
-  }, [panel, scroller]);
+  }, [panel, scroller, shut]);
 }
 
+const PRESSABLE = 'button, a[href], [role="button"]'; // lo que se pulsa dentro del panel
 // UX-INBOX-03b, solo táctil: del foco en un cuadro del redactor (lo último del panel) a su salida,
 // tras un turno: el foco puede pasar a un botón del redactor (Chrome enfoca el que se toca).
 export function useComposing(panel: RefObject<HTMLElement | null>) {
   const [on, setOn] = useState(false);
+  const [shut, setShut] = useState(false); // el teclado se fue con el foco en el cuadro
+  const composing = on && !shut;
   useEffect(() => {
     const root = panel.current;
     if (!root) return;
@@ -82,7 +97,9 @@ export function useComposing(panel: RefObject<HTMLElement | null>) {
     const enter = ({ target }: FocusEvent) => {
       if (!(target instanceof Node && root.lastElementChild?.contains(target))) return; // el redactor
       clearTimeout(wait); // el foco sigue en el redactor
-      if (target instanceof HTMLTextAreaElement && coarse()) setOn(true);
+      if (!(target instanceof HTMLTextAreaElement && coarse())) return;
+      setShut(false);
+      setOn(true);
     };
     const leave = () => (clearTimeout(wait), (wait = window.setTimeout(() => setOn(false))));
     const off = new AbortController();
@@ -90,22 +107,22 @@ export function useComposing(panel: RefObject<HTMLElement | null>) {
     root.addEventListener("focusout", leave, { signal: off.signal });
     return () => (clearTimeout(wait), off.abort());
   }, [panel]);
-  // UX-INBOX-03c: compacto (táctil y por debajo de 640 px, como `max-sm`), pulsar un botón del panel
-  // no quita el foco al cuadro. Si lo quitara, la cabecera y `--keyboard-vh` cambiarían entre
-  // `mousedown` y el clic (WebKit lo perdía). En una tableta, o con el foco fuera del cuadro (p. ej.,
-  // en el buscador de respuestas rápidas), el foco se mueve como siempre.
+  // UX-INBOX-03c: compacto (táctil y por debajo de 640 px, como `max-sm`), pulsar un botón, un
+  // enlace o un `role="button"` del panel no quita el foco al cuadro. Si lo quitara, la cabecera y
+  // `--keyboard-vh` cambiarían entre `mousedown` y el clic (WebKit lo perdía). En una tableta, o con
+  // el foco fuera del cuadro (p. ej., en el buscador de respuestas rápidas), se mueve como siempre.
   useEffect(() => {
     const root = panel.current;
-    if (!root || !on) return;
+    if (!root || !composing) return;
     const keep = (event: MouseEvent) => {
       const [typing, press] = [document.activeElement, event.target];
-      if (!(press instanceof Element && press.closest("button"))) return;
+      if (!(press instanceof Element && press.closest(PRESSABLE))) return;
       if (!matchMedia("(max-width: 639px)").matches) return;
       if (typing instanceof HTMLTextAreaElement && root.lastElementChild?.contains(typing))
         event.preventDefault();
     };
     root.addEventListener("mousedown", keep);
     return () => root.removeEventListener("mousedown", keep);
-  }, [panel, on]);
-  return [on, () => flushSync(() => setOn(false))] as const;
+  }, [panel, composing]);
+  return [composing, () => flushSync(() => setOn(false)), setShut] as const;
 }
