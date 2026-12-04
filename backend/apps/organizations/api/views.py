@@ -7,6 +7,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.db.models import QuerySet
+from drf_spectacular.extensions import OpenApiSerializerExtension
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import generics, serializers
 from rest_framework.exceptions import NotFound
@@ -27,7 +28,7 @@ from apps.organizations.branches import (
     set_organization_timezone,
     update_branch,
 )
-from apps.organizations.models import Branch, Team, TeamMember
+from apps.organizations.models import Branch, Organization, Team, TeamMember
 from apps.organizations.selectors import branches, organizations_for_user, team_members, teams
 from core.api.errors import ApiError
 from core.api.permissions import Authenticated
@@ -187,6 +188,7 @@ class BranchView(APIView):
 class OrganizationSettingsSerializer(serializers.Serializer[Any]):
     timezone = serializers.CharField(
         max_length=TIMEZONE_MAX,
+        trim_whitespace=False,  # F11-11b: « UTC » es un 400, no `UTC` en silencio
         help_text="Zona horaria IANA de la organización: el horario de las automatizaciones.",
     )
 
@@ -197,11 +199,32 @@ class OrganizationSettingsSerializer(serializers.Serializer[Any]):
             raise serializers.ValidationError("Zona horaria IANA desconocida.") from None
 
 
-class OrganizationSettingsView(APIView):
-    """La configuración de la organización del contexto (F11-11): `PATCH` cambia su zona horaria
-    (`organization.manage`, Owner) y la audita. Cualquier otro campo se ignora."""
+class OrganizationSettingsSchema(OpenApiSerializerExtension):  # spectacular la haría opcional
+    target_class = OrganizationSettingsSerializer
 
-    required_permissions = {"PATCH": "organization.manage"}
+    def map_serializer(self, auto_schema: Any, direction: Any) -> Any:
+        schema = auto_schema._map_serializer(self.target, direction, bypass_extensions=True)
+        return {**schema, "required": ["timezone"]}
+
+
+class OrganizationSettingsView(APIView):
+    """La configuración de la organización del contexto: `GET` lee su zona horaria (F11-11b,
+    `organization.view`) y `PATCH` la cambia (F11-11, `organization.manage`, Owner) y la audita.
+    Cualquier otro campo se ignora."""
+
+    required_permissions = {"GET": "organization.view", "PATCH": "organization.manage"}
+
+    @extend_schema(
+        operation_id="organization_settings_retrieve",
+        tags=["organization"],
+        responses={200: OrganizationSettingsSerializer, **errors(401, 403, 404)},
+        description="La zona horaria de la organización: el horario de las automatizaciones.",
+    )
+    def get(self, request: Request, **kwargs: Any) -> Response:
+        tenant = context.current()
+        assert tenant is not None  # noqa: S101 — `HasPermission` ya lo comprobó
+        found = Organization.objects.filter(pk=tenant.organization_id)  # sin RLS: solo la suya
+        return Response({"timezone": found.values_list("timezone", flat=True).get()})
 
     @extend_schema(
         operation_id="organization_settings_update",

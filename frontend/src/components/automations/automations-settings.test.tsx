@@ -520,3 +520,103 @@ describe("Automatizaciones: historial y resumen de SIMULATE (F11-08a2)", () => {
     expect(api.mock.calls.filter(([, init]) => init?.method === "PATCH")).toEqual([]);
   });
 });
+
+describe("Zona horaria de la organización (F11-11b)", () => {
+  const ORG = "/api/v1/o/acme/organization/";
+  const [READ, WRITE] = [`GET ${ORG}`, `PATCH ${ORG}`];
+  const OWNER = [...ADMIN, "organization.view", "organization.manage"];
+  const zone = (body: unknown = { timezone: "America/Lima" }) => ({ [READ]: ok(body) });
+  const pick = (to: string) => {
+    fireEvent.change(screen.getByLabelText("Zona horaria (IANA)"), { target: { value: to } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar zona" }));
+  };
+
+  it("el Owner la ve, elige otra zona IANA y la guarda con un PATCH", async () => {
+    const api = serve({
+      [GET]: ok(state(simulating(2))),
+      ...zone(),
+      [WRITE]: ok({ timezone: "America/New_York" }),
+    });
+    show(OWNER);
+    const region = await card("Zona horaria");
+    expect(await within(region).findByText("Zona actual: America/Lima")).toBeVisible();
+    const picker = within(region).getByRole("combobox", { name: "Zona horaria (IANA)" });
+    expect(picker).toHaveValue("America/Lima");
+    const names = within(picker)
+      .getAllByRole<HTMLOptionElement>("option")
+      .map((o) => o.value);
+    expect(names).toEqual(expect.arrayContaining(["America/New_York", "UTC", "Europe/Madrid"]));
+    pick("America/Lima");
+    expect(await within(region).findByText(/no hay cambios que guardar/)).toBeInTheDocument();
+    pick("America/New_York");
+    expect(await within(region).findByText(/quedó en America\/New_York/)).toBeInTheDocument();
+    expect(within(region).getByText("Zona actual: America/New_York")).toBeVisible();
+    expect(sent(api, WRITE)).toEqual([{ timezone: "America/New_York" }]);
+    expect(sent(api, READ)).toHaveLength(1);
+  });
+
+  it("un 400 nombra el campo sin repetir el texto de la API ni cambiar la zona", async () => {
+    const refused = {
+      status: 400,
+      body: { code: "VALIDATION_ERROR", fields: { timezone: ["SERVIDOR"] } },
+    };
+    serve({ [GET]: ok(state(simulating(2))), ...zone(), [WRITE]: refused });
+    show(OWNER);
+    const region = await card("Zona horaria");
+    await within(region).findByText("Zona actual: America/Lima");
+    pick("Europe/Madrid");
+    const alert = await within(region).findByRole("alert");
+    expect(alert).toHaveTextContent(/^Revisa «Zona horaria»: el servidor no la reconoce/);
+    expect(alert.textContent).not.toMatch(/SERVIDOR|Madrid/);
+    expect(within(region).getByText("Zona actual: America/Lima")).toBeVisible();
+  });
+
+  it("sin `Intl.supportedValuesOf`, se escribe a mano y la API la valida", async () => {
+    vi.spyOn(Intl, "supportedValuesOf").mockImplementation(() => {
+      throw new TypeError("no soportado");
+    });
+    const api = serve({
+      [GET]: ok(state(simulating(2))),
+      ...zone(),
+      [WRITE]: ok({ timezone: "UTC" }),
+    });
+    show(OWNER);
+    const region = await card("Zona horaria");
+    const typed = await within(region).findByRole("textbox", { name: "Zona horaria (IANA)" });
+    expect(typed).toHaveValue("America/Lima");
+    pick("UTC");
+    expect(await within(region).findByText("Zona actual: UTC")).toBeVisible();
+    expect(sent(api, WRITE)).toEqual([{ timezone: "UTC" }]);
+  });
+
+  it("el Administrador (sin `organization.manage`) solo la lee", async () => {
+    const api = serve({ [GET]: ok(state(simulating(2))), ...zone() });
+    show([...ADMIN, "organization.view"]);
+    const region = await card("Zona horaria");
+    expect(await within(region).findByText("Zona actual: America/Lima")).toBeVisible();
+    expect(within(region).getByText(/^Solo lectura: cambiarla pide/)).toBeVisible();
+    expect(within(region).queryByRole("combobox")).toBeNull();
+    expect(within(region).queryByRole("button")).toBeNull();
+    expect(sent(api, WRITE)).toEqual([]);
+  });
+
+  it("un 403 o 404 al leerla es el error genérico, sin zona; sin `organization.view`, ni se pide", async () => {
+    for (const [status, code, text] of [
+      [403, "PERMISSION_DENIED", "No tienes permiso"],
+      [404, "NOT_FOUND", "No encontramos"],
+    ] as const) {
+      serve({ [GET]: ok(state(simulating(2))), [READ]: fail(status, code) });
+      show(OWNER);
+      const region = await card("Zona horaria");
+      expect(await within(region).findByRole("alert")).toHaveTextContent(text);
+      expect(within(region).queryByText(/Zona actual/)).toBeNull();
+      expect(within(region).queryByRole("combobox")).toBeNull();
+      cleanup();
+    }
+    const api = serve({ [GET]: ok(state(simulating(2))) });
+    show(ADMIN);
+    await card(RULE);
+    expect(screen.queryByRole("region", { name: "Zona horaria" })).toBeNull();
+    expect(sent(api, READ)).toEqual([]);
+  });
+});

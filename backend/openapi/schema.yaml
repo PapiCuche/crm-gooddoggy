@@ -7351,6 +7351,44 @@ paths:
                 $ref: '#/components/schemas/Error'
           description: ''
   /api/v1/o/{org_slug}/organization/:
+    get:
+      operationId: organization_settings_retrieve
+      description: 'La zona horaria de la organización: el horario de las automatizaciones.'
+      parameters:
+      - in: path
+        name: org_slug
+        schema:
+          type: string
+        required: true
+      tags:
+      - organization
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationSettings'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
     patch:
       operationId: organization_settings_update
       description: Cambia la zona horaria. La misma que ya tiene no escribe ni audita.
@@ -7367,6 +7405,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/PatchedOrganizationSettingsRequest'
+        required: true
       security:
       - sessionCookie: []
       responses:
@@ -17770,6 +17809,8 @@ components:
           minLength: 1
           description: 'Zona horaria IANA de la organización: el horario de las automatizaciones.'
           maxLength: 64
+      required:
+      - timezone
     PatchedPipelineUpdateRequest:
       type: object
       properties:

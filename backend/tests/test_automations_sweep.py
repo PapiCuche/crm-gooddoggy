@@ -205,14 +205,30 @@ def test_working_hours_follow_the_zone_and_its_dst(
     assert sweep.in_hours(now, ZoneInfo(zone) if zone else None, defaults(sweep.KEY)) is inside
 
 
-def test_outside_hours_nothing_new_but_an_answered_one_still_closes(w: NS, migrator: DB) -> None:
-    first = waiting(w, assigned_user_id=w.vera.pk)
-    assert tick(w) == Counter(simulated=1)
+def fails_once(monkeypatch: MP, subject: UUID) -> None:
+    """La próxima búsqueda de destinatarios de `subject` falla: su ejecución queda en `FAILED`."""
+    real = sweep.recipients
+
+    def flaky(tenant: TenantContext, conversation: Conversation, *args: Any) -> list[UUID]:
+        if conversation.pk == subject:
+            monkeypatch.setattr(sweep, "recipients", real)
+            raise RuntimeError(SECRET)
+        return real(tenant, conversation, *args)
+
+    monkeypatch.setattr(sweep, "recipients", flaky)
+
+
+def test_outside_hours_nothing_new_but_an_answered_one_still_closes(
+    w: NS, migrator: DB, monkeypatch: MP
+) -> None:
+    first, failed = (waiting(w, assigned_user_id=w.vera.pk) for _ in range(2))
+    fails_once(monkeypatch, failed)
+    assert tick(w) == Counter(simulated=1, failed=1)
     answer(w, first)
     waiting(w, assigned_user_id=w.vera.pk)
-    assert tick(w, days=6) == Counter(closed=1)  # domingo: ningún aviso nuevo
-    assert [r[3] for r in runs(migrator)] == ["CLOSED"]
-    assert tick(w, days=1) == Counter(simulated=1)  # lunes: avisa
+    assert tick(w, days=6) == Counter(closed=1)  # domingo: ni avisos nuevos ni reintentos (M9)
+    assert sorted(r[3] for r in runs(migrator)) == ["CLOSED", "FAILED"]
+    assert tick(w, days=1) == Counter(simulated=2)  # lunes: reintenta y avisa
 
 
 def test_recipients_chain_only_picks_who_sees_it(w: NS, migrator: DB) -> None:

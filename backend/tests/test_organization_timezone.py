@@ -96,13 +96,13 @@ def test_the_owner_changes_the_zone_once_and_it_is_audited(
 @pytest.mark.parametrize(
     "value",
     ["", "Marte/Olympus", "Factory", "localtime", "America", "../etc/passwd", "A" * 65, None, 5,
-     ["UTC"], {"zone": "UTC"}, False],
+     ["UTC"], {"zone": "UTC"}, False, " UTC", "UTC ", "America/Lima\n", {}],
 )  # fmt: skip
 def test_a_zone_that_is_not_iana_is_a_400_without_echo_or_write(
     world: Any, owner: Client, migrator: DB, value: Any
 ) -> None:
-    before = migrator.execute(ZONES).fetchall()
-    refused = patch(owner, {"timezone": value})
+    before = migrator.execute(ZONES).fetchall()  # `{}`: el cuerpo sin `timezone` (F11-11b)
+    refused = patch(owner, value if value == {} else {"timezone": value})
     assert refused.status_code == 400 and refused.json()["code"] == "VALIDATION_ERROR"
     assert list(refused.json()["fields"]) == ["timezone"]
     assert not isinstance(value, str) or len(value) < 4 or value not in refused.content.decode()
@@ -124,10 +124,29 @@ def test_only_who_manages_the_organization_changes_it_and_only_its_own(
     give(world.a, world.membership, {"organization.manage": None})
     for org in ("org-b", "no-existe"):
         assert reply(patch(client, body, org)) == NOT_FOUND
-    for method in ("get", "put", "post", "delete"):
+    for method in ("put", "post", "delete"):
         assert reply(send(client, method, URL.format("org-a"), body)) == DENIED
     assert migrator.execute(ZONES).fetchall() == before and audit(migrator) == []
     assert patch(client, body).json() == body
+
+
+def test_who_sees_the_organization_reads_its_zone_and_nothing_else(
+    world: Any, migrator: DB
+) -> None:
+    migrator.execute(SET_ZONE, ["America/New_York", world.b])  # la de B no se ve desde A
+    assert Client().get(URL.format("org-a")).status_code == 401
+    client = signed(world.ana)
+    assert reply(client.get(URL.format("org-a"))) == DENIED  # sin `organization.view`
+    give(world.a, world.membership, {"automations.view": None, "settings.manage": None})
+    assert reply(client.get(URL.format("org-a"))) == DENIED
+    admin = next(t for t in ROLE_TEMPLATES if t.code == "admin")  # sin `organization.manage`
+    grants: dict[str, str | None] = {**admin.grants}
+    give(world.a, world.membership, grants)
+    assert reply(client.get(URL.format("org-a"))) == (200, b'{"timezone":"America/Lima"}')
+    assert reply(patch(client, {"timezone": "UTC"})) == DENIED  # la ve y no la cambia
+    for org in ("org-b", "no-existe"):
+        assert reply(client.get(URL.format(org))) == NOT_FOUND
+    assert audit(migrator) == []
 
 
 def test_two_changes_at_once_queue_and_each_audits_what_it_found(world: Any, migrator: DB) -> None:
@@ -179,10 +198,11 @@ def test_an_organization_in_new_york_sweeps_in_its_hours_across_dst(w: Any, migr
 
 
 def test_a_bad_stored_zone_fails_closed_once_per_pass_and_other_orgs_still_run(
-    w: Any, migrator: DB, caplog: pytest.LogCaptureFixture
+    w: Any, migrator: DB, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    answered = waiting(w, assigned_user_id=w.vera.pk)
-    assert tick(w) == Counter(simulated=1)
+    answered, failed = (waiting(w, assigned_user_id=w.vera.pk) for _ in range(2))
+    test_automations_sweep.fails_once(monkeypatch, failed)  # un `FAILED` que toca reintentar
+    assert tick(w) == Counter(simulated=1, failed=1)
     answer(w, answered)
     migrator.execute(  # las dos reglas en `SIMULATE`: una sola lectura y un solo `ERROR`
         "INSERT INTO automation_rules (organization_id, key, mode, params, version,"
@@ -194,8 +214,8 @@ def test_a_bad_stored_zone_fails_closed_once_per_pass_and_other_orgs_still_run(
     caplog.clear()
     w.clock[0] += dt.timedelta(days=7)  # lunes 12:00 en Lima: en horario con cualquier zona real
     a_side = sweep.evaluate(TenantContext(w.a, "celery"), (sweep.Pass, quote_rule.QuotePass))
-    assert a_side == Counter(closed=1)  # lo que terminó se cierra; nada nuevo fuera de horario
-    assert [r[3] for r in runs(migrator)] == ["CLOSED"] and len(before) == 1
+    assert a_side == Counter(closed=1)  # lo que terminó se cierra; nada nuevo ni reintentos (M9)
+    assert sorted(r[3] for r in runs(migrator)) == ["CLOSED", "FAILED"] and len(before) == 2
     assert migrator.execute("SELECT count(*) FROM tasks").fetchone() == (0,)
     [bad] = events(caplog, "automations.bad_timezone")
     assert bad["organization_id"] == str(w.a) and "Marte" not in log_text(caplog)
@@ -203,5 +223,6 @@ def test_a_bad_stored_zone_fails_closed_once_per_pass_and_other_orgs_still_run(
     waiting(w, w.b)
     assert sweep.evaluate(TenantContext(w.b, "celery")) == Counter(no_recipient=1)  # B, sí
     migrator.execute("UPDATE automation_rules SET mode = 'OFF', simulate_since = NULL")
-    assert sweep.evaluate(TenantContext(w.a, "celery"), (sweep.Pass, quote_rule.QuotePass)) == {}
+    retire = sweep.evaluate(TenantContext(w.a, "celery"), (sweep.Pass, quote_rule.QuotePass))
+    assert retire == Counter(retired=1)  # el `FAILED`, retirado
     assert len(events(caplog, "automations.bad_timezone")) == 1  # en `OFF` no hay horario

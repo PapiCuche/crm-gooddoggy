@@ -18,6 +18,7 @@ import type { ApiError } from "@/lib/http";
 
 import { AutomationRuleCard, Result, type Said } from "./automation-rule";
 import { RunHistory, WHEN } from "./automation-runs";
+import { OrganizationTimezone } from "./organization-timezone";
 
 const [VIEW, MANAGE, KILL] = ["automations.view", "automations.manage", "automations.kill_switch"];
 const OUTLINE = "border-border min-h-11 border sm:min-h-9";
@@ -107,6 +108,7 @@ export function AutomationsSettings() {
           {paused && !manage ? <p className="text-muted text-sm">{t("resumeOnlyManage")}</p> : null}
           <Result said={said} />
         </section>
+        <OrganizationTimezone />
         {data.rules.map((rule) => (
           <AutomationRuleCard key={rule.key} rule={rule} manage={manage} />
         ))}

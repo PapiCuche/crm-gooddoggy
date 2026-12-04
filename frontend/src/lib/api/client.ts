@@ -14298,6 +14298,140 @@ export const useOpportunitiesWin = <TError = ErrorType<Error>, TContext = unknow
   return useMutation(getOpportunitiesWinMutationOptions(options), queryClient);
 };
 
+export const getOrganizationSettingsRetrieveUrl = (orgSlug: string) => {
+  return `/api/v1/o/${orgSlug}/organization/`;
+};
+
+/**
+ * La zona horaria de la organización: el horario de las automatizaciones.
+ */
+export const organizationSettingsRetrieve = async (
+  orgSlug: string,
+  options?: Parameters<typeof apiFetch>[1],
+): Promise<OrganizationSettings> => {
+  return apiFetch<OrganizationSettings>(getOrganizationSettingsRetrieveUrl(orgSlug), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getOrganizationSettingsRetrieveQueryKey = (orgSlug: string) => {
+  return [`/api/v1/o/${orgSlug}/organization/`] as const;
+};
+
+export const getOrganizationSettingsRetrieveQueryOptions = <
+  TData = Awaited<ReturnType<typeof organizationSettingsRetrieve>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof organizationSettingsRetrieve>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getOrganizationSettingsRetrieveQueryKey(orgSlug);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof organizationSettingsRetrieve>>> = ({
+    signal,
+  }) => organizationSettingsRetrieve(orgSlug, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: orgSlug !== null && orgSlug !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<Awaited<ReturnType<typeof organizationSettingsRetrieve>>, TError, TData> & {
+    queryKey: DataTag<QueryKey, TData, TError>;
+  };
+};
+
+export type OrganizationSettingsRetrieveQueryResult = NonNullable<
+  Awaited<ReturnType<typeof organizationSettingsRetrieve>>
+>;
+export type OrganizationSettingsRetrieveQueryError = ErrorType<Error>;
+
+export function useOrganizationSettingsRetrieve<
+  TData = Awaited<ReturnType<typeof organizationSettingsRetrieve>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof organizationSettingsRetrieve>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof organizationSettingsRetrieve>>,
+          TError,
+          Awaited<ReturnType<typeof organizationSettingsRetrieve>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+export function useOrganizationSettingsRetrieve<
+  TData = Awaited<ReturnType<typeof organizationSettingsRetrieve>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof organizationSettingsRetrieve>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof organizationSettingsRetrieve>>,
+          TError,
+          Awaited<ReturnType<typeof organizationSettingsRetrieve>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+export function useOrganizationSettingsRetrieve<
+  TData = Awaited<ReturnType<typeof organizationSettingsRetrieve>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof organizationSettingsRetrieve>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+export function useOrganizationSettingsRetrieve<
+  TData = Awaited<ReturnType<typeof organizationSettingsRetrieve>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof organizationSettingsRetrieve>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+  const queryOptions = getOrganizationSettingsRetrieveQueryOptions(orgSlug, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<TData, TError> & {
+    queryKey: DataTag<QueryKey, TData, TError>;
+  };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getOrganizationSettingsUpdateUrl = (orgSlug: string) => {
   return `/api/v1/o/${orgSlug}/organization/`;
 };
@@ -14307,7 +14441,7 @@ export const getOrganizationSettingsUpdateUrl = (orgSlug: string) => {
  */
 export const organizationSettingsUpdate = async (
   orgSlug: string,
-  patchedOrganizationSettingsRequest?: PatchedOrganizationSettingsRequest,
+  patchedOrganizationSettingsRequest: PatchedOrganizationSettingsRequest,
   options?: Parameters<typeof apiFetch>[1],
 ): Promise<OrganizationSettings> => {
   const getHeaders = (
@@ -14379,11 +14513,11 @@ export const getOrganizationSettingsUpdateMutationOptions = <
 export type OrganizationSettingsUpdateMutationResult = NonNullable<
   Awaited<ReturnType<typeof organizationSettingsUpdate>>
 >;
-export type OrganizationSettingsUpdateMutationBody = PatchedOrganizationSettingsRequest | undefined;
+export type OrganizationSettingsUpdateMutationBody = PatchedOrganizationSettingsRequest;
 export type OrganizationSettingsUpdateMutationError = ErrorType<Error>;
 export type OrganizationSettingsUpdateMutationVariables = {
   orgSlug: string;
-  data?: PatchedOrganizationSettingsRequest;
+  data: PatchedOrganizationSettingsRequest;
 };
 
 export const useOrganizationSettingsUpdate = <TError = ErrorType<Error>, TContext = unknown>(
