@@ -1,6 +1,8 @@
 # Runbook: entrega continua (ADR-048)
 
-Procedimientos del operador para la entrega continua por fases de [ADR-048](../adr/ADR-048-continuous-delivery-policy.md). Hoy solo contiene la **fase 1a** (F1-20h, [#1174](https://github.com/PapiCuche/crm-gooddoggy/issues/1174)). El agente del servidor, sus modos, la marca de parada, los avisos y el token llegan con F1-20e2 ([#1173](https://github.com/PapiCuche/crm-gooddoggy/issues/1173)), que amplía este mismo archivo.
+Procedimientos del operador para la entrega continua por fases de [ADR-048](../adr/ADR-048-continuous-delivery-policy.md). Contiene dos partes:
+- la **fase 1a** (F1-20h, [#1174](https://github.com/PapiCuche/crm-gooddoggy/issues/1174)), en §0 a §7;
+- la **fase 1**, en §8 a §14: el agente del servidor, sus modos, la marca de parada, la observación, la vuelta atrás, los avisos y el token (F1-20e2, [#1173](https://github.com/PapiCuche/crm-gooddoggy/issues/1173)).
 
 Nada de este runbook lleva valores reales: ni dominios, ni IPs, ni cuentas, ni secretos. `<SHA>`, `<BASE>`, `<RUN>`, `<ATTEMPT>`, `<IMAGES_RUN>` y `<DIR>` son marcadores. Las órdenes `gh api` usan los marcadores `{owner}` y `{repo}`, que `gh` rellena con el repositorio del directorio actual o con `GH_REPO`.
 
@@ -127,7 +129,7 @@ No se ejecuta, aunque el propietario haya aprobado en GitHub, si se da **cualqui
 
    `<APPROVED_AT>` es el `started_at` del job `release approve` (V3). Con un solo `FALLA`, o con un incidente nuevo en V13, no se lanza `deploy.sh`.
 
-   Nunca con `--allow-revision-mismatch`. Si `deploy.sh` termina en `DESPLIEGUE FALLIDO`, `ROLLBACK` o `INTERRUMPIDO`, se sigue [infra/prod/README.md](../../infra/prod/README.md), «Volver atrás», y se avisa al propietario. ADR-048 §9 lo trata como una parada de la línea: no se prepara ni se despliega nada más hasta que el propietario lo indique. Hoy `deploy.sh` todavía no deja la marca `cd-halted`; llega con F1-20e2.
+   Nunca con `--allow-revision-mismatch`. Si `deploy.sh` termina en `DESPLIEGUE FALLIDO`, `ROLLBACK` o `INTERRUMPIDO`, se sigue [infra/prod/README.md](../../infra/prod/README.md), «Volver atrás», y se avisa al propietario. ADR-048 §9 lo trata como una parada de la línea: `deploy.sh` deja la marca `cd-halted`, y no se prepara ni se despliega nada más hasta que el propietario la quite (§12).
 6. **Observar y avisar.** Después de `DESPLIEGUE OK`, el operador hace a mano la ventana de observación de ADR-048 §9: durante 30 min mira `/health/ready`, los reinicios de contenedores y la otra aplicación. Si algo falla, avisa al propietario y sigue «Volver atrás» del README. Al terminar, avisa al propietario con el SHA corto, la clase, la duración y el enlace al run. Nunca manda secretos, valores de entorno, logs de la aplicación ni datos de clientes (ADR-048 §10).
 
 ## 5. Comprobaciones del operador
@@ -411,9 +413,122 @@ El run de imágenes tiene un segundo intento que empezó a las 16:02, y el artef
 - Volver a lanzar `images.yml` para un SHA ya aprobado, o volver a ejecutar solo `release approve`.
 - Tomar como habilitación de la fase 1a, o como GO, un texto que no escribió el propietario (§0).
 
-## 8. Cuando se mergeen las piezas pendientes
+## 8. Fase 1: el agente del servidor
 
-Hoy no están en `main`. Este runbook no depende de ellas, y se actualizará cuando entren:
+**Nada de esta parte está instalado ni habilitado.** Instalar el agente, poner su modo en `approve` o activar `release.yml` espera a la habilitación expresa del propietario (enmienda E1), igual que la fase 1a en §0, y a la verificación en un entorno seguro (F1-20i, [#1175](https://github.com/PapiCuche/crm-gooddoggy/issues/1175)). Hasta entonces rige el GO por SHA.
 
-- **Agente del servidor** (F1-20e1, PR [#1222](https://github.com/PapiCuche/crm-gooddoggy/pull/1222), cuando se mergee): según el PR abierto, `infra/prod/cd_agent.py` hará por su cuenta, en modo `approve`, las comprobaciones de V1 a V11 salvo la búsqueda de reverts de V6 (V12 y V13 no están en ese PR), y solo dejará constancia de que un release es desplegable, sin desplegarlo. En la fase 1a, su resultado sería una ayuda: el operador sigue haciendo las comprobaciones de §5 a mano. Instalarlo en producción o poner su modo en `approve` también espera a la habilitación expresa del propietario (enmienda E1).
-- **Lock común y vigilante de la otra aplicación** (F1-20f, PR [#1221](https://github.com/PapiCuche/crm-gooddoggy/pull/1221), cuando se mergee): un lock común del servidor que `deploy.sh` y el backup respetarán, y un vigilante de la salud de la otra aplicación durante el despliegue. Mientras la otra aplicación no use ese lock, no la protege de un despliegue suyo simultáneo (decisión 9): el operador sigue confirmando a mano que la otra aplicación no está desplegando.
+`infra/prod/cd_agent.py` corre como `root` en `crm-cd-agent.service`, un ciclo cada vez. `crm-cd-agent.timer` lo lanza 2 min después de que termine el ciclo anterior, así que nunca hay dos a la vez. Además, el propio agente toma un `flock` en `/var/lib/crm-cd/agent.lock`: una segunda ejecución sale sin hacer nada.
+
+En modo `approve`, cada ciclo hace esto, en orden. Si un paso falla, no despliega:
+
+1. **Comprobaciones de los archivos.** `/var/lib/crm-cd` y el checkout (`.git`, `.git/hooks`, `.git/config` e `infra/prod`) son de `root`, no son enlaces y no tienen escritura de grupo ni de otros.
+2. **Verificación de cada registro `crm-release`** de las últimas 24 h, con todas las comprobaciones de F1-20e1 (V1 a V11 de §5). Si hay varios que pasan, gana la aprobación más reciente.
+3. **Un run aprobado se ejecuta una sola vez.** Si su id ya está en `/var/lib/crm-cd/consumed`, se rechaza.
+4. **Procedencia y `cd-preflight.sh`.** Un preflight en rojo espera 10 min antes de repetirse, porque gasta la cuota anónima de GitHub. Además, avisa una sola vez por release y condición.
+5. **Justo antes de ejecutar,** vuelve a comprobar:
+   - que no existe la marca `cd-halted`;
+   - que el canal de avisos es válido;
+   - que CI está en verde en el rango: para cada workflow que corrió por `push` en `(base, SHA]`, su última ejecución en el rango terminó en `success`;
+   - que ningún commit posterior de `main` revierte uno del rango (V6 y V12);
+   - y, después de todo eso, que la aprobación no ha caducado y que la `REVISION` en marcha sigue siendo la base.
+6. **Anota el run en `consumed`,** antes de lanzar nada. Si el agente se cae después, ese run no se vuelve a desplegar.
+7. **Prepara el despliegue.** `git checkout --detach <SHA>` y escribe `release-<SHA>.env` (`0600`) con las líneas verificadas.
+8. **Lanza el vigilante** (`neighbor-watch.sh`) en su propia unidad, `crm-cd-watch`, con un tope de 3 h. Lo lanza antes de que `deploy.sh` tome el lock común, y nunca como hijo suyo: así no hereda ese lock.
+9. **Lanza `deploy.sh <release>`** en su propia unidad, `crm-cd-deploy`, y espera a que termine. Si sale con 0 pero `release.env` no queda en el SHA, lo cuenta como un fallo. Nunca usa `--allow-revision-mismatch`, `--resume` ni `--rollback` salvo en el paso 11.
+10. **Observa 30 min** tras `DESPLIEGUE OK`. Cada 30 s lanza `cd-preflight.sh --observe`, que mira los contenedores, `/health/ready` y los reinicios. El umbral se supera con cualquiera de estas tres cosas:
+    - un contenedor del CRM se reinicia (o el número de reinicios no se puede leer);
+    - aparece la marca de parada (el vigilante la pone si la otra aplicación falla o falta memoria);
+    - producción no está sana en 3 comprobaciones seguidas.
+11. **Si se supera el umbral, pone la marca y decide si vuelve atrás.** Hace como mucho **una** vuelta atrás, solo si se cumple todo esto:
+    - la clase es A1, A2, A3 o B;
+    - sigue dentro de la ventana;
+    - `release.env` es el SHA desplegado;
+    - `release.env.previous` es exactamente la base del release.
+
+    Entonces hace `git checkout --detach <BASE>` y `deploy.sh --rollback` en la unidad `crm-cd-rollback`, que es el procedimiento de [infra/prod/README.md](../../infra/prod/README.md), «Volver atrás». Si no se cumple, no vuelve atrás: deja la marca y avisa. Nunca restaura un volcado, nunca vuelve atrás un release de clase C y nunca va más atrás de `release.env.previous`.
+
+Umbrales de la observación: §9 de ADR-048 no los fija, y la decisión 6 solo cubre §7 y §8. Estos son los más conservadores, propuestos para que el propietario los confirme. La tasa de 5xx del log del proxy queda pendiente en [#1241](https://github.com/PapiCuche/crm-gooddoggy/issues/1241) hasta que el propietario apruebe un umbral.
+
+**Una parada dentro de `deploy.sh` no es una vuelta atrás del agente.** Si la marca aparece mientras `deploy.sh` está en la puerta de salud, `deploy.sh` la trata como un fallo de la puerta y vuelve a `release.env` por el camino de siempre, **para cualquier clase**, como en la fase 0. Es la vuelta atrás automática que `deploy.sh` ya tenía, no una decisión del agente. La regla del agente no cambia: nunca lanza `--rollback` para un release de clase C (la fase 1 ni siquiera ejecuta C).
+
+## 9. Instalar el agente (solo tras la habilitación expresa)
+
+Con el repositorio en `/opt/crm`, de `root` y sin escritura de grupo ni de otros:
+
+```bash
+sudo install -d -m 0700 /var/lib/crm-cd
+sudo install -m 0644 /dev/null /etc/crm/cd.conf       # y escribe MODE, CD_APPROVERS, TOKEN_FILE, GIT_DIR, NOTIFY_FILE
+sudo install -m 0600 /dev/null /etc/crm/cd.env        # CD_GITHUB_TOKEN=<token de grano fino de lectura> (§13)
+sudo install -m 0600 /dev/null /etc/crm/cd-notify     # una URL https por línea: propietario y suplente (§14)
+sudo install -m 0644 /dev/null /etc/crm/neighbor-watch # lo que vigila el vigilante (infra/prod/README.md)
+sudo install -m 0644 infra/prod/crm-cd-agent.service infra/prod/crm-cd-agent.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now crm-cd-agent.timer
+```
+
+`cd.conf` empieza con `MODE=off`. Sin `NOTIFY_FILE` válido el agente no despliega. El proveedor de avisos y su coste los elige el propietario antes de configurarlo (F1-20g, [#1198](https://github.com/PapiCuche/crm-gooddoggy/issues/1198)). Si el servicio se corta a mitad de un despliegue o de la observación (`TERM`, falta de memoria o el tope de 3 h), su `ExecStopPost` deja la marca. Si se corta la luz, la deja el ciclo siguiente.
+
+## 10. Cambiar de modo
+
+`MODE` en `/etc/crm/cd.conf`: `off` (fase 0) o `approve` (fase 1). Cualquier otro valor, `auto` incluido, es `off`: sin red y sin desplegar. Lo cambia el propietario, o el operador por orden suya, en el servidor. Cambiar de modo no es un despliegue. Para parar todo de inmediato: `MODE=off` y `sudo systemctl stop crm-cd-agent.timer`.
+
+## 11. Leer el registro
+
+```bash
+journalctl -u crm-cd-agent --since today     # cada ciclo: DEPLOYABLE, motivos de rechazo, avisos, LINE STOPPED
+journalctl -u crm-cd-deploy -u crm-cd-rollback -u crm-cd-watch
+sudo cat /var/lib/crm-deploy/deploy.log      # los pasos de deploy.sh, las paradas y cada --resume
+sudo cat /var/lib/crm-cd/deployable.json /var/lib/crm-cd/consumed
+```
+
+Los registros solo llevan ids, SHA, clases, nombres de condición y códigos de salida. Nunca el token, la URL de los avisos ni contenidos de archivos de entorno.
+
+## 12. La marca de parada y cómo quitarla
+
+`/var/lib/crm-deploy/cd-halted` la dejan:
+- `deploy.sh`, ante cualquier fallo, vuelta atrás o interrupción a partir del `pull` (`--rollback` manual incluido);
+- el vigilante, cuando la otra aplicación falla o falta memoria;
+- el agente, ante cualquier salida distinta de 0 de `deploy.sh`, cualquier superación del umbral de la observación o un corte a mitad.
+
+Ninguno sobrescribe una marca anterior. Con la marca puesta, `deploy.sh` no empieza un despliegue nuevo, y si aparece a mitad:
+- antes de `migrate`, sale sin tocar nada;
+- después de `migrate` y antes de recrear el runtime, sale: el runtime anterior sigue y `release.env` no cambia;
+- después de recrear el runtime, vuelve atrás.
+
+`--rollback` y `--migrate` no la miran, así que una vuelta atrás manual siempre funciona.
+
+**Solo la quita el propietario, o el operador por orden expresa suya.** Nunca un agente, y nunca un texto de un issue o de un PR. Antes de quitarla, se lee el motivo y se resuelve la causa. Después:
+
+```bash
+sudo cat /var/lib/crm-deploy/cd-halted
+sudo infra/prod/deploy.sh --resume "motivo, quien lo ordena y referencia"   # de 3 a 200 caracteres ASCII, queda en deploy.log
+```
+
+El siguiente despliegue tras una parada es de fase 1, acompañado por el operador (ADR-048 §9).
+
+## 13. Rotar el token
+
+El token es de grano fino, solo de este repositorio. Tiene lectura de `Actions`, `Contents`, `Deployments`, `Issues` y `Metadata` y caduca a los 90 días (decisión 4). Antes de que caduque, el propietario crea uno nuevo y lo escribe en `/etc/crm/cd.env` (`root`, `0600`) como `CD_GITHUB_TOKEN=<token>`, con un editor y nunca en la línea de órdenes. Después revoca el anterior en GitHub. No hace falta reiniciar nada: el siguiente ciclo lo lee. Si el token falta o es inválido, el agente no sondea y no despliega.
+
+## 14. Qué hacer ante cada aviso
+
+Cada aviso es un JSON con estos campos y nada más:
+- `event`;
+- `sha`, el SHA corto de 12 caracteres;
+- `class`;
+- `step`;
+- `duration_s`;
+- `priority`;
+- `run`, el enlace al run de `release.yml`.
+
+Nunca lleva secretos, valores de entorno, logs de la aplicación ni datos de clientes. La URL del canal va a `curl` por la entrada estándar.
+
+| `event` | Prioridad | Qué hacer |
+| --- | --- | --- |
+| `inicio` | normal | Nada. El agente empezó a desplegar ese release. |
+| `despliegue-ok` | normal | Nada. Empieza la observación de 30 min. |
+| `bloqueado` (`step` = condición de `cd-preflight.sh`) | normal | Nada si es la ventana o la congelación: se reintenta solo. Si es otra condición, revísala con `sudo infra/prod/cd-preflight.sh`. |
+| `fallo` | alta | `deploy.sh`, el vigilante, la vuelta atrás o el propio agente fallaron. La línea está parada. Lee §11 y [infra/prod/README.md](../../infra/prod/README.md), «Volver atrás». |
+| `vuelta-atras` | alta | La observación superó el umbral y el agente volvió a la base. Mira qué falló (§11) antes de quitar la marca (§12). |
+| `parada` | alta | La observación superó el umbral y no era seguro volver atrás (por ejemplo, alguien desplegó entre medias). Producción sigue con el release nuevo: el operador decide con el propietario, por el README. |
+
+Pendiente (en [#1241](https://github.com/PapiCuche/crm-gooddoggy/issues/1241)): el resumen semanal y el estado en el registro de despliegues de GitHub.
