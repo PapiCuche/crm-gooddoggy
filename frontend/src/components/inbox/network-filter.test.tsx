@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import {
   act,
   cleanup,
@@ -178,6 +180,54 @@ describe("filtro por red del Inbox (UX-INBOX-02)", () => {
     expect(screen.getByRole("button", { name: /Rosa Díaz/ })).toBeVisible();
     expect(asked(api)).toContain("/api/v1/o/acme/conversations/?platform=WHATSAPP&cursor=c1");
     expect(asked(api).some((url) => url.endsWith("?cursor=c1"))).toBe(false);
+  });
+});
+
+// UX-INBOX-02c: hacia qué lado se desvanece la fila, con las reglas de `globals.css` tal cual.
+// `--edge-fade-to` se hereda: gana la regla del elemento con `dir` más cercano (la fila o un
+// antecesor), como en el navegador; `&` es la fila (la utilidad). Los píxeles los mide la
+// comprobación en navegador del PR.
+const css = readFileSync("src/app/globals.css", "utf8"); // vitest corre en frontend/
+const sides = [...css.matchAll(/([^{};/]+)\{\s*--edge-fade-to:\s*([a-z]+);\s*\}/g)].map(
+  ([, selector = "", side]) => ({ selector: selector.trim().replaceAll("&", ".edge-fade"), side }),
+);
+const fades = [...css.matchAll(/--edge-fade:\s*([^;]+);/g)].map(([, value]) => value);
+const fadeTo = (row: Element) => {
+  for (let at: Element | null = row; at; at = at.parentElement) {
+    const here = at;
+    const rule = sides.findLast(({ selector }) => here.matches(selector));
+    if (rule) return rule.side;
+  }
+  return /^linear-gradient\(to var\(--edge-fade-to, ([a-z]+)\)/.exec(fades[0] ?? "")?.[1];
+};
+
+describe("lado del desvanecido de la fila de redes (UX-INBOX-02c)", () => {
+  it("opaco al inicio y transparente al final, en una sola regla que la fila enmascara", () => {
+    expect(fades).toEqual([
+      "linear-gradient(to var(--edge-fade-to, right), #000 calc(100% - 2rem), transparent)",
+    ]);
+    expect(css).toContain("-webkit-mask-image: var(--edge-fade);");
+    expect(css).toContain("  mask-image: var(--edge-fade);");
+  });
+
+  // Del antecesor más lejano a la fila: el `dir` de cada uno (null, sin atributo).
+  it.each([
+    ["sin `dir`", "right", [null, null, null]],
+    ["`rtl` en un antecesor", "left", ["rtl", null, null]],
+    ["`rtl` en la fila", "left", [null, null, "rtl"]],
+    ["`ltr` anidado bajo `rtl`", "right", ["rtl", "ltr", null]],
+    ["`ltr` en la fila bajo `rtl`", "right", ["rtl", null, "ltr"]],
+    ["`rtl` anidado bajo `ltr`", "left", ["ltr", "rtl", null]],
+    ["`ltr` en un antecesor", "right", ["ltr", null, null]],
+  ])("%s: hacia `%s` (gana el `dir` más cercano)", (_, side, dirs) => {
+    document.body.replaceChildren();
+    let row: Element = document.body;
+    for (const dir of dirs) {
+      row = row.appendChild(document.createElement("div"));
+      if (dir) row.setAttribute("dir", dir);
+    }
+    row.classList.add("edge-fade"); // la fila lleva la utilidad
+    expect(fadeTo(row)).toBe(side);
   });
 });
 
