@@ -19,10 +19,19 @@ class Organization(models.Model):
     slug = models.SlugField(max_length=63, unique=True)
     name = models.CharField(max_length=200)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.ACTIVE)
+    # F11-11: la hora local de las automatizaciones (ADR-049 §5). La base solo comprueba la forma;
+    # que sea una zona IANA real lo valida `branches.organization_timezone` (zoneinfo).
+    timezone = models.CharField(max_length=64, db_default="America/Lima")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         db_table = "organizations"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(timezone__regex=r"^[A-Za-z][A-Za-z0-9_+/-]*$"),
+                name="organizations_timezone_ck",
+            ),
+        ]
 
     def __str__(self) -> str:
         return self.slug

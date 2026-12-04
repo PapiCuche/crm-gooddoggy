@@ -5,7 +5,7 @@ consultivo de sesión durante toda la pasada. `episode_at` = el mayor entre `awa
 el último `closed_at`: con `automation_runs_open_uq`, los casos a) y b) no abren otra ejecución.
 `SIMULATE` no crea tareas; `ON` crea las del reclamo en su transacción y el cierre las cancela si
 nadie las cambió. Con la regla en `OFF`, sus ejecuciones abiertas se cierran (`RULE_CHANGED`).
-Horario en `America/Lima` (aún sin `Organization.timezone`).
+Horario en la zona de la organización (`Organization.timezone`, F11-11), leída una vez por pasada.
 
 El escalado, paso 2 (F11-06, D-F11-03/04): `escalate_after_minutes` después de que el paso 1 quedó
 en `DONE` (su `updated_at`, el reloj de esa pasada; solo lo mueve hacia delante un cierre que
@@ -38,7 +38,7 @@ from apps.automations import params as schema
 from apps.automations.commands import runnable
 from apps.automations.models import AutomationRule, Mode
 from apps.conversations.models import Conversation
-from apps.organizations.models import TeamMember
+from apps.organizations.models import Organization, TeamMember
 from apps.tasks.automation import cancel_automation_task, create_automation_task
 from core.observability.logging import get_logger
 from core.tenancy.context import ActorType, TenantContext
@@ -47,7 +47,6 @@ from core.tenancy.scope import require_scope, tenant_scope
 logger = get_logger(__name__)
 KEY = schema.CONVERSATION_UNANSWERED
 MAX_PER_PASS, RUN_SECONDS = 100, 60.0  # por pasada, organización y regla (§6)
-ORG_TIMEZONE = "America/Lima"  # ADR-049 §5, por omisión; ver el docstring
 USER = "membership__user_id"
 LOCK, UNLOCK = (f"SELECT pg_{verb}(hashtextextended(%s, 0))"
                 for verb in ("try_advisory_lock", "advisory_unlock"))  # fmt: skip
@@ -183,6 +182,7 @@ class Pass:
     version: int
     params: dict[str, Any]
     now: dt.datetime  # el reloj de la base al empezar la pasada
+    zone: ZoneInfo | None = None  # la de la organización (`local_zone`); sin zona, fuera de horario
 
     def sql(self, **more: Any) -> dict[str, Any]:
         cutoff = self.now - dt.timedelta(minutes=self.params["first_after_minutes"])
@@ -219,13 +219,22 @@ def clock(ctx: TenantContext) -> dt.datetime:
     return _sql(ctx, "SELECT now()", [])[0][0]  # type: ignore[no-any-return]
 
 
-def in_hours(now: dt.datetime, zone: str, params: dict[str, Any]) -> bool:
-    """¿`now` está en horario, en la hora local de `zone` (con DST)? Una zona desconocida, no."""
+def local_zone(ctx: TenantContext) -> ZoneInfo | None:
+    """F11-11: la zona de la organización, una vez por organización y pasada. Si no está o no abre,
+    `None`: ninguna regla queda en horario (falla cerrado) y un solo `ERROR`, sin el valor."""
+    rows = Organization.objects.using(require_scope(ctx)).filter(pk=ctx.organization_id)
     try:
-        local = now.astimezone(ZoneInfo(zone))
-    except ZoneInfoNotFoundError, ValueError:
-        logger.error("automations.bad_timezone")
+        return ZoneInfo(rows.values_list("timezone", flat=True).get())
+    except ObjectDoesNotExist, ZoneInfoNotFoundError, ValueError, OSError:
+        logger.error("automations.bad_timezone", organization_id=str(ctx.organization_id))
+        return None
+
+
+def in_hours(now: dt.datetime, zone: ZoneInfo | None, params: dict[str, Any]) -> bool:
+    """¿`now` está en horario, en la hora local de `zone` (con DST)? Sin zona, no."""
+    if zone is None:
         return False
+    local = now.astimezone(zone)
     hhmm = f"{local:%H:%M}"
     return local.isoweekday() in params["days"] and params["opens_at"] <= hhmm < params["closes_at"]
 
@@ -465,7 +474,7 @@ def _sweep(run: Pass) -> Counter[str]:
     reintentos, como mucho la mitad; los pasos 2 y 1 se reparten el resto, primero los pasos 2."""
     sql = run.queries()
     with tenant_scope(run.ctx) as tenant:
-        hours = in_hours(run.now, ORG_TIMEZONE, run.params)
+        hours = in_hours(run.now, run.zone, run.params)
         ended = _sql(tenant, sql["ended"], run.sql(limit=MAX_PER_PASS))
         room = min(MAX_PER_PASS // 2, MAX_PER_PASS - len(ended))  # sitio a las nuevas
         retries = _sql(tenant, sql["retries"], run.sql(limit=room)) if hours and room > 0 else []
@@ -495,12 +504,13 @@ def _sweep(run: Pass) -> Counter[str]:
 
 
 def run_pass(
-    ctx: TenantContext, rule: AutomationRule, now: dt.datetime, kind: type[Pass] = Pass
-) -> Counter[str]:
-    """Una pasada de la regla con el candado de sesión: en `SIMULATE` u `ON`, el barrido; en
-    `OFF`, cierra sus ejecuciones abiertas (`RULE_CHANGED`) y cancela sus tareas."""
+    ctx: TenantContext, rule: AutomationRule, now: dt.datetime, kind: type[Pass] = Pass,
+    zone: ZoneInfo | None = None,
+) -> Counter[str]:  # fmt: skip
+    """Una pasada de la regla con el candado de sesión: en `SIMULATE` u `ON`, el barrido (en
+    horario de `zone`); en `OFF`, cierra sus ejecuciones abiertas (`RULE_CHANGED`) y sus tareas."""
     params = schema.validate(kind.key, {**schema.defaults(kind.key), **rule.params})
-    run = kind(ctx, rule.pk, rule.mode, rule.version, params, now)
+    run = kind(ctx, rule.pk, rule.mode, rule.version, params, now, zone)
     with _pass_lock(ctx, run.lock()) as held:
         if not held:  # otra pasada de la regla, ahora
             return Counter(skipped_locked=1)
@@ -517,9 +527,11 @@ def evaluate(ctx: TenantContext, kinds: tuple[type[Pass], ...] = (Pass,)) -> Cou
     with tenant_scope(ctx) as tenant:
         rules = {rule.key: rule for rule in runnable(tenant, off=True)}
         now = clock(tenant)
+        on = any(rule.mode != Mode.OFF for rule in rules.values())
+        zone = local_zone(tenant) if on else None  # `OFF` solo retira: sin horario
     done: Counter[str] = Counter()
     for kind in kinds:
-        found = run_pass(ctx, rules[kind.key], now, kind) if kind.key in rules else Counter()
+        found = run_pass(ctx, rules[kind.key], now, kind, zone) if kind.key in rules else Counter()
         logger.info("automations.swept", organization_id=str(ctx.organization_id),
                     rule=kind.key, **found)  # fmt: skip
         done.update(found)

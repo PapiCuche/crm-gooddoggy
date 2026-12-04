@@ -9,6 +9,7 @@ from itertools import count
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
@@ -195,11 +196,13 @@ def test_paused_or_off_write_nothing_and_a_pause_stops_the_pass(
     ("2030-11-02T22:30", "America/New_York", True),  # sábado 18:30 EDT
     ("2030-11-04T23:30", "America/New_York", True),  # lunes 18:30 EST
     ("2030-11-01T23:30", "America/New_York", False),  # viernes 19:30 EDT
-    ("2030-01-07T17:00", "Lima/Nowhere", False),  # zona desconocida: no abre
+    ("2030-01-07T17:00", None, False),  # sin zona (no abre, F11-11): fuera de horario
 ])  # fmt: skip
-def test_working_hours_follow_the_zone_and_its_dst(utc: str, zone: str, inside: bool) -> None:
+def test_working_hours_follow_the_zone_and_its_dst(
+    utc: str, zone: str | None, inside: bool
+) -> None:
     now = dt.datetime.fromisoformat(utc).replace(tzinfo=dt.UTC)
-    assert sweep.in_hours(now, zone, defaults(sweep.KEY)) is inside
+    assert sweep.in_hours(now, ZoneInfo(zone) if zone else None, defaults(sweep.KEY)) is inside
 
 
 def test_outside_hours_nothing_new_but_an_answered_one_still_closes(w: NS, migrator: DB) -> None:

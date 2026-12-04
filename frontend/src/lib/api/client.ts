@@ -129,6 +129,7 @@ import type {
   OpportunityLoseRequest,
   OpportunityMoveRequest,
   OpportunityWinRequest,
+  OrganizationSettings,
   OrganizationSummary,
   PaginatedAccountOptionList,
   PaginatedAuditEntryList,
@@ -181,6 +182,7 @@ import type {
   PatchedManagedQuickReplyCategoryUpdateRequest,
   PatchedNoteUpdateRequest,
   PatchedOpportunityUpdateRequest,
+  PatchedOrganizationSettingsRequest,
   PatchedPipelineUpdateRequest,
   PatchedPriceListUpdateRequest,
   PatchedProductUpdateRequest,
@@ -14294,6 +14296,114 @@ export const useOpportunitiesWin = <TError = ErrorType<Error>, TContext = unknow
   TContext
 > => {
   return useMutation(getOpportunitiesWinMutationOptions(options), queryClient);
+};
+
+export const getOrganizationSettingsUpdateUrl = (orgSlug: string) => {
+  return `/api/v1/o/${orgSlug}/organization/`;
+};
+
+/**
+ * Cambia la zona horaria. La misma que ya tiene no escribe ni audita.
+ */
+export const organizationSettingsUpdate = async (
+  orgSlug: string,
+  patchedOrganizationSettingsRequest?: PatchedOrganizationSettingsRequest,
+  options?: Parameters<typeof apiFetch>[1],
+): Promise<OrganizationSettings> => {
+  const getHeaders = (
+    h?: NonNullable<RequestInit["headers"]>,
+  ): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(
+          h as Iterable<Iterable<string>>,
+          (entry) => Array.from(entry) as [string, string],
+        ),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+  return apiFetch<OrganizationSettings>(getOrganizationSettingsUpdateUrl(orgSlug), {
+    ...options,
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...getHeaders(options?.headers) },
+    body: JSON.stringify(patchedOrganizationSettingsRequest),
+  });
+};
+
+export const getOrganizationSettingsUpdateMutationKey = () =>
+  ["organizationSettingsUpdate"] as const;
+
+export const getOrganizationSettingsUpdateMutationOptions = <
+  TError = ErrorType<Error>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof organizationSettingsUpdate>>,
+    TError,
+    OrganizationSettingsUpdateMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof apiFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof organizationSettingsUpdate>>,
+  TError,
+  OrganizationSettingsUpdateMutationVariables,
+  TContext
+> => {
+  const mutationKey = getOrganizationSettingsUpdateMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation && "mutationKey" in options.mutation && options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof organizationSettingsUpdate>>,
+    OrganizationSettingsUpdateMutationVariables
+  > = (props) => {
+    const { orgSlug, data } = props ?? {};
+
+    return organizationSettingsUpdate(orgSlug, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type OrganizationSettingsUpdateMutationResult = NonNullable<
+  Awaited<ReturnType<typeof organizationSettingsUpdate>>
+>;
+export type OrganizationSettingsUpdateMutationBody = PatchedOrganizationSettingsRequest | undefined;
+export type OrganizationSettingsUpdateMutationError = ErrorType<Error>;
+export type OrganizationSettingsUpdateMutationVariables = {
+  orgSlug: string;
+  data?: PatchedOrganizationSettingsRequest;
+};
+
+export const useOrganizationSettingsUpdate = <TError = ErrorType<Error>, TContext = unknown>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof organizationSettingsUpdate>>,
+      TError,
+      OrganizationSettingsUpdateMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof organizationSettingsUpdate>>,
+  TError,
+  OrganizationSettingsUpdateMutationVariables,
+  TContext
+> => {
+  return useMutation(getOrganizationSettingsUpdateMutationOptions(options), queryClient);
 };
 
 export const getPermissionsListUrl = (orgSlug: string) => {
