@@ -1,7 +1,7 @@
 # Anfitrión del ensayo de F1-20i: Ubuntu 24.04 (como el servidor) con systemd de verdad como PID 1 y su
 # propio Docker dentro. Solo para run.sh; no es una imagen del producto y nada la publica.
 # binfmt_misc y parte de /proc/sys son del núcleo, compartidos con todo el anfitrión: systemd-binfmt vacía binfmt_misc
-# al arrancar y al parar (en Docker Desktop, la emulación amd64 de TODOS los contenedores; pasó el 2026-12-04) y
+# al arrancar y al parar (la emulación de otras arquitecturas de TODOS los contenedores del anfitrión) y
 # systemd-sysctl escribiría /proc/sys. Por eso van enmascarados.
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 RUN apt-get update -q \
