@@ -73,6 +73,14 @@
   :focus-visible {
     @apply outline-ring outline-2 outline-offset-2;
   }
+  /* El lado hacia el que se desvanece `edge-fade` (UX-INBOX-02c). La propiedad se hereda, así
+     que gana el `dir` más cercano: la fila o su antecesor más próximo con `dir`. */
+  [dir="ltr"] {
+    --edge-fade-to: right;
+  }
+  [dir="rtl"] {
+    --edge-fade-to: left;
+  }
 }
 
 /* Menú móvil del shell (<dialog>): entra desde su borde. Es ocasional, así que se anima; al
@@ -148,14 +156,13 @@
 
 /* UX-INBOX-02b: la fila de filtros que se desliza de lado (bajo 1024 px) se desvanece en su borde
    final: el chip que queda cortado avisa que hay más. El relleno final de la fila (2rem, el mismo
-   ancho) deja ver entero el último chip al llegar al final. Con `dir="rtl"` (en la fila o más
-   arriba), el borde izquierdo: con el atributo y no `:dir()`, que la compilación pasa a `:lang()`.
+   ancho) deja ver entero el último chip al llegar al final. Con `dir="rtl"`, el borde izquierdo:
+   lo dice `--edge-fade-to` (capa base), que hereda el `dir` más cercano; un selector
+   `[dir="rtl"] *` alcanzaría también lo que está bajo un `dir="ltr"` anidado. Con el atributo y no
+   `:dir()`, que la compilación pasa a `:lang()`; `dir="auto"` sigue al antecesor.
    El prefijo `-webkit-` lo pide Safari; va escrito aunque la compilación también lo añada. */
 @utility edge-fade {
-  --edge-fade: linear-gradient(to right, #000 calc(100% - 2rem), transparent);
+  --edge-fade: linear-gradient(to var(--edge-fade-to, right), #000 calc(100% - 2rem), transparent);
   -webkit-mask-image: var(--edge-fade);
   mask-image: var(--edge-fade);
-  &:where([dir="rtl"], [dir="rtl"] *) {
-    --edge-fade: linear-gradient(to left, #000 calc(100% - 2rem), transparent);
-  }
 }
