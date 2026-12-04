@@ -3581,6 +3581,19 @@
     "resumeBusy": "Reanudando…",
     "resumeDone": "Las automatizaciones se reanudaron.",
     "resumeOnlyManage": "Reanudarlas pide el permiso de gestionar las automatizaciones.",
+    "zone": {
+      "title": "Zona horaria",
+      "about": "Los horarios de atención de las reglas se cuentan en la hora local de esta zona.",
+      "current": "Zona actual: {zone}",
+      "loading": "Cargando la zona horaria…",
+      "label": "Zona horaria (IANA)",
+      "save": "Guardar zona",
+      "saving": "Guardando…",
+      "saved": "La zona horaria quedó en {zone}. El siguiente barrido ya la usa.",
+      "unchanged": "Es la zona que ya tiene: no hay cambios que guardar.",
+      "invalid": "Revisa «Zona horaria»: el servidor no la reconoce como zona IANA. No cambió nada.",
+      "readOnly": "Solo lectura: cambiarla pide el permiso de administrar la organización (Owner)."
+    },
     "rules": {
       "conversation": {
         "unanswered": {

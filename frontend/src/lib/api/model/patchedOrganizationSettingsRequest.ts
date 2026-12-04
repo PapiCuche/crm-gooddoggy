@@ -12,5 +12,5 @@ export interface PatchedOrganizationSettingsRequest {
    * @minLength 1
    * @maxLength 64
    */
-  timezone?: string;
+  timezone: string;
 }
