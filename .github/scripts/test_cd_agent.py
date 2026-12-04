@@ -651,6 +651,7 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(self.mark(), "motivo del propietario")
         self.assertIn("TimeoutStartSec=3h", unit)
         self.assertIn("Type=oneshot", unit)
+        self.assertIn("ExecStart=/usr/bin/python3 -I -u ", unit)  # unbuffered: the journal sees each line live
         self.assertIn("OnUnitInactiveSec=2min", (PATH.parent / "crm-cd-agent.timer").read_text())
 
     def test_a_second_run_while_one_is_in_progress_does_nothing(self):

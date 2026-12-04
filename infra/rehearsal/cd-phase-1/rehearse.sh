@@ -339,20 +339,16 @@ agent_bg() { # un ciclo en segundo plano: despliega y observa 30 min
   (systemctl start crm-cd-agent.service || true) &
 }
 journal() { journalctl -q -u crm-cd-agent --since "@$(cat "$D/since.real")" -o cat; }
-until_log() { # <segundos> <texto>: espera esa línea en el registro del ciclo en curso
-  local n=$1
-  until journal | grep -qF -- "$2"; do
-    n=$((n - 5))
-    [ "$n" -gt 0 ] || return 1
-    sleep 5
-  done
-}
-
 rollback() {
   say "vuelta atrás de clase A: release Y aprobado, desplegado, y un contenedor se reinicia durante la observación"
+  local before n=1800
+  before=$(grep -c "DESPLIEGUE OK" /var/lib/crm-deploy/deploy.log || true)
   scenario ok
   agent_bg
-  until_log 1800 "DEPLOY OK" || true
+  until [ "$(grep -c "DESPLIEGUE OK" /var/lib/crm-deploy/deploy.log || true)" -gt "$before" ]; do
+    n=$((n - 1)) && [ "$n" -gt 0 ] || break
+    sleep 1
+  done
   sleep 45 # la primera sonda fija los reinicios de partida
   kill -KILL "$(docker inspect -f '{{.State.Pid}}' crm-backend-1)" # sale sin `docker stop`: la política lo reinicia
   wait
