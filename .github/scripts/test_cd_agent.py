@@ -62,12 +62,13 @@ if name == "systemd-run":
     if rc == 0 and unit == "crm-cd-deploy" and not how:
         prev.write_text(cur.read_text())
         cur.write_text(pathlib.Path(args[-1]).read_text())
-    if rc == 0 and unit == "crm-cd-rollback":
+    if rc == 0 and unit == "crm-cd-rollback" and not how:
         old = cur.read_text()
         cur.write_text(prev.read_text())
         prev.write_text(old)
     sys.exit(rc)
 """
+ONESHOT = ["--property=Type=oneshot", "--property=TimeoutStartSec=3600", "--wait"]  # literal: a signal is a failure, bounded (#1175)
 REMOTE_RE = agent.REMOTE_RE  # the real one; setUp swaps it for local paths
 
 
@@ -451,7 +452,9 @@ class AgentTest(unittest.TestCase):
         self.assertIn(f"--property=RuntimeMaxSec={agent.WATCH_MAX}", watch)  # bounded even if the agent dies
         self.assertEqual(watch[-1], agent.WATCH)
         release = self.state / f"release-{self.sha}.env"
-        self.assertEqual(deploy[-3:], ["--wait", agent.DEPLOY, str(release)])  # nothing else reaches deploy.sh
+        # oneshot: a signal is a failure, not a clean exit (#1175); bounded; nothing else reaches deploy.sh
+        self.assertEqual(deploy[-5:], [*ONESHOT, agent.DEPLOY, str(release)])
+        self.assertNotIn("--property=Type=oneshot", watch)  # it would block systemd-run until the watcher ends
         self.assertEqual(sorted(release.read_text().splitlines()), sorted(env_lines(self.sha)))
         self.assertEqual((os.stat(release).st_mode & 0o777, self.repo.git("rev-parse", "HEAD")), (0o600, self.sha))
         self.assertEqual(len(self.calls("observe")), 4)  # WINDOW 120 s, a probe every 30 s
@@ -462,7 +465,7 @@ class AgentTest(unittest.TestCase):
         for never in ("--allow-revision-mismatch", "--resume", "cd-halted"):
             self.assertNotIn(never, json.dumps(self.calls()))
         source = PATH.read_text()  # deploy.sh only ever gets the verified release or --rollback; the mark is never removed
-        self.assertEqual(set(re.findall(r'"--wait", DEPLOY, ([^\]]+)\]', source)), {"str(release)", '"--rollback"'})
+        self.assertEqual(set(re.findall(r'\*WAITED, DEPLOY, ([^\]]+)\]', source)), {"str(release)", '"--rollback"'})
         self.assertNotIn("allow-revision-mismatch", source)
         self.assertEqual(re.findall(r".*cd-halted.*(?:unlink|remove|rename|replace).*", source), [])
         # One approval, one deploy: the same run again (back on base, mark removed by the owner) is refused.
@@ -589,7 +592,7 @@ class AgentTest(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.assertEqual(self.observed(*probes), ["crm-cd-watch", "crm-cd-deploy", "crm-cd-rollback"])
                 self.assertIn(reason, self.out)
-                self.assertEqual(self.calls("systemd-run")[-1][1][-3:], ["--wait", agent.DEPLOY, "--rollback"])
+                self.assertEqual(self.calls("systemd-run")[-1][1][-5:], [*ONESHOT, agent.DEPLOY, "--rollback"])
                 self.assertEqual(self.repo.git("rev-parse", "HEAD"), self.base)  # the procedure of the README
                 self.assertEqual((self.d / "etc/release.env").read_text(), f"REVISION={self.base}\n")
                 self.assertIsNotNone(self.mark())
@@ -599,6 +602,10 @@ class AgentTest(unittest.TestCase):
         self.observed("0 reinicios 0", "0 reinicios 1", rollback_rc=2)
         self.assertEqual((self.notices()[-1]["event"], self.units()[-1]), ("fallo", "crm-cd-rollback"))
         self.assertIn("observation: a CRM container restarted", self.mark())  # written before the rollback
+        # Exit 0 with production not back on the base (e.g. a signal the unit counted as clean): a failure.
+        self.observed("0 reinicios 0", "0 reinicios 1", rollback_rc="0 silent")
+        self.assertEqual((self.notices()[-1]["event"], self.units()[-1]), ("fallo", "crm-cd-rollback"))
+        self.assertIn("rollback FAILED", self.out)
         # Someone deployed in between (release.env.previous is not the base): mark and notice, no rollback.
         self.assertEqual(self.observed("0 TAMPER", "0 reinicios 1"), ["crm-cd-watch", "crm-cd-deploy"])
         self.assertIn("no automatic rollback: release.env.previous is not the base", self.mark())
