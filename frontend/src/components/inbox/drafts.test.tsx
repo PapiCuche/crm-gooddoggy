@@ -46,4 +46,16 @@ describe("el almacén de borradores (UX-INBOX-04; el recorrido, en `composer.tes
       false,
     ]);
   });
+
+  it("el archivo de un toque soltado (#1204) es de su borrador y se va al cerrar", () => {
+    const acme = new Drafts("o1");
+    const png = new File(["x"], "foto.png", { type: "image/png" });
+    const key = acme.key("1", "reply");
+    acme.update(key, () => ({ text: "Mira", file: png }));
+    const files = () =>
+      [key, acme.key("1", "note"), "o1/2/reply", "o2/1/reply"].map((at) => acme.get(at).file);
+    expect(files()).toEqual([png, undefined, undefined, undefined]);
+    acme.close(); // cerrar sesión u otra organización: no queda ninguna referencia
+    expect(files().filter(Boolean)).toEqual([]);
+  });
 });

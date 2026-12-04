@@ -2,6 +2,8 @@
 
 No network: a fake GitHub opener serves canned API answers; real throwaway git repositories (fetched from a
 local path); fake cd-preflight.sh and verify_attestations.py. The token canary must never leave its header.
+F1-20e2 (§8, §9, §10): one fake program stands in for systemd-run, systemctl, curl and cd-preflight.sh
+--observe, logs every call and plays a script (exit codes, restarts, the stop mark); a fake clock.
 """
 
 import contextlib
@@ -33,6 +35,39 @@ NOW = dt.datetime(2026, 11, 27, 15, 0, 0, tzinfo=dt.timezone.utc)
 TOKEN = "canaryTOKEN_" + "q" * 30
 DEPLOYMENTS = "deployments?task=crm-release&environment=production&per_page=10"
 REAL_RUN = subprocess.run
+NOTIFY = "https://push.example.invalid/hook/canaryURL"
+FAKE = """#!{python}
+import json, pathlib, sys
+D = pathlib.Path({root!r})
+name, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
+stdin = sys.stdin.read() if name == "curl" else ""
+with open(D / "calls", "a") as f:
+    f.write(json.dumps([name, args, stdin]) + "\\n")
+def pop(file, default):
+    p = D / file
+    lines = p.read_text().splitlines() if p.exists() else []
+    p.write_text("\\n".join(lines[1:]))
+    return lines[0] if lines else default
+if name == "curl":  # what a failing curl may print: the URL (never to be logged)
+    sys.exit(sys.stderr.write("curl: (6) Could not resolve " + stdin) and int(pop("curl-rc", "0")))
+if name == "observe":  # HALT: the watcher sets the mark; TAMPER: someone deploys in between
+    rc, _, text = pop("observe", "0 reinicios 0").partition(" ")
+    if text in ("HALT", "TAMPER"):
+        (D / ("deploy/cd-halted" if text == "HALT" else "etc/release.env.previous")).write_text("REVISION=" + "f" * 40)
+    sys.exit(print("reinicios 0" if text == "HALT" else text) or int(rc))
+if name == "systemd-run":
+    unit = [a for a in args if a.startswith("--unit=")][0][7:]
+    rc, _, how = pop(unit, "0").partition(" ")  # "0 silent": exit 0 without deploying
+    rc, cur, prev = int(rc), D / "etc/release.env", D / "etc/release.env.previous"
+    if rc == 0 and unit == "crm-cd-deploy" and not how:
+        prev.write_text(cur.read_text())
+        cur.write_text(pathlib.Path(args[-1]).read_text())
+    if rc == 0 and unit == "crm-cd-rollback":
+        old = cur.read_text()
+        cur.write_text(prev.read_text())
+        prev.write_text(old)
+    sys.exit(rc)
+"""
 REMOTE_RE = agent.REMOTE_RE  # the real one; setUp swaps it for local paths
 
 
@@ -83,12 +118,21 @@ class AgentTest(unittest.TestCase):
         (d / "etc").mkdir()
         self.state, self.conf = d / "state", d / "etc/cd.conf"
         (d / "etc/release.env").write_text(f"REVISION={self.base}\n")
+        self.d = d
+        (d / "deploy").mkdir()
+        (d / "fake").mkdir()
+        for name in ("systemd-run", "systemctl", "curl", "observe"):
+            (d / "fake" / name).write_text(FAKE.format(python=sys.executable, root=str(d)))
+            (d / "fake" / name).chmod(0o755)
+        self.notify = d / "etc/cd-notify"
+        self.notify.write_text(f"# owner and deputy\n{NOTIFY}\n{NOTIFY}2\n")
+        self.notify.chmod(0o600)
         self.token = d / "etc/cd.env"
         self.token.write_text(f"CD_GITHUB_TOKEN={TOKEN}\n")
         self.token.chmod(0o600)
         self.settings = {"MODE": "approve", "CD_APPROVERS": "owner, deputy", "TOKEN_FILE": str(self.token),
                          "ENV_DIR": str(d / "etc"), "GIT_DIR": self.repo.root,
-                         "GIT_REMOTE": self.repo.root}
+                         "GIT_REMOTE": self.repo.root, "NOTIFY_FILE": str(self.notify)}
         payload = {"schema": 1, "sha": self.sha, "fingerprint": rr.fingerprint(env_lines(self.sha)),
                    "base": self.base, "class": "A1", "repository": REPO, "run_id": "7", "run_attempt": "1",
                    "images_run_id": "42", "approved_by": ["owner"], "approved_at": t(1), "expires_at": t(-23)}
@@ -108,15 +152,21 @@ class AgentTest(unittest.TestCase):
                          "workflow_run": {"id": 42, "head_sha": self.sha}}  # before prepare (2 h ago)
         self.routes = {
             DEPLOYMENTS: [self.record], "actions/runs/7": self.run,
-            "actions/runs/7/attempts/1/jobs?per_page=100": self.jobs, "actions/runs/7/approvals": self.approvals,
+            "actions/runs/7/attempts/1/jobs?per_page=100": self.jobs, "actions/runs/7/approvals?per_page=100": self.approvals,
             f"actions/workflows/images.yml/runs?head_sha={self.sha}&per_page=100": self.images_runs,
             "actions/runs/42/jobs?filter=latest&per_page=100": self.images_jobs,
             "actions/runs/42/artifacts?name=release-env": {"artifacts": [self.artifact]},
             "actions/artifacts/5/zip": zipped("\n".join(env_lines(self.sha)) + "\n"),
+            f"actions/runs?head_sha={self.sha}&event=push&per_page=100": self.ci(self.sha),
         }
         self.opener = Opener(self.routes)
         self.argv = []
-        for name, value in (("REMOTE_RE", re.compile(".+")), ("STATE_DIR", str(self.state)),  # a local path stands in for the https remote
+        self.t = 1000.0
+        fake = [str(d / "fake" / n) for n in ("systemd-run", "systemctl", "curl", "observe")]
+        for name, value in (("DEPLOY_DIR", str(d / "deploy")), ("UNIT", [fake[0], "--quiet", "--collect"]),
+                            ("SYSTEMCTL", [fake[1]]), ("CURL", [fake[2]]), ("OBSERVE", [fake[3]]), ("WINDOW", 120),
+                            ("clock", self.tick), ("pause", self.sleep),
+                            ("REMOTE_RE", re.compile(".+")), ("STATE_DIR", str(self.state)),  # a local path stands in for the https remote
                             ("PREFLIGHT", [sys.executable, "-c", "print('PREFLIGHT OK')"]),
                             ("ATTEST", [sys.executable, "-c", "import sys; sys.exit(sys.argv[1:3] != ['--sha', "
                                         f"'{self.sha}'])"])):
@@ -126,6 +176,47 @@ class AgentTest(unittest.TestCase):
         spy = mock.patch.object(subprocess, "run", side_effect=self.spy)
         spy.start()
         self.addCleanup(spy.stop)
+
+    def tick(self):
+        self.t += 1  # every look at the clock takes a second
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += seconds
+
+    def ci(self, sha, conclusion="success", **run):
+        runs = [{"id": 50 + i, "workflow_id": i, "name": n, "head_sha": sha, "event": "push", "status": "completed",
+                 "conclusion": conclusion if i == 1 else "success", **run} for i, n in ((1, "backend"), (2, "images"))]
+        return {"total_count": len(runs), "workflow_runs": runs}
+
+    def calls(self, name=None):
+        path = self.d / "calls"
+        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [r for r in rows if name in (None, r[0])]
+
+    def units(self):
+        return [next(a[7:] for a in r[1] if a.startswith("--unit=")) for r in self.calls("systemd-run")]
+
+    def notices(self):
+        return [json.loads(r[1][r[1].index("--data-binary") + 1]) for r in self.calls("curl")][::2]
+
+    def mark(self):
+        path = self.d / "deploy/cd-halted"
+        return path.read_text() if path.exists() else None
+
+    def fresh(self):
+        """The server before a deploy: base in production, nothing executed, no mark; main checked out."""
+        for name in ("consumed", "notified", "preflight-red", "executing"):
+            (self.state / name).unlink(missing_ok=True)
+        if (self.d / "etc/release.env.previous").exists():  # a fake deploy ran
+            (self.d / "etc/release.env").write_text(f"REVISION={self.base}\n")
+        for path in (self.d / "deploy/cd-halted", self.d / "etc/release.env.previous", self.d / "calls"):
+            path.unlink(missing_ok=True)
+        self.repo.git("checkout", "-q", "main")
+        self.argv.clear()
+
+    def script(self, name, *lines):
+        (self.d / name).write_text("".join(f"{line}\n" for line in lines))
 
     def spy(self, argv, **kwargs):
         self.argv.append((list(argv), dict(kwargs.get("env") or {})))
@@ -140,7 +231,9 @@ class AgentTest(unittest.TestCase):
             self.assertEqual(req.unredirected_hdrs["Authorization"], f"Bearer {TOKEN}")
         self.assertNotIn(TOKEN, repr(self.argv))
 
-    def cycle(self, now=NOW, mode=0o644, **settings):
+    def cycle(self, now=NOW, mode=0o644, fresh=True, **settings):
+        if fresh:
+            self.fresh()
         if mode:
             self.conf.write_text("".join(f"{k}={v}\n" for k, v in {**self.settings, **settings}.items()))
             self.conf.chmod(mode)
@@ -148,6 +241,7 @@ class AgentTest(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = agent.once(str(self.conf), self.opener, now)
         self.assertNotIn(TOKEN, out.getvalue())
+        self.assertNotIn(NOTIFY, out.getvalue())
         return code, out.getvalue()
 
     def refused(self, reason, code=0, **settings):
@@ -173,7 +267,6 @@ class AgentTest(unittest.TestCase):
         self.assertEqual((result["approved_at"], result["approved_by"], result["base"]), (t(1), ["owner"], self.base))
         self.assertEqual(os.stat(self.state / "deployable.json").st_mode & 0o777, 0o600)
         self.assertTrue(any(a[:2] == agent.PREFLIGHT[:2] for a, _ in self.argv))
-        self.assertFalse(any("deploy.sh" in " ".join(a) for a, _ in self.argv))  # never deploys
 
     def test_any_mode_but_approve_is_off_without_network(self):
         for mode in ("off", "auto", "AUTO", "", "deploy", "approve,auto"):
@@ -343,6 +436,238 @@ class AgentTest(unittest.TestCase):
             breaks()
             self.refused("not deployable", code=1, mode=None)
 
+    # --- F1-20e2: execution, stop mark, observation, rollback, notices (ADR-048 §8, §9, §10) ---
+
+    def executed(self, **settings):
+        code, text = self.cycle(**settings)
+        self.assertIn("DEPLOYABLE", text)
+        return code, text
+
+    def test_executes_once_watcher_first_then_deploy_and_observation(self):
+        code, text = self.executed()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.units(), ["crm-cd-watch", "crm-cd-deploy"])
+        watch, deploy = (r[1] for r in self.calls("systemd-run"))
+        self.assertIn(f"--property=RuntimeMaxSec={agent.WATCH_MAX}", watch)  # bounded even if the agent dies
+        self.assertEqual(watch[-1], agent.WATCH)
+        release = self.state / f"release-{self.sha}.env"
+        self.assertEqual(deploy[-3:], ["--wait", agent.DEPLOY, str(release)])  # nothing else reaches deploy.sh
+        self.assertEqual(sorted(release.read_text().splitlines()), sorted(env_lines(self.sha)))
+        self.assertEqual((os.stat(release).st_mode & 0o777, self.repo.git("rev-parse", "HEAD")), (0o600, self.sha))
+        self.assertEqual(len(self.calls("observe")), 4)  # WINDOW 120 s, a probe every 30 s
+        self.assertEqual(self.calls("systemctl")[-1][1], ["stop", "crm-cd-watch.service"])
+        self.assertEqual([n["event"] for n in self.notices()], ["inicio", "despliegue-ok"])
+        self.assertEqual((self.mark(), (self.state / "consumed").read_text(), (self.state / "executing").exists()),
+                         (None, "7", False))
+        for never in ("--allow-revision-mismatch", "--resume", "cd-halted"):
+            self.assertNotIn(never, json.dumps(self.calls()))
+        source = PATH.read_text()  # deploy.sh only ever gets the verified release or --rollback; the mark is never removed
+        self.assertEqual(set(re.findall(r'"--wait", DEPLOY, ([^\]]+)\]', source)), {"str(release)", '"--rollback"'})
+        self.assertNotIn("allow-revision-mismatch", source)
+        self.assertEqual(re.findall(r".*cd-halted.*(?:unlink|remove|rename|replace).*", source), [])
+        # One approval, one deploy: the same run again (back on base, mark removed by the owner) is refused.
+        self.fresh()
+        (self.state / "consumed").write_text("7")
+        self.assertIn("release run 7 was already executed", self.refused("nothing deployable", fresh=False))
+        self.assertEqual(self.calls("systemd-run"), [])
+
+    def test_the_most_recent_approval_wins(self):
+        later = {**self.record, "id": 901, "payload": {**self.record["payload"], "run_id": "8"}}
+        jobs8 = {"total_count": 2, "jobs": [job("release prepare", 8, started=2), job("release approve", 8, started=0.5)]}
+        self.routes.update({"actions/runs/8": {**self.run, "id": 8}, "actions/runs/8/attempts/1/jobs?per_page=100": jobs8,
+                            "actions/runs/8/approvals?per_page=100": self.approvals})
+        for order in ([self.record, later], [later, self.record]):
+            with self.subTest(order=[r["id"] for r in order]):
+                self.routes[DEPLOYMENTS] = order
+                self.assertIn("DEPLOYABLE record 901", self.executed()[1])
+        self.approvals[:] = [approval("owner")] * 100
+        self.refused("may continue on another page")
+
+    def test_notices_carry_only_fixed_fields_and_the_url_only_on_stdin(self):
+        self.script("curl-rc", 6, 6)  # the fake curl writes the URL to stderr: it must not reach the log
+        self.executed()
+        curls = self.calls("curl")
+        self.assertEqual([r[2] for r in curls[:2]], [f'url = "{NOTIFY}"\n', f'url = "{NOTIFY}2"\n'])
+        for _, argv, _ in curls:
+            self.assertNotIn(NOTIFY, " ".join(argv))
+            self.assertIn("--max-time", argv)
+            self.assertFalse({"-v", "--verbose", "-L", "--trace"} & set(argv))
+        for notice in self.notices():
+            self.assertEqual(set(notice), {"event", "sha", "class", "step", "duration_s", "priority", "run"})
+            self.assertEqual((notice["sha"], notice["class"], notice["run"]),
+                             (self.sha[:12], "A1", f"https://github.com/{REPO}/actions/runs/7"))
+        self.assertNotIn(TOKEN, json.dumps(self.calls()))
+        for bad in (f"http://push.example.invalid/x\n", f'{NOTIFY}"\n', "", "\n".join([NOTIFY] * 5)):
+            with self.subTest(bad=bad):
+                self.notify.write_text(bad)
+                self.assertEqual(self.cycle()[0], 1)
+                self.assertEqual((self.units(), self.mark(), (self.state / "consumed").exists()), ([], None, False))
+        self.notify.write_text(NOTIFY)
+        self.notify.chmod(0o644)
+        self.assertIn("no push channel", self.cycle()[1])
+        self.assertIn("mode 0600", self.cycle()[1])
+
+    def test_rechecked_right_before_executing(self):
+        ci = f"actions/runs?head_sha={self.sha}&event=push&per_page=100"
+        hooks = pathlib.Path(self.repo.root, ".git/hooks")
+        cases = [("halt", "cd-halted exists"), ("ci", "CI not green in the range (§7): backend"),
+                 ("expiry", "approval expired or production"), ("hooks", "without group/other write"),
+                 ("revert", "reverts one of the range"), ("base", "production no longer at the base")]  # both stay: last
+        moved = lambda base, sha: (self.d / "etc/release.env").write_text(f"REVISION={self.repo.docs}\n")
+        for case, reason in cases:
+            with self.subTest(case=case):
+                self.fresh()
+                if case == "halt":
+                    (self.d / "deploy/cd-halted").write_text("motivo del propietario")
+                self.routes[ci] = self.ci(self.sha, "failure" if case == "ci" else "success")
+                self.jobs["jobs"][1]["started_at"] = t(24 - 1 / 3600) if case == "expiry" else t(1)  # valid 1 s more
+                hooks.chmod(0o777 if case == "hooks" else 0o755)
+                if case == "revert":
+                    self.repo.git("commit", "-q", "--allow-empty", "-m", f"Revert\n\nThis reverts commit {self.sha[:10]}.")
+                with mock.patch.object(agent.Agent, "range_checks", side_effect=moved) if case == "base" else \
+                        contextlib.nullcontext():  # someone deploys while the range is checked
+                    text = self.cycle(fresh=False)[1]
+                self.assertIn(reason, text)
+                self.assertEqual(self.units(), [])
+                self.assertFalse((self.state / "consumed").exists())
+                if case == "halt":
+                    self.assertEqual(self.mark(), "motivo del propietario")  # never touched
+
+    def test_ci_of_the_range_latest_run_per_workflow_decides(self):
+        self.executed()
+        rel_agent = agent.Agent({**self.settings}, agent.GitHub(TOKEN, self.opener), NOW)
+        commits = self.repo.git("rev-list", f"{self.base}..{self.repo.docs}").split()  # newest first
+        def route(c, conclusion="success", **run):
+            self.routes[f"actions/runs?head_sha={c}&event=push&per_page=100"] = self.ci(c, conclusion, **run)
+        for c in commits:
+            route(c, "failure" if c == commits[-1] else "success")  # an older red run, green again later: passes
+        rel_agent.range_checks(self.base, self.repo.docs)
+        for conclusion, change, reason in (("failure", {}, "backend"), ("success", {"status": "in_progress"}, "images"),
+                                           ("success", {"event": "pull_request"}, "another commit or event")):
+            with self.subTest(reason=reason):
+                route(commits[0], conclusion, **change)
+                with self.assertRaisesRegex(agent.Refused, reason):
+                    rel_agent.range_checks(self.base, self.repo.docs)
+        route(commits[0])
+        self.routes[f"actions/runs?head_sha={commits[0]}&event=push&per_page=100"]["total_count"] = 3
+        with self.assertRaisesRegex(agent.Refused, "incomplete list"):
+            rel_agent.range_checks(self.base, self.repo.docs)
+        for c in commits:
+            self.routes[f"actions/runs?head_sha={c}&event=push&per_page=100"] = {"total_count": 0, "workflow_runs": []}
+        with self.assertRaisesRegex(agent.Refused, "no runs"):
+            rel_agent.range_checks(self.base, self.repo.docs)
+        with self.assertRaisesRegex(agent.Refused, "unreadable or longer"):
+            rel_agent.range_checks(self.base, self.base)
+
+    def test_deploy_or_watcher_failure_stops_the_line_without_observing(self):
+        for unit, value, units in (("crm-cd-deploy", 1, ["crm-cd-watch", "crm-cd-deploy"]),
+                                   ("crm-cd-deploy", "0 silent", ["crm-cd-watch", "crm-cd-deploy"]),
+                                   ("crm-cd-watch", 1, ["crm-cd-watch"])):
+            with self.subTest(unit=unit, value=value):
+                self.fresh()
+                self.script(unit, value)
+                self.cycle(fresh=False)
+                self.assertEqual(self.units(), units)  # never a rollback after a failed deploy.sh: it did its own
+                self.assertEqual(self.calls("observe"), [])
+                self.assertIn("cd_agent: ", self.mark())
+                self.assertEqual(self.notices()[-1]["event"], "fallo")
+                self.assertEqual(self.notices()[-1]["priority"], "high")
+                self.assertEqual((self.state / "consumed").read_text(), "7")
+
+    def observed(self, *probes, rollback_rc=0):
+        self.fresh()
+        self.script("observe", *probes)
+        self.script("crm-cd-rollback", rollback_rc)
+        self.out = self.cycle(fresh=False)[1]
+        return self.units()
+
+    def test_observation_breach_rolls_back_once_only_when_safe(self):
+        for probes, reason in ((("0 reinicios 0", "0 reinicios 1"), "a CRM container restarted"),
+                               (("0 reinicios x",), "count is unreadable"),
+                               (("1 reinicios 0",) * 3, "not healthy in 3 probes"),
+                               (("0 HALT",), "the stop mark appeared")):
+            with self.subTest(reason=reason):
+                self.assertEqual(self.observed(*probes), ["crm-cd-watch", "crm-cd-deploy", "crm-cd-rollback"])
+                self.assertIn(reason, self.out)
+                self.assertEqual(self.calls("systemd-run")[-1][1][-3:], ["--wait", agent.DEPLOY, "--rollback"])
+                self.assertEqual(self.repo.git("rev-parse", "HEAD"), self.base)  # the procedure of the README
+                self.assertEqual((self.d / "etc/release.env").read_text(), f"REVISION={self.base}\n")
+                self.assertIsNotNone(self.mark())
+                self.assertEqual(self.notices()[-1], {**self.notices()[-1], "event": "vuelta-atras", "priority": "high"})
+        self.observed("1 reinicios 0", "1 reinicios 0", "0 reinicios 0", "1 reinicios 0")  # never 3 in a row
+        self.assertEqual((self.units(), self.mark()), (["crm-cd-watch", "crm-cd-deploy"], None))
+        self.observed("0 reinicios 0", "0 reinicios 1", rollback_rc=2)
+        self.assertEqual((self.notices()[-1]["event"], self.units()[-1]), ("fallo", "crm-cd-rollback"))
+        self.assertIn("observation: a CRM container restarted", self.mark())  # written before the rollback
+        # Someone deployed in between (release.env.previous is not the base): mark and notice, no rollback.
+        self.assertEqual(self.observed("0 TAMPER", "0 reinicios 1"), ["crm-cd-watch", "crm-cd-deploy"])
+        self.assertIn("no automatic rollback: release.env.previous is not the base", self.mark())
+        self.assertEqual(self.notices()[-1]["event"], "parada")
+        rel = {"class": "C", "sha": self.sha, "base": self.base}
+        a = agent.Agent(self.settings, None, NOW)
+        self.assertEqual(a.unsafe(rel, self.tick()), "class C")
+        self.assertEqual(a.unsafe({**rel, "class": "B"}, self.tick() - agent.WINDOW - 5), "outside the observation window")
+
+    def test_a_run_cut_or_failing_midway_stops_the_line_and_never_redeploys(self):
+        for error in (RuntimeError, KeyboardInterrupt):  # SIGINT is not an Exception
+            with self.subTest(error=error), mock.patch.object(agent.Agent, "deploy", side_effect=error("boom")):
+                if error is KeyboardInterrupt:
+                    self.assertRaises(KeyboardInterrupt, self.cycle)
+                else:
+                    self.assertEqual(self.executed()[0], 1)
+                self.assertIn(f"error of the agent in the middle of the run ({error.__name__})", self.mark())
+                self.assertEqual(((self.state / "consumed").read_text(), (self.state / "executing").exists()), ("7", False))
+        self.fresh()
+        (self.state / "executing").write_text("7")  # a power cut: the unit's ExecStopPost did not run
+        before = len(self.opener.requests)
+        self.refused("the previous run was cut in the middle", code=1, fresh=False)
+        self.assertIn("cut in the middle", self.mark())
+        self.assertFalse((self.state / "executing").exists())
+        self.assertEqual(len(self.opener.requests), before)
+        # The unit's ExecStopPost (TERM, OOM, timeout): marks only a run cut while executing; never overwrites.
+        unit = (PATH.parent / "crm-cd-agent.service").read_text()
+        line = next(x for x in unit.splitlines() if x.startswith("ExecStopPost=/bin/sh -c '"))
+        command = line.split("-c '", 1)[1][:-1].replace("$$", "$").replace("%%", "%")
+        command = command.replace("/var/lib/crm-cd", str(self.state)).replace("/var/lib/crm-deploy", str(self.d / "deploy"))
+        for result, executing, marked in (("signal", True, True), ("timeout", True, True), ("success", True, False),
+                                          ("exit-code", False, False)):
+            with self.subTest(result=result, executing=executing):
+                self.fresh()
+                if executing:
+                    (self.state / "executing").write_text("7")
+                REAL_RUN(["sh", "-c", command], env={"SERVICE_RESULT": result, "PATH": os.environ["PATH"]}, check=True)
+                self.assertEqual(self.mark() is not None, marked)
+                if marked:
+                    self.assertRegex(self.mark(), rf"^\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\dZ crm-cd-agent: cortado a mitad \({result}\)\n$")
+        (self.d / "deploy/cd-halted").write_text("motivo del propietario")
+        REAL_RUN(["sh", "-c", command], env={"SERVICE_RESULT": "signal", "PATH": os.environ["PATH"]}, check=True)
+        self.assertEqual(self.mark(), "motivo del propietario")
+        self.assertIn("TimeoutStartSec=3h", unit)
+        self.assertIn("Type=oneshot", unit)
+        self.assertIn("OnUnitInactiveSec=2min", (PATH.parent / "crm-cd-agent.timer").read_text())
+
+    def test_a_second_run_while_one_is_in_progress_does_nothing(self):
+        (self.state / "deployable.json").write_text("{}")
+        fd = os.open(self.state / "agent.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        agent.fcntl.flock(fd, agent.fcntl.LOCK_EX)
+        code, text = self.cycle(fresh=False)
+        self.assertEqual((code, (self.state / "deployable.json").read_text()), (0, "{}"))
+        self.assertIn("another run of the agent is in progress", text)
+        self.assertEqual((self.opener.requests, self.argv), ([], []))
+        agent.fcntl.flock(fd, agent.fcntl.LOCK_UN)
+        self.state.chmod(0o777)  # it holds the ledger and the attested cache
+        self.refused("must be root's, not a link, without group/other write", code=1)
+
+    def test_red_preflight_notifies_once_per_condition_and_waits_10_min(self):
+        red = [sys.executable, "-c", "print('BLOQUEA ventana: fuera de la ventana'); exit(1)"]
+        with mock.patch.object(agent, "PREFLIGHT", red):
+            self.refused("cd-preflight.sh is not green")
+            self.assertEqual([(n["event"], n["step"]) for n in self.notices()], [("bloqueado", "ventana")])
+            self.refused("red less than 10 min ago", fresh=False, now=NOW + dt.timedelta(minutes=9))
+            self.refused("cd-preflight.sh is not green", fresh=False, now=NOW + dt.timedelta(minutes=11))
+        self.assertEqual(len(self.notices()), 1)  # the same release and condition: one notice
+        self.assertEqual(self.units(), [])
 
 if __name__ == "__main__":
     unittest.main()

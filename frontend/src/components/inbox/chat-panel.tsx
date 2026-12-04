@@ -50,6 +50,7 @@ import {
   keepPending,
   messagesKey,
   pausedId,
+  retriedId,
   useResumed,
   writableModes,
 } from "./composer";
@@ -214,6 +215,7 @@ export function ChatPanel({
     setVoice({ last: unseen, due: unseen > 0 && (voice.due || unseen > voice.last), said: 0 });
   // Envíos en pausa sin conexión (TanStack los suelta al volver la red): su burbuja lo dice.
   const paused = useMutationState({ filters: { status: "pending" }, select: pausedId });
+  const retried = useMutationState({ filters: { status: "pending" }, select: retriedId });
   const problem = failed(list, t("denied"));
   const stale = failed(detail, t("denied")); // el detalle no llegó: se sigue con lo que dio la lista
 
@@ -269,6 +271,7 @@ export function ChatPanel({
           key={message.id}
           message={message}
           paused={message.id.startsWith("pending-") && paused.includes(message.client_message_id)}
+          retried={retried.includes(message.client_message_id)}
           conversationId={conversation.id}
           platform={conversation.channel.platform}
         />
@@ -537,11 +540,13 @@ const MEDIA: Record<string, ReactNode> = {
 function Bubble({
   message,
   paused,
+  retried,
   conversationId,
   platform,
 }: {
   message: Message;
   paused: boolean; // un envío propio sin conexión: sale al volver la red
+  retried: boolean; // y repite un intento que ya salió: el anterior pudo llegar (#1204)
   conversationId: string;
   platform: string;
 }) {
@@ -651,7 +656,7 @@ function Bubble({
         {paused ? (
           <span className="inline-flex items-center gap-1 [&_svg]:size-3.5">
             <WifiOff aria-hidden />
-            {t(note ? "pausedNote" : "paused")}
+            {t(note ? "pausedNote" : "paused", { retry: String(retried) })}
           </span>
         ) : shown && state && STATES.includes(state) && t.has(`delivery.${shown}`) ? (
           <span

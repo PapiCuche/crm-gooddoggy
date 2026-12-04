@@ -10,6 +10,8 @@
 # Los motivos solo llevan rutas, fechas, números, umbrales, nombres de etiquetas y de contenedores y
 # códigos HTTP: nunca contenidos de archivos, del entorno ni de las respuestas de GitHub.
 # Uso: sudo infra/prod/cd-preflight.sh   → 0: todo en verde; 1: alguna bloquea; 2: uso incorrecto.
+#      sudo infra/prod/cd-preflight.sh --observe   solo producción y la marca de parada, más una línea
+#      «reinicios <N>» (suma de RestartCount del proyecto): la ventana de observación del agente (F1-20e2, §9).
 set -uo pipefail
 
 # --- Umbrales de ADR-048 §7 tal como se proponen (decisión 6): revisarlos tras los 10 primeros
@@ -138,16 +140,19 @@ check_load() {
   fi
 }
 
+restarts=x
 check_production() {
-  local ids rows svc status health id backend="" seen=" " bad="" missing="" want
+  local ids rows svc status health id count backend="" seen=" " bad="" missing="" want
   command -v docker > /dev/null || { block produccion "falta docker"; return; }
   ids=$(timeout "$docker_timeout" docker ps -aq --filter "label=com.docker.compose.project=$project" 2> /dev/null) ||
     { block produccion "docker ps falla o no responde en $docker_timeout s"; return; }
   [ -n "$ids" ] || { block produccion "no hay contenedores del proyecto $project"; return; }
   # shellcheck disable=SC2086 # un id por palabra
-  rows=$(timeout "$docker_timeout" docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.Id}}' $ids 2> /dev/null) ||
+  rows=$(timeout "$docker_timeout" docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.Id}} {{.RestartCount}}' $ids 2> /dev/null) ||
     { block produccion "docker inspect falla o no responde en $docker_timeout s"; return; }
-  while read -r svc status health id; do
+  restarts=0
+  while read -r svc status health id count; do
+    if num "$count" && [ "$restarts" != x ]; then restarts=$((restarts + count)); else restarts=x; fi
     if [ "$svc" = migrate ]; then
       [ "$status" != running ] || bad="$bad migrate(en marcha)"
       continue
@@ -342,7 +347,13 @@ check_freeze() {
   fi
 }
 
-[ $# -eq 0 ] || { echo "uso: sudo infra/prod/cd-preflight.sh (sin argumentos)" >&2; exit 2; }
+if [ "$*" = --observe ]; then
+  check_production
+  check_halt
+  echo "reinicios $restarts"
+  exit "$blocked"
+fi
+[ $# -eq 0 ] || { echo "uso: sudo infra/prod/cd-preflight.sh [--observe]" >&2; exit 2; }
 now=$(date -u +%s 2> /dev/null) && num "$now" || now=""
 today="" today_ymd=""
 if [ -n "$now" ]; then

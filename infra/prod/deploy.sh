@@ -15,10 +15,13 @@
 #      con error. Nunca deshace migraciones (expandir y contraer, ADR-033 §7).
 # Solo cuando todo pasa, release.env pasa a release.env.previous y el nuevo a release.env.
 # Ejecútalo dentro de tmux: una señal (Ctrl-C, kill) corta el despliegue y deja el lock puesto (el del
-# CRM; el lock común del servidor, host-lock.sh, lo suelta el núcleo). No mira cd-halted (F1-20e).
+# CRM; el lock común del servidor, host-lock.sh, lo suelta el núcleo). Marca de parada cd-halted (F1-20e2,
+# ADR-048 §8 y §9): con ella no empieza; si aparece, para antes de migrate o de recrear el runtime, o vuelve
+# atrás. Desde el `pull`, cada fallo o interrupción la deja; solo --resume (el propietario) la quita.
 # Uso: sudo infra/prod/deploy.sh [--allow-revision-mismatch] <release.env nuevo> [opciones de curl para smoke.sh]
 #      sudo infra/prod/deploy.sh [--allow-revision-mismatch] --rollback [opciones de curl]   (a release.env.previous)
 #      sudo infra/prod/deploy.sh --migrate   (solo `migrate` de la versión en marcha: crm-migrate.timer)
+#      sudo infra/prod/deploy.sh --resume <motivo>   (quita la marca y lo anota en deploy.log)
 # --allow-revision-mismatch solo vale como primer argumento; otro --allow… en cualquier sitio se rechaza.
 set -euo pipefail
 umask 077
@@ -34,7 +37,8 @@ images="BACKEND_IMAGE FRONTEND_IMAGE PROXY_IMAGE POSTGRES_IMAGE REDIS_IMAGE"
 # Las imágenes propias solo salen de images.yml (ADR-033 §7).
 ghcr="ghcr.io/papicuche/crm-gooddoggy"
 digest='sha256:[0-9a-f]{64}$'
-locked="" finished="" allow_mismatch=""
+locked="" finished="" allow_mismatch="" marking="" watch=""
+halt="$state/cd-halted"
 
 # El registro solo lleva fechas, pasos, digests y rutas: nunca el contenido de los archivos de entorno.
 log() {
@@ -43,7 +47,17 @@ log() {
   echo "$line" >&2 || true
   if [ -n "$locked" ]; then echo "$line" >> "$state/deploy.log"; fi
 }
-die() { finished=1; log "ERROR: $*"; exit 1; }
+die() { finished=1; log "ERROR: $*"; mark "DESPLIEGUE FALLIDO: $*"; exit 1; }
+halted() { [ -e "$halt" ] || [ -L "$halt" ]; }
+# La marca de parada, solo desde el `pull` y sin sobrescribir una anterior (noclobber).
+mark() {
+  [ -n "$marking" ] || return 0
+  (set -o noclobber && printf '%s deploy.sh: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" > "$halt") 2> /dev/null || true
+}
+# Entre pasos de un despliegue (no de --rollback): con la marca puesta, sale; $1 dice cómo queda todo.
+stop_point() { if [ -n "$watch" ] && halted; then die "PARADA por $halt $1"; fi; }
+# Dentro de la puerta del release nuevo: con la marca, la puerta falla y se vuelve atrás.
+stopped() { [ -n "$watch" ] && halted && log "PARADA por $halt durante la puerta de salud"; }
 # Los archivos de Compose de este servidor (dedicado o compartido, ADR-046): host-mode.sh.
 # shellcheck source=infra/prod/host-mode.sh
 . "$here/host-mode.sh"
@@ -68,6 +82,7 @@ cleanup() {
     rmdir "$state/lock"
   else
     log "INTERRUMPIDO: quedan $state/lock y $next. Revisa docker compose ps antes de repetir"
+    mark "INTERRUMPIDO"
   fi
 }
 trap cleanup EXIT
@@ -137,6 +152,7 @@ try:
     sys.exit(0 if u.urlopen("http://127.0.0.1:8000/health/ready", timeout=5).status == 200 else 1)
 except Exception:
     sys.exit(1)' 2> /dev/null; do
+    if stopped; then return 1; fi
     waited=$((waited + 5))
     [ "$waited" -lt "$health_timeout" ] || { log "/health/ready no responde 200 en ${health_timeout}s"; return 1; }
     sleep 5
@@ -144,6 +160,7 @@ except Exception:
   log "/health/ready 200"
   CRM_RELEASE_ENV="$release" sh "$here/smoke.sh" "$origin" "$@" || { log "smoke.sh falló"; return 1; }
   curl -fsS --connect-timeout 5 --max-time 30 -o /dev/null "$@" "$origin/login" || { log "la entrada $origin/login no responde 200"; return 1; }
+  if stopped; then return 1; fi
   log "entrada $origin/login 200"
 }
 
@@ -153,6 +170,8 @@ start() {
 
 # `finished` justo antes de cada salida: una señal durante la vuelta atrás deja el lock.
 rollback() {
+  watch=""
+  mark "ROLLBACK tras un fallo de la puerta o una parada"
   if [ ! -f "$current" ]; then
     log "ROLLBACK IMPOSIBLE: no hay versión anterior (primer despliegue). El stack queda como está"
     finished=1
@@ -174,7 +193,7 @@ main() {
     allow_mismatch=1
     shift
   fi
-  [ $# -ge 1 ] || die "uso: deploy.sh [--allow-revision-mismatch] <release.env nuevo> | --rollback | --migrate [opciones de curl]"
+  [ $# -ge 1 ] || die "uso: deploy.sh [--allow-revision-mismatch] <release.env nuevo> | --rollback | --migrate [opciones de curl] | --resume <motivo>"
   local arg
   for arg do
     case $arg in --allow*) die "opción desconocida o fuera de sitio: $arg (--allow-revision-mismatch va el primero)" ;; esac
@@ -202,6 +221,16 @@ main() {
   mkdir "$state/lock" 2> /dev/null ||
     die "hay otro despliegue o el backup nocturno en curso, o un despliegue anterior se cortó: revisa $state/deploy.log (y journalctl -u crm-backup) antes de borrar $state/lock"
   locked=1
+  # ADR-048 §9: solo el propietario, o el operador por orden suya, quita la marca. Nunca el agente.
+  if [ "$candidate" = --resume ]; then
+    [ $# = 1 ] && [[ $1 =~ ^[A-Za-z0-9\ ._,:\;\(\)/#+-]{3,200}$ ]] ||
+      die "uso: deploy.sh --resume <motivo> (de 3 a 200 caracteres ASCII: letras sin tilde, cifras, espacio y ._,:;()/#+-)"
+    halted || die "no existe $halt: no hay nada que quitar"
+    log "REANUDA: el propietario quita $halt ($(if [ -f "$halt" ] && [ ! -L "$halt" ]; then head -n 1 "$halt" | head -c 300 | tr -d '[:cntrl:]'; fi)); motivo: $1"
+    rm -f "$halt"
+    finished=1
+    return
+  fi
   # El lock común del servidor (F1-20f), sin esperar: lo suelta el núcleo al salir, también con una señal.
   host_lock 0 || die "no se toma el lock común del servidor: no se ha tocado nada"
 
@@ -220,6 +249,9 @@ main() {
     [ -f "$previous" ] || die "no hay $previous al que volver"
     candidate=$previous
     log "vuelta atrás manual a $previous"
+  else
+    ! halted || die "existe $halt: la línea está parada y no se despliega; solo la quita el propietario (--resume)"
+    watch=1
   fi
   # La versión en marcha también se valida: la vuelta atrás automática la usa.
   if [ -f "$current" ]; then release_lines "$current" > /dev/null; fi
@@ -237,8 +269,10 @@ main() {
   fi
   log "inicio: infra/prod en $rev; release $(grep -e '_IMAGE=' -e '^REVISION=' "$next" | tr '\n' ' ')"
   compose "$next" config -q
+  marking=1
   compose "$next" pull --quiet || die "falló el pull de los digests: no se ha tocado nada"
   log "pull OK"
+  stop_point "antes del volcado: no se ha tocado nada"
 
   # postgres y redis siguen en los digests en marcha hasta `start`, que cubren la puerta y la vuelta
   # atrás. Solo el primer despliegue los arranca con el release nuevo, y no tiene nada que volcar.
@@ -247,9 +281,11 @@ main() {
   # --no-recreate: un cambio de compose.yaml no reinicia la base antes del volcado.
   compose "$stores" up -d --no-recreate --wait --wait-timeout "$health_timeout" postgres redis || die "postgres o redis no arrancan: el runtime no se ha tocado"
   if [ -f "$current" ]; then predeploy_dump; fi
+  stop_point "antes de migrate: no se ha migrado ni tocado el runtime"
   compose "$next" run --rm --no-deps migrate ||
     die "fallaron las migraciones: el runtime anterior sigue en marcha y release.env no cambia"
   log "migrate OK"
+  stop_point "tras migrate y antes de recrear el runtime: sigue el anterior (migraciones de expansión)"
 
   if start "$next" && gate "$next" "$@"; then
     if ! cmp -s "$next" "$current" 2> /dev/null; then
@@ -257,6 +293,7 @@ main() {
     fi
     mv "$next" "$current"
     finished=1
+    if [ -z "$watch" ]; then mark "ROLLBACK manual a $current"; fi
     log "DESPLIEGUE OK: $current"
     return
   fi

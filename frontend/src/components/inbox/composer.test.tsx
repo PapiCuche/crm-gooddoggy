@@ -1006,6 +1006,8 @@ describe("envío retenido sin conexión: 5 minutos o «Cancelar» (UX-INBOX-06f)
     await back();
     await settle();
     expect(s.posts()).toEqual([]);
+    const why = "No se envió: la hora del equipo cambió mientras esperaba la conexión."; // #1204
+    expect(screen.getByText(`${why} El texto sigue en el cuadro.`)).toBeVisible();
   });
 
   it("sin red, caduca sola a los 5 min; lo soltado nunca sale después, y el reintento lleva su id", async () => {
@@ -1094,7 +1096,7 @@ describe("envío retenido sin conexión: 5 minutos o «Cancelar» (UX-INBOX-06f)
     const s = server();
     show();
     await openChat();
-    await hold("Hola Rosa", png); // el archivo es del cuadro: al volver ya no está ni se promete
+    await hold("Hola Rosa", png); // caduca sin su cuadro: el borrador guarda el archivo (#1204)
     await openChat(/Juan Pérez/);
     await type("Hola Juan");
     clock += HOLD;
@@ -1102,9 +1104,11 @@ describe("envío retenido sin conexión: 5 minutos o «Cancelar» (UX-INBOX-06f)
     await settle();
     expect(await box()).toHaveValue("Hola Juan");
     await openChat();
-    await back();
-    const why = "No se envió: pasaron 5 minutos sin conexión. El texto sigue en el cuadro.";
+    expect(await box("Pie de foto (opcional)")).toHaveValue("Hola Rosa"); // con el archivo: su pie
+    const why =
+      "No se envió: pasaron 5 minutos sin conexión. El texto y el archivo siguen en el cuadro.";
     expect(await screen.findByText(why)).toBeVisible(); // caducó sin el cuadro: el aviso se guardó
+    expect(screen.getByText("foto.png")).toBeVisible();
     await openChat(/Juan Pérez/);
     expect(await box()).toHaveValue("Hola Juan");
     expect(screen.queryByText(why)).toBeNull();
@@ -1128,7 +1132,7 @@ describe("envío retenido sin conexión: 5 minutos o «Cancelar» (UX-INBOX-06f)
     fireEvent.click(sendButton("Reintentar"));
     await waitFor(() => expect(cancel()).toBeVisible());
     expect(
-      screen.getByText(/este reintento aún no salió \(el anterior pudo llegar\)/, {
+      screen.getByText(/este reintento aún no salió \(el anterior pudo llegar\)\. Saldrá/, {
         ignore: ".sr-only",
       }),
     ).toBeVisible();
@@ -1596,5 +1600,198 @@ describe("la burbuja pendiente tras cambiar de conversación (UX-INBOX-06h)", ()
     await settle();
     expect(screen.queryByText(/ajeno|viejo|de Juan/)).toBeNull();
     expect(await screen.findByText("Todavía no hay mensajes en esta conversación.")).toBeVisible();
+  });
+});
+
+describe("remates de la cola sin conexión (#1204)", () => {
+  let clock = 0;
+  beforeEach(() => {
+    clock = Date.parse("2026-11-26T15:00:00Z");
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+  });
+  afterEach(() => onlineManager.setOnline(true));
+  const online = (on: boolean) => act(() => onlineManager.setOnline(on));
+  const cancel = () => screen.queryByRole("button", { name: "Cancelar envío" });
+  const png = new File(["x"], "foto.png", { type: "image/png" });
+  const other = new File(["x"], "otra.png", { type: "image/png" });
+  const pick = (file: File) =>
+    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  const away = async () => (await openChat(/Juan Pérez/), await openChat());
+  const chip = (name = "foto.png") => screen.queryByText(name);
+  const ids = (client: QueryClient) =>
+    client
+      .getMutationCache()
+      .getAll()
+      .map(({ state }) => (state.variables as { client_message_id: string }).client_message_id);
+  // La ruta de medios guarda la imagen y responde; da el cuerpo de cada envío.
+  const sent = (s: ReturnType<typeof server>) => {
+    const inner = s.api.getMockImplementation()!;
+    s.api.mockImplementation(async (input, init) => {
+      if (!String(input).endsWith("/1/media/")) return inner(input, init);
+      const client_message_id = String((init!.body as FormData).get("client_message_id"));
+      const row = saved("s9", "Mira", { message_type: "IMAGE", client_message_id });
+      s.stored.push(row);
+      return new Response(JSON.stringify(row), { status: 202 });
+    });
+    return () =>
+      s.api.mock.calls
+        .filter(([, init]) => init?.method === "POST")
+        .map(([, init]) => init!.body as FormData);
+  };
+  const hold = async (file = png) => {
+    online(false);
+    await type("Mira");
+    pick(file);
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(cancel()).toBeVisible());
+  };
+
+  it("el archivo retenido se ve al volver, sin quitarse; sale una vez y no queda en el cuadro", async () => {
+    const s = server();
+    const posts = sent(s);
+    show();
+    await openChat();
+    await hold();
+    await away();
+    await waitFor(() => expect(cancel()).toBeVisible());
+    expect(chip()).toBeVisible();
+    expect(screen.getByRole("button", { name: "Quitar el archivo" })).toBeDisabled();
+    online(true);
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect((posts()[0]!.get("file") as File).name).toBe("foto.png");
+    expect([...posts()[0]!.keys()].sort()).toEqual(["caption", "client_message_id", "file"]);
+    await waitFor(() => expect(box()).resolves.toHaveValue(""));
+    expect(chip()).toBeNull(); // ya salió: no queda para otro envío
+    await settle();
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("tras volver: «Cancelar» y la caducidad dejan su archivo (el del toque vigente) y su id", async () => {
+    const s = server();
+    const posts = sent(s);
+    const { client } = show();
+    await openChat();
+    await hold();
+    await away();
+    fireEvent.click((await waitFor(() => cancel()))!);
+    const kept = "El texto y el archivo siguen en el cuadro.";
+    expect(await screen.findByText(`Cancelado: no se envió nada. ${kept}`)).toBeVisible();
+    expect(chip()).toBeVisible();
+    pick(other); // otro archivo, otro toque: el soltado sigue en pausa en la caché
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(cancel()).toBeVisible());
+    await away();
+    await waitFor(() => expect(chip("otra.png")).toBeVisible());
+    expect(chip()).toBeNull();
+    clock += HOLD; // caduca con el cuadro a la vista
+    expect(
+      await screen.findByText(`No se envió: pasaron 5 minutos sin conexión. ${kept}`),
+    ).toBeVisible();
+    expect(chip("otra.png")).toBeVisible();
+    online(true);
+    await settle();
+    expect(posts()).toEqual([]);
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect((posts()[0]!.get("file") as File).name).toBe("otra.png");
+    expect(posts()[0]!.get("client_message_id")).toBe(ids(client).at(-1));
+  });
+
+  it("caducado sin su cuadro: al volver, texto y archivo; solo en su borrador; sale solo con otro toque", async () => {
+    const s = server(); // su ruta de medios responde 404: el borrador sigue tras el envío
+    const posts = () => s.api.mock.calls.filter(([, init]) => init?.method === "POST");
+    const { client } = show(grants("conversations.view", "messages.send", "messages.note"));
+    await openChat();
+    await hold();
+    await openChat(/Juan Pérez/);
+    clock += HOLD;
+    online(true); // la mutación sale de la pausa y se rechaza sin pedir nada, con el cuadro desmontado
+    await settle();
+    expect(chip()).toBeNull(); // nunca en otra conversación
+    await openChat();
+    const why =
+      "No se envió: pasaron 5 minutos sin conexión. El texto y el archivo siguen en el cuadro.";
+    expect(await screen.findByText(why)).toBeVisible();
+    expect(chip()).toBeVisible();
+    expect(await box("Pie de foto (opcional)")).toHaveValue("Mira");
+    fireEvent.click(screen.getByRole("button", { name: "Nota interna" }));
+    expect(chip()).not.toBeVisible(); // la nota no lo tiene
+    fireEvent.click(screen.getByRole("button", { name: "Responder al cliente" }));
+    await settle();
+    expect(posts()).toEqual([]);
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    const id = (posts()[0]![1]!.body as FormData).get("client_message_id");
+    expect(new Set([id, ...ids(client)]).size).toBe(1);
+    await away(); // recogido, el borrador ya no lo guarda: como cualquier adjunto, no vuelve
+    expect(chip()).toBeNull();
+  });
+
+  it.each([
+    ["responde", false],
+    ["falla", true],
+  ])(
+    "«Cancelar» en el instante en que la petición sale avisa «Ya salió»; se va cuando %s",
+    async (_, fails) => {
+      const s = server();
+      show();
+      await openChat();
+      online(false);
+      await type("Hola Rosa");
+      fireEvent.click(sendButton());
+      await waitFor(() => expect(cancel()).toBeVisible());
+      const net = fails ? hangPosts(s.api) : null;
+      if (!fails) s.wait();
+      const button = cancel()!;
+      const inner = s.api.getMockImplementation()!;
+      const shown: boolean[] = []; // el botón, aún a la vista cuando la petición sale
+      s.api.mockImplementation(async (input, init) => {
+        if (init?.method === "POST") {
+          shown.push(button.isConnected);
+          button.click();
+        }
+        return inner(input, init);
+      });
+      online(true);
+      await waitFor(() => expect(s.posts()).toHaveLength(1));
+      expect(shown).toEqual([true]);
+      const left = "Ya salió; no se puede cancelar.";
+      expect(await screen.findByText(left)).toBeVisible();
+      expect(await box()).toHaveAttribute("readonly");
+      if (net) net.expire();
+      else s.go();
+      await waitFor(() => expect(box()).resolves.not.toHaveAttribute("readonly"));
+      expect(screen.queryByText(left)).toBeNull();
+      expect(s.posts()).toHaveLength(1);
+    },
+  );
+
+  it("un reintento retenido: la burbuja y la caducidad por el reloj dicen que el anterior pudo llegar", async () => {
+    const s = server();
+    const inner = s.api.getMockImplementation()!;
+    s.api.mockImplementation(async (input, init) => {
+      if (init?.method !== "POST") return inner(input, init);
+      s.stored.push(saved("s1", "Hola Rosa")); // se guardó y la respuesta se perdió
+      throw new TypeError("Failed to fetch");
+    });
+    show();
+    await openChat();
+    await type("Hola Rosa");
+    fireEvent.click(sendButton());
+    await screen.findByRole("alert");
+    online(false);
+    fireEvent.click(sendButton("Reintentar"));
+    await away();
+    const bubble = "Sin conexión: este reintento aún no salió (el anterior pudo llegar)";
+    expect(await screen.findByText(bubble)).toBeVisible();
+    clock -= 1000;
+    const why =
+      "Este reintento no salió: la hora del equipo cambió mientras esperaba la conexión. Revisa la conversación: el intento anterior pudo llegar.";
+    expect(await screen.findByText(`${why} El texto sigue en el cuadro.`)).toBeVisible();
+    online(true);
+    await settle();
+    expect(s.posts().map((post) => Object.keys(post).sort())).toEqual([
+      ["body", "client_message_id"],
+    ]);
   });
 });
