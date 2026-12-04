@@ -238,7 +238,12 @@ describe("pulido de la cabecera compacta (UX-INBOX-03c)", () => {
     expect(pressed(custom)).toBe(false);
     link.remove();
     custom.remove();
-    expect(pressed(box())).toBe(true); // el cuadro mismo, ni lo que no es botón
+    expect(pressed(box())).toBe(true); // el cuadro mismo, ni lo que no es botón:
+    expect(pressed(panel.querySelector("li[data-id]")!)).toBe(true); // una burbuja (en `region`)
+    const bare = document.createElement("a"); // un enlace sin `href`
+    panel.querySelector("header")!.append(bare);
+    expect(pressed(bare)).toBe(true);
+    bare.remove();
     expect(pressed(row)).toBe(true); // fuera del panel
     const picker = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
     fireEvent.click(button("Adjuntar imagen o PDF")); // el clip sigue abriendo el selector
@@ -318,7 +323,7 @@ describe("pulido de la cabecera compacta (UX-INBOX-03c)", () => {
     resize(390, 521); // 151 px más que lo menor visto: no queda teclado que tape
     expect(panel).not.toHaveAttribute("data-composing");
     expect(box()).toHaveFocus(); // pudo ser un teclado flotante o uno físico: se sigue escribiendo
-    expect(fireEvent.mouseDown(button("Enviar"))).toBe(true); // sin compactar, lo de siempre
+    expect(fireEvent.mouseDown(button("Enviar"))).toBe(false); // y pulsar no lo cierra (03e)
     resize(390, 300); // vuelve (se toca el cuadro, o el flotante se acopla)
     expect(panel).toHaveAttribute("data-composing");
     resize(390, 521);
@@ -352,6 +357,40 @@ describe("pulido de la cabecera compacta (UX-INBOX-03c)", () => {
     resize(780); // teclado flotante o físico: no tapa, y el foco sigue
     expect(panel).not.toHaveAttribute("data-composing");
     expect(box()).toHaveFocus();
+    act(() => button("Adjuntar imagen o PDF").focus()); // con Tab en uno físico: otro del redactor
+    await tick();
+    expect(panel).not.toHaveAttribute("data-composing"); // sin teclado que tape, sigue completa
+  });
+
+  it("Android: el foco llega con el teclado abierto y la ventana dividida cambia entre focos (03e)", async () => {
+    const viewport = Object.assign(new EventTarget(), { width: 390, height: 780, scale: 1 });
+    vi.stubGlobal("visualViewport", viewport);
+    serve();
+    show();
+    const panel = await openChat();
+    const resize = (height: number) =>
+      act(() => void Object.assign(viewport, { height }).dispatchEvent(new Event("resize")));
+    const search = document.createElement("input"); // el buscador de respuestas rápidas
+    box().closest("form")!.append(search);
+    act(() => search.focus());
+    resize(400); // su teclado: con un campo enfocado no es lo mayor
+    act(() => box().focus()); // se elige una respuesta: el foco vuelve con el teclado abierto
+    expect(panel).toHaveAttribute("data-composing");
+    resize(230); // la búsqueda de emojis
+    resize(400); // se sale: el teclado sigue
+    expect(panel).toHaveAttribute("data-composing");
+    resize(780); // se cierra
+    expect(panel).not.toHaveAttribute("data-composing");
+    act(() => box().blur());
+    await tick();
+    resize(500); // sin escribir, la pantalla se divide: lo mayor es la ventana nueva
+    act(() => box().focus());
+    resize(250);
+    expect(panel).toHaveAttribute("data-composing");
+    resize(500); // el teclado se va
+    expect(panel).not.toHaveAttribute("data-composing");
+    expect(box()).toHaveFocus();
+    search.remove();
   });
 
   it("tras el selector de archivos, en el teléfono el foco no vuelve solo al cuadro; con ratón, sí", async () => {
@@ -368,14 +407,23 @@ describe("pulido de la cabecera compacta (UX-INBOX-03c)", () => {
     const field = box();
     act(() => field.focus());
     expect(panel).toHaveAttribute("data-composing");
-    fireEvent.click(button("Adjuntar imagen o PDF"));
+    const clip = button("Adjuntar imagen o PDF");
+    fireEvent.click(clip);
     expect(picker).toHaveBeenCalledTimes(1);
-    expect(field).not.toHaveFocus(); // al volver, la página no se lo devuelve
+    expect(clip).toHaveFocus(); // al volver, la página no se lo devuelve al cuadro (ni a `body`)
+    expect(panel).not.toHaveAttribute("data-composing"); // ya: el foco sigue en el redactor
     await tick();
     expect(panel).not.toHaveAttribute("data-composing");
     choose();
     await screen.findByText("foto.png");
-    expect(field).not.toHaveFocus(); // sin gesto el teclado no se abriría
+    expect(clip).toHaveFocus(); // sin gesto el teclado no se abriría
+    pointer(true, 800); // una tableta táctil no tiene vista compacta: como con ratón
+    act(() => field.focus());
+    fireEvent.click(clip);
+    expect(field).toHaveFocus();
+    act(() => clip.focus());
+    choose();
+    expect(field).toHaveFocus();
     pointer(false);
     act(() => field.focus());
     fireEvent.click(button("Adjuntar imagen o PDF"));
