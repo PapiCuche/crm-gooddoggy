@@ -9,7 +9,8 @@
 # Lo que el ensayo cambia respecto de un servidor (README del PR y docs/phases/phase-1.md):
 #   - el reloj de `date` va desplazado (faketime) a una hora de Lima elegida: ventana, feriado y congelación;
 #   - CRM_COMPOSE_OVERRIDE (systemctl set-environment) = compose.shared.yaml + la CA del S3 local, que el
-#     backend necesita para /health/ready (setup comprueba que el resto es idéntico a compose.shared.yaml);
+#     backend necesita para /health/ready, y la plataforma amd64 de las imágenes propias (setup comprueba que
+#     el resto es idéntico a compose.shared.yaml);
 #   - la procedencia (verify_attestations.py) no se ejecuta: los SHA son commits del ensayo y las imágenes,
 #     de otros commits; se siembra su caché /var/lib/crm-cd/attested. La prueban F1-20b y F1-20c;
 #   - entre casos se borra /var/lib/crm-cd/preflight-red (si no, el agente espera 10 min).
@@ -24,7 +25,6 @@ S=/var/lib/crm-cd
 H=/var/lib/crm-deploy/cd-halted
 P=/opt/crm/infra/prod
 export CRM_COMPOSE_OVERRIDE=$C/compose.rehearsal.yaml
-amd64=(env DOCKER_DEFAULT_PLATFORM=linux/amd64) # las imágenes del CRM solo son amd64
 caddy=caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5
 garage=dxflrs/garage:v2.4.1@sha256:9c96caa2612d3411acc5b0e6701fb238dbfba33e533a6d7d3d811a4b12d0d020
 mkdir -p "$D" "$OUT" "$C"
@@ -148,9 +148,15 @@ setup() {
   update-ca-certificates > /dev/null 2>&1
   until_ok 120 curl -fsS https://neighbor.rehearsal.test/
   cat > "$C/compose.rehearsal.yaml" << 'EOF'
-# compose.shared.yaml tal cual (setup lo compara) + la CA del S3 local y su red, para el backend.
+# compose.shared.yaml tal cual (setup lo compara) + la CA del S3 local y su red, para el backend, y
+# `platform: linux/amd64` en las imágenes propias (solo amd64; en un equipo arm64, emuladas). PostgreSQL y
+# Redis van nativas: emulados, redis-cli fallaba (qemu: segmentation fault). Y un healthcheck que siempre pasa
+# en worker, worker-media y beat: con Docker 29.1.3 y Compose 2.40.3 (Ubuntu 24.04), `up --wait` falla con
+# «has no healthcheck configured» en los servicios con `healthcheck: disable: true` (seguimiento en el PR).
+x-noop: &noop { disable: false, test: ["CMD-SHELL", "exit 0"], interval: 5s, timeout: 3s, retries: 3 }
 services:
   proxy:
+    platform: linux/amd64
     ports: !reset []
     volumes:
       - ./Caddyfile.shared:/etc/caddy/Caddyfile:ro
@@ -159,12 +165,16 @@ services:
     networks:
       ingress:
         ipv4_address: ${CRM_INGRESS_PROXY_IP:-172.31.250.3}
+  frontend: { platform: linux/amd64 }
+  migrate: { platform: linux/amd64 }
+  beat: { platform: linux/amd64, healthcheck: *noop }
   backend: &s3
+    platform: linux/amd64
     networks: { s3: {} }
     volumes: ["/etc/rehearsal/s3-ca.crt:/etc/rehearsal/s3-ca.crt:ro"]
   ws: *s3
-  worker: *s3
-  worker-media: *s3
+  worker: { <<: *s3, healthcheck: *noop }
+  worker-media: { <<: *s3, healthcheck: *noop }
 networks:
   ingress:
     name: ${CRM_INGRESS_NETWORK:-shared-ingress}
@@ -181,12 +191,12 @@ networks:
 EOF
   chmod 644 "$C/compose.rehearsal.yaml"
   same_as_shared
-  systemctl set-environment CRM_COMPOSE_OVERRIDE="$CRM_COMPOSE_OVERRIDE" DOCKER_DEFAULT_PLATFORM=linux/amd64 # para crm-cd-*
+  systemctl set-environment CRM_COMPOSE_OVERRIDE="$CRM_COMPOSE_OVERRIDE" # para crm-cd-*
 
   say "fase 0: el operador despliega X a mano (primer despliegue) y corre el backup nocturno"
   git -C /opt/crm checkout -q --detach "$(X)"
-  "${amd64[@]}" "$P/deploy.sh" /root/release-X.env 2>&1 | tee "$OUT/first-deploy.log"
-  "${amd64[@]}" "$P/backup/backup.sh" nightly > "$OUT/first-backup.log" 2>&1
+  "$P/deploy.sh" /root/release-X.env 2>&1 | tee "$OUT/first-deploy.log"
+  "$P/backup/backup.sh" nightly > "$OUT/first-backup.log" 2>&1
 
   say "agente instalado como en continuous-delivery.md §9, temporizador SIN habilitar"
   install -d -m 0700 "$S"
@@ -200,12 +210,16 @@ same_as_shared() { # el override del ensayo = compose.shared.yaml salvo la red s
   docker compose -f "$P/compose.yaml" -f "$CRM_COMPOSE_OVERRIDE" --env-file /root/release-X.env config --format json > "$D/override.json"
   python3 -I -c 'import json, sys
 a, b = (json.load(open(f)) for f in sys.argv[1:])
+for name in ("worker", "worker-media", "beat"):
+    b["services"][name]["healthcheck"] = a["services"][name]["healthcheck"]
 for s in b["services"].values():
+    s.pop("platform", None)
     s.get("networks", {}).pop("s3", None)
     vols = [v for v in s.pop("volumes", []) if v.get("target") != "/etc/rehearsal/s3-ca.crt"]
     if vols:
         s["volumes"] = vols
 b["networks"].pop("s3")
+b.pop("x-noop")
 sys.exit(0 if a == b else "el override del ensayo no es compose.shared.yaml")' "$D/shared.json" "$D/override.json"
   rm -f "$D/shared.json" "$D/override.json"
 }
@@ -213,6 +227,7 @@ sys.exit(0 if a == b else "el override del ensayo no es compose.shared.yaml")' "
 # Un ciclo del agente, como lo lanza crm-cd-agent.timer. Su registro, en $OUT/<etiqueta>.log.
 cycle() {
   local t
+  sleep 1 # el registro del ciclo anterior acaba en un segundo anterior a t
   t=$(real +%s)
   rm -f "$S/preflight-red"
   systemctl start crm-cd-agent.service || true
@@ -259,7 +274,8 @@ units() {
       if [ "${how% *}" = stop ]; then systemctl stop rehearsal-signal.service; else systemctl kill --kill-whom=main -s "${how#* }" rehearsal-signal.service; fi
       wait
       rc=$(cat "$D/rc")
-      row "systemd-run --wait${type:+ -p Type=$type}, $how de una orden sin trap" "distinto de 0" "$rc" "$([ "$rc" != 0 ] && echo OK || echo "FAIL: cuenta como salida limpia")"
+      row "systemd-run --wait${type:+ -p Type=$type}, $how de una orden sin trap" "distinto de 0" "$rc" \
+        "$([ "$rc" != 0 ] && echo OK || echo "HALLAZGO: salida limpia (por eso el agente usa Type=oneshot)")"
     done
   done
   # deploy.sh tiene trap TERM → exit 143: con `systemctl stop` (TERM a todo el grupo) sale con 143.
@@ -285,6 +301,7 @@ blocking() {
   say "casos que bloquean: GitHub (verify) y el servidor (cd-preflight.sh)"
   echo "$(Y) $(python3 -I -c 'import sys; sys.path.insert(0, "/opt/crm/.github/scripts"); import release_record as rr
 print(rr.fingerprint(rr.release_env(open("/root/release-Y.env").read(), sys.argv[1])))' "$(Y)")" | tr -d '\n' > "$S/attested"
+  clock "2026-12-10 11:00" # después del backup nocturno de setup
   blocked "aprobador no autorizado" intruder "'intruder' is not in CD_APPROVERS"
   blocked "autoaprobación" self "triggered this run: self-approval is not valid"
   blocked "huella distinta" fingerprint "fingerprint differs from the recomputed release.env"
@@ -292,13 +309,13 @@ print(rr.fingerprint(rr.release_env(open("/root/release-Y.env").read(), sys.argv
   blocked "fuera de ventana (jueves 19:00 Lima)" ok "preflight: BLOQUEA ventana"
   clock "2026-12-08 10:00"
   blocked "feriado (2026-12-08, martes 10:00 Lima)" ok "preflight: BLOQUEA feriado"
-  clock "2026-12-10 10:00"
+  clock "2026-12-10 11:00"
   echo "2026-12-10 # campaña de la otra aplicación (ensayo)" > "$E/deploy-freeze"
   blocked "congelación (deploy-freeze)" ok "preflight: BLOQUEA congelacion"
   : > "$E/deploy-freeze"
   cp /var/lib/crm-backup/last-success "$D/last-success"
   echo $(($(date -u +%s) - 27 * 3600)) > /var/lib/crm-backup/last-success
-  blocked "backup viejo (27 h)" ok "preflight: BLOQUEA backup"
+  blocked "backup viejo (27 h)" ok "preflight: BLOQUEA backup: el último backup correcto es de hace 27 h"
   cp "$D/last-success" /var/lib/crm-backup/last-success
   docker stop -t 1 rehearsal-neighbor > /dev/null
   blocked "otra aplicación caída" ok "preflight: BLOQUEA vecina"
@@ -306,7 +323,7 @@ print(rr.fingerprint(rr.release_env(open("/root/release-Y.env").read(), sys.argv
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ensayo: marca puesta como la pondría el vigilante" > "$H"
   blocked "marca de parada (cd-halted)" ok "preflight: BLOQUEA parada"
   local out rc=0
-  out=$("${amd64[@]}" "$P/deploy.sh" /root/release-Y.env 2>&1) || rc=$?
+  out=$("$P/deploy.sh" /root/release-Y.env 2>&1) || rc=$?
   row "deploy.sh a mano con la marca" "sale con 1 sin tocar nada" "exit $rc: $(echo "$out" | tail -n 1 | cut -c1-140)" "$([ "$rc" = 1 ] && [ "$(rev release.env)" = "$(X)" ] && echo OK || echo FAIL)"
   "$P/deploy.sh" --resume "ensayo F1-20i: el propietario simulado quita la marca" 2>> "$OUT/resume.log"
   for c in ventana feriado congelacion backup vecina parada; do
@@ -316,6 +333,7 @@ print(rr.fingerprint(rr.release_env(open("/root/release-Y.env").read(), sys.argv
 
 agent_bg() { # un ciclo en segundo plano: despliega y observa 30 min
   rm -f "$S/preflight-red"
+  sleep 1
   date +%s > "$D/since"
   real +%s > "$D/since.real"
   (systemctl start crm-cd-agent.service || true) &

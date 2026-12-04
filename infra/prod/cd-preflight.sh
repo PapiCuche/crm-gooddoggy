@@ -147,8 +147,10 @@ check_production() {
   ids=$(timeout "$docker_timeout" docker ps -aq --filter "label=com.docker.compose.project=$project" 2> /dev/null) ||
     { block produccion "docker ps falla o no responde en $docker_timeout s"; return; }
   [ -n "$ids" ] || { block produccion "no hay contenedores del proyecto $project"; return; }
+  # {{.ID}}, no {{.Id}}: un campo que no es del tipo hace que docker formatee el JSON crudo, donde Docker 29
+  # omite State.Health sin healthcheck y {{if .State.Health}} falla (F1-20i, #1175).
   # shellcheck disable=SC2086 # un id por palabra
-  rows=$(timeout "$docker_timeout" docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.Id}} {{.RestartCount}}' $ids 2> /dev/null) ||
+  rows=$(timeout "$docker_timeout" docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.ID}} {{.RestartCount}}' $ids 2> /dev/null) ||
     { block produccion "docker inspect falla o no responde en $docker_timeout s"; return; }
   restarts=0
   while read -r svc status health id count; do

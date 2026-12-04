@@ -52,6 +52,7 @@ case $1 in
       for n; do grep "^/$n " "$NEIGHBOR" || rc=1; done
       exit $rc
     fi
+    [[ $3 == *"{{.ID}}"* && $3 != *"{{.Id}}"* ]] || violation "inspect con {{.Id}}: JSON crudo, sin State.Health en Docker 29"
     shift 3
     [ -z "$FAIL_INSPECT" ] || exit 1
     for id; do grep " $id\$" "$CONTAINERS" | sed "s/\$/ ${RESTARTS:-0}/" | grep . || exit 1; done ;;
