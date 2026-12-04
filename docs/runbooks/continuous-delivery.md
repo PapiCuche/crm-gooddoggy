@@ -415,7 +415,7 @@ El run de imágenes tiene un segundo intento que empezó a las 16:02, y el artef
 
 ## 8. Fase 1: el agente del servidor
 
-**Nada de esta parte está instalado ni habilitado.** Instalar el agente, poner su modo en `approve` o activar `release.yml` espera a la habilitación expresa del propietario (enmienda E1), igual que la fase 1a en §0, y a la verificación en un entorno seguro (F1-20i, [#1175](https://github.com/PapiCuche/crm-gooddoggy/issues/1175)). Hasta entonces rige el GO por SHA.
+**Nada de esta parte está instalado ni habilitado.** Instalar el agente, poner su modo en `approve` o activar `release.yml` espera a la habilitación expresa del propietario (enmienda E1), igual que la fase 1a en §0. La verificación en un entorno seguro está hecha (F1-20i, [#1175](https://github.com/PapiCuche/crm-gooddoggy/issues/1175), §15). Hasta entonces rige el GO por SHA.
 
 `infra/prod/cd_agent.py` corre como `root` en `crm-cd-agent.service`, un ciclo cada vez. `crm-cd-agent.timer` lo lanza 2 min después de que termine el ciclo anterior, así que nunca hay dos a la vez. Además, el propio agente toma un `flock` en `/var/lib/crm-cd/agent.lock`: una segunda ejecución sale sin hacer nada.
 
@@ -434,7 +434,7 @@ En modo `approve`, cada ciclo hace esto, en orden. Si un paso falla, no desplieg
 6. **Anota el run en `consumed`,** antes de lanzar nada. Si el agente se cae después, ese run no se vuelve a desplegar.
 7. **Prepara el despliegue.** `git checkout --detach <SHA>` y escribe `release-<SHA>.env` (`0600`) con las líneas verificadas.
 8. **Lanza el vigilante** (`neighbor-watch.sh`) en su propia unidad, `crm-cd-watch`, con un tope de 3 h. Lo lanza antes de que `deploy.sh` tome el lock común, y nunca como hijo suyo: así no hereda ese lock.
-9. **Lanza `deploy.sh <release>`** en su propia unidad, `crm-cd-deploy`, y espera a que termine. Si sale con 0 pero `release.env` no queda en el SHA, lo cuenta como un fallo. Nunca usa `--allow-revision-mismatch`, `--resume` ni `--rollback` salvo en el paso 11.
+9. **Lanza `deploy.sh <release>`** en su propia unidad, `crm-cd-deploy`, de tipo `oneshot` y con un tope de 1 h, y espera a que termine. Si sale con 0 pero `release.env` no queda en el SHA, lo cuenta como un fallo (abajo, «`systemd-run --wait` y las señales»). Nunca usa `--allow-revision-mismatch`, `--resume` ni `--rollback` salvo en el paso 11.
 10. **Observa 30 min** tras `DESPLIEGUE OK`. Cada 30 s lanza `cd-preflight.sh --observe`, que mira los contenedores, `/health/ready` y los reinicios. El umbral se supera con cualquiera de estas tres cosas:
     - un contenedor del CRM se reinicia (o el número de reinicios no se puede leer);
     - aparece la marca de parada (el vigilante la pone si la otra aplicación falla o falta memoria);
@@ -446,6 +446,18 @@ En modo `approve`, cada ciclo hace esto, en orden. Si un paso falla, no desplieg
     - `release.env.previous` es exactamente la base del release.
 
     Entonces hace `git checkout --detach <BASE>` y `deploy.sh --rollback` en la unidad `crm-cd-rollback`, que es el procedimiento de [infra/prod/README.md](../../infra/prod/README.md), «Volver atrás». Si no se cumple, no vuelve atrás: deja la marca y avisa. Nunca restaura un volcado, nunca vuelve atrás un release de clase C y nunca va más atrás de `release.env.previous`.
+
+**`systemd-run --wait` y las señales** (medido con systemd real en el ensayo de F1-20i, [#1175](https://github.com/PapiCuche/crm-gooddoggy/issues/1175): systemd 255.4-1ubuntu8.19, Ubuntu 24.04, `infra/rehearsal/cd-phase-1/`). Con el tipo por omisión (`simple`), systemd cuenta como salida limpia una unidad que muere por `TERM` o `INT` (medido; según systemd.service, también `HUP` y `PIPE`), y `systemd-run --wait` devuelve 0. Por eso `crm-cd-deploy` y `crm-cd-rollback` son `oneshot`, con `TimeoutStartSec=3600` (sin tope, `oneshot` esperaría para siempre). Además, una vuelta atrás que sale con 0 sin dejar `release.env` en la base cuenta como fallida.
+
+| La unidad | `simple` (antes) | `oneshot` (ahora) |
+| --- | --- | --- |
+| Sale con 0, 1 o 2 | 0, 1 o 2 | 0, 1 o 2 |
+| `KILL` al proceso principal | 255 | 1 |
+| `TERM` o `INT` al proceso principal, o `systemctl stop` | **0** | 1 |
+| `systemctl stop` de `deploy.sh` (su `trap` de `TERM`) | 143 | no medido (distinto de 0) |
+| Vence `TimeoutStartSec` | — | distinto de 0 |
+
+**Para el operador:** `deploy.sh` lanzado por el agente tiene un tope duro de 1 h. Un volcado previo o una migración más lentos reciben `TERM`: `deploy.sh` queda `INTERRUMPIDO` (deja el lock y la marca) y la línea se para.
 
 Umbrales de la observación: §9 de ADR-048 no los fija, y la decisión 6 solo cubre §7 y §8. Estos son los más conservadores, propuestos para que el propietario los confirme. La tasa de 5xx del log del proxy queda pendiente en [#1241](https://github.com/PapiCuche/crm-gooddoggy/issues/1241) hasta que el propietario apruebe un umbral.
 
@@ -532,3 +544,10 @@ Nunca lleva secretos, valores de entorno, logs de la aplicación ni datos de cli
 | `parada` | alta | La observación superó el umbral y no era seguro volver atrás (por ejemplo, alguien desplegó entre medias). Producción sigue con el release nuevo: el operador decide con el propietario, por el README. |
 
 Pendiente (en [#1241](https://github.com/PapiCuche/crm-gooddoggy/issues/1241)): el resumen semanal y el estado en el registro de despliegues de GitHub.
+
+## 15. Ensayo en un entorno seguro (F1-20i)
+
+`infra/rehearsal/cd-phase-1/run.sh` repite la verificación de [#1175](https://github.com/PapiCuche/crm-gooddoggy/issues/1175) en un contenedor local con systemd real (Ubuntu 24.04) y su propio Docker: el stack en modo compartido con imágenes reales de GHCR, un borde público y una «otra aplicación» falsos, y `github_double.py` en lugar de GitHub. El agente se instala con `crm-cd-agent.service` tal cual, sin habilitar el temporizador. No toca ningún servidor, ni GitHub, ni la otra aplicación, y no habilita nada. Dura más de 1 h (30 min de observación reales) y borra al salir lo que creó (`REHEARSAL_ID`).
+
+- **Lo que cambia frente a un servidor:** el reloj de `date` va desplazado con `faketime` (ventana, feriado y congelación); `CRM_COMPOSE_OVERRIDE` añade a `compose.shared.yaml` la CA del S3 local (el ensayo comprueba que el resto es idéntico); la procedencia no se verifica (los SHA son commits del ensayo: se siembra la caché `attested`); `/proc/meminfo` es fijo; entre casos se borra `preflight-red`; PostgreSQL y Redis van nativos y solo las imágenes propias, amd64, se emulan en un equipo arm64; y `worker`, `worker-media` y `beat` llevan un healthcheck que siempre pasa, por [#1253](https://github.com/PapiCuche/crm-gooddoggy/issues/1253).
+- **Cuidado con el anfitrión:** `binfmt_misc` y parte de `/proc/sys` son del núcleo y se comparten con todo el anfitrión. Un systemd en un contenedor privilegiado los reescribe: `systemd-binfmt` vacía la tabla al arrancar y al parar, y deja sin emulación de otras arquitecturas (amd64 en un equipo arm64) a todos los contenedores del anfitrión. Ya pasó en un ensayo. La imagen del ensayo enmascara `systemd-binfmt`, su montaje y `systemd-sysctl`. Nunca se ensaya en un servidor.

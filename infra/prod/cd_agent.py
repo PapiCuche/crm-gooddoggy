@@ -68,6 +68,10 @@ DEPLOY_DIR = "/var/lib/crm-deploy"  # deploy.sh's state: the stop mark cd-halted
 DEPLOY, WATCH = str(ROOT / "infra/prod/deploy.sh"), str(ROOT / "infra/prod/neighbor-watch.sh")
 OBSERVE = [str(ROOT / "infra/prod/cd-preflight.sh"), "--observe"]
 UNIT, SYSTEMCTL, CURL = ["systemd-run", "--quiet", "--collect"], ["systemctl"], ["curl"]
+# deploy.sh and its rollback. With the default Type=simple a unit killed by TERM, INT, HUP or PIPE is a clean exit
+# and `systemd-run --wait` returns 0; oneshot makes any signal a failure (real systemd 255, F1-20i #1175). Its start
+# timeout would be infinite: 1 h each (TERM, then a failure), so 2 h + 30 min of observation fit in the agent's 3 h.
+WAITED = ["--property=Type=oneshot", "--property=TimeoutStartSec=3600", "--wait"]
 WINDOW, PROBE, UNHEALTHY = 30 * 60, 30, 3  # observation (§9): 30 min, a probe every 30 s, 3 bad probes in a row
 WATCH_MAX = 3 * 3600  # the watcher never outlives a run (review of #1221), even if the agent dies
 PREFLIGHT_RETRY = 600  # a red cd-preflight.sh waits 10 min: it makes 4 anonymous GitHub calls (60/h per IP)
@@ -485,7 +489,7 @@ class Agent:
         # Its own unit, started before deploy.sh takes the host lock: never a child that inherits that fd (#1221).
         if run_out([*UNIT, "--unit=crm-cd-watch", f"--property=RuntimeMaxSec={WATCH_MAX}", WATCH], 60)[0]:
             return self.stop(rel, urls, start, "vigilante", "neighbor-watch.sh does not start", "fallo")
-        rc = run_out([*UNIT, "--unit=crm-cd-deploy", "--wait", DEPLOY, str(release)], None)[0]
+        rc = run_out([*UNIT, "--unit=crm-cd-deploy", *WAITED, DEPLOY, str(release)], None)[0]
         if rc or self.revision() != rel["sha"]:  # exit 0 without the release in production is a failure too
             run_out([*SYSTEMCTL, "stop", "crm-cd-watch.service"], 60)
             return self.stop(rel, urls, start, "deploy.sh", f"deploy.sh exit {rc}", "fallo")
@@ -504,7 +508,8 @@ class Agent:
             return self.stop(rel, urls, start, "observacion", why)
         self.log(f"observation: {breach}: rollback to {rel['base']}")
         done = git(self.git_dir, "checkout", "--quiet", "--detach", rel["base"]) and \
-            run_out([*UNIT, "--unit=crm-cd-rollback", "--wait", DEPLOY, "--rollback"], None)[0] == 0
+            run_out([*UNIT, "--unit=crm-cd-rollback", *WAITED, DEPLOY, "--rollback"], None)[0] == 0 and \
+            self.revision() == rel["base"]  # exit 0 without production back on the base is a failure too
         return self.stop(rel, urls, start, "vuelta-atras", f"rollback {'OK' if done else 'FAILED'}",
                          "vuelta-atras" if done else "fallo")
 

@@ -9,7 +9,8 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -I /opt/crm/infra/prod/cd_agent.py
+# -u: cada línea llega al journal al momento; sin ella, solo al acabar el ciclo (hasta 3 h; ensayo F1-20i).
+ExecStart=/usr/bin/python3 -I -u /opt/crm/infra/prod/cd_agent.py
 # Cortado a mitad de un despliegue o de la observación (TERM, OOM, el tope de tiempo): para la línea (§9).
 ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || [ ! -e /var/lib/crm-cd/executing ] || (set -C; echo "$$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ) crm-cd-agent: cortado a mitad ($$SERVICE_RESULT)" > /var/lib/crm-deploy/cd-halted) 2> /dev/null || true'
 TimeoutStartSec=3h
