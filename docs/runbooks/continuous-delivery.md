@@ -454,8 +454,10 @@ En modo `approve`, cada ciclo hace esto, en orden. Si un paso falla, no desplieg
 | Sale con 0, 1 o 2 | 0, 1 o 2 | 0, 1 o 2 |
 | `KILL` al proceso principal | 255 | 1 |
 | `TERM` o `INT` al proceso principal, o `systemctl stop` | **0** | 1 |
-| `systemctl stop` de `deploy.sh` (su `trap` de `TERM`) | 143 | 143 |
+| `systemctl stop` de `deploy.sh` (su `trap` de `TERM`) | 143 | no medido (distinto de 0) |
 | Vence `TimeoutStartSec` | — | distinto de 0 |
+
+**Para el operador:** `deploy.sh` lanzado por el agente tiene un tope duro de 1 h. Un volcado previo o una migración más lentos reciben `TERM`: `deploy.sh` queda `INTERRUMPIDO` (deja el lock y la marca) y la línea se para.
 
 Umbrales de la observación: §9 de ADR-048 no los fija, y la decisión 6 solo cubre §7 y §8. Estos son los más conservadores, propuestos para que el propietario los confirme. La tasa de 5xx del log del proxy queda pendiente en [#1241](https://github.com/PapiCuche/crm-gooddoggy/issues/1241) hasta que el propietario apruebe un umbral.
 

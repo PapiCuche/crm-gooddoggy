@@ -16,6 +16,12 @@
 #   - entre casos se borra /var/lib/crm-cd/preflight-red (si no, el agente espera 10 min).
 # Uso (run.sh lo hace): rehearse.sh setup | units | blocking | rollback | stop | happy | evidence
 set -euo pipefail
+# Antes de nada: solo dentro del contenedor de run.sh. En un servidor, `setup` borraría /opt/crm, reescribiría
+# /etc/crm y pondría MODE=approve: el contenedor lo marca su imagen, su nombre de equipo y /.dockerenv.
+if [ ! -f /etc/crm-rehearsal-host ] || [ ! -f /.dockerenv ] || [ "$(cat /proc/sys/kernel/hostname 2> /dev/null)" != crm-rehearsal ]; then
+  echo "rehearse.sh: esto no es el contenedor del ensayo (falta /etc/crm-rehearsal-host, /.dockerenv o el nombre crm-rehearsal). No hago nada: se lanza con run.sh." >&2
+  exit 1
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 D=/var/lib/rehearsal    # el doble de GitHub: rutas, certificados, peticiones y avisos
 OUT=/var/log/rehearsal  # la evidencia

@@ -10,6 +10,13 @@
 # Necesita Docker con contenedores privilegiados (systemd y Docker dentro) y, en arm64, la emulación amd64
 # de Docker Desktop: las imágenes del CRM en GHCR solo son amd64.
 set -euo pipefail
+# Nunca en un servidor del CRM ni contra un Docker remoto (DOCKER_HOST o un contexto ssh/tcp): el contenedor es
+# privilegiado y su núcleo es el del anfitrión.
+if [ -e /etc/crm ] || [ -e /var/lib/crm-deploy ] || [ -n "${DOCKER_HOST:-}" ] ||
+  [[ $(docker context inspect --format '{{.Endpoints.docker.Host}}' 2> /dev/null) != unix://* ]]; then
+  echo "run.sh: este equipo parece un servidor del CRM (/etc/crm o /var/lib/crm-deploy), o el Docker no es local. No hago nada." >&2
+  exit 1
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 id=${REHEARSAL_ID:-crm-cd-rehearsal}

@@ -62,7 +62,7 @@ if name == "systemd-run":
     if rc == 0 and unit == "crm-cd-deploy" and not how:
         prev.write_text(cur.read_text())
         cur.write_text(pathlib.Path(args[-1]).read_text())
-    if rc == 0 and unit == "crm-cd-rollback" and not how:
+    if unit == "crm-cd-rollback" and (how == "swapped" or rc == 0 and not how):  # "143 swapped": back, but failed
         old = cur.read_text()
         cur.write_text(prev.read_text())
         prev.write_text(old)
@@ -606,6 +606,13 @@ class AgentTest(unittest.TestCase):
         self.observed("0 reinicios 0", "0 reinicios 1", rollback_rc="0 silent")
         self.assertEqual((self.notices()[-1]["event"], self.units()[-1]), ("fallo", "crm-cd-rollback"))
         self.assertIn("rollback FAILED", self.out)
+        self.assertIn("observation: a CRM container restarted", self.mark())
+        # Production back on the base but deploy.sh --rollback failed (e.g. TERM in its gate): not "rollback OK".
+        self.observed("0 reinicios 0", "0 reinicios 1", rollback_rc="143 swapped")
+        self.assertEqual((self.d / "etc/release.env").read_text(), f"REVISION={self.base}\n")
+        self.assertEqual((self.notices()[-1]["event"], self.units()[-1]), ("fallo", "crm-cd-rollback"))
+        self.assertIn("rollback FAILED", self.out)
+        self.assertIn("observation: a CRM container restarted", self.mark())
         # Someone deployed in between (release.env.previous is not the base): mark and notice, no rollback.
         self.assertEqual(self.observed("0 TAMPER", "0 reinicios 1"), ["crm-cd-watch", "crm-cd-deploy"])
         self.assertIn("no automatic rollback: release.env.previous is not the base", self.mark())

@@ -13,6 +13,7 @@ RUN apt-get update -q \
       systemd-binfmt.service proc-sys-fs-binfmt_misc.automount proc-sys-fs-binfmt_misc.mount systemd-sysctl.service \
  && systemctl enable docker.service \
  && mkdir -p /etc/docker /srv/src \
+ && echo "anfitrión del ensayo de F1-20i: rehearse.sh solo corre si existe este archivo" > /etc/crm-rehearsal-host \
  && printf '{"bip": "10.213.0.1/24", "default-address-pools": [{"base": "10.214.0.0/16", "size": 24}]}\n' > /etc/docker/daemon.json
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
