@@ -1,4 +1,5 @@
-"""Comandos de sucursales (F2-44 y F2-45, E01-09): crear una y cambiar sus datos.
+"""Comandos de sucursales (F2-44 y F2-45, E01-09): crear una y cambiar sus datos. Y la zona
+horaria de la organización (F11-11), con el mismo criterio de zona.
 
 No comprueban permisos: `organizations` no importa `access`. Por eso no son API pública: solo
 los importa la API del módulo, que declara `branches.manage` (contrato de import-linter).
@@ -15,7 +16,7 @@ from uuid import UUID
 from django.db import IntegrityError, transaction
 
 from apps.audit.services import Entity, record
-from apps.organizations.models import Branch
+from apps.organizations.models import Branch, Organization
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
 from core.text import line, name
@@ -128,3 +129,25 @@ def update_branch(ctx: TenantContext, *, branch_id: UUID, **fields: Any) -> Bran
             branch.save(using=alias, update_fields=[*changes, "updated_at"])
             record(ctx, "branch.updated", Entity("branch", branch.pk, branch.code), changes)
     return branch
+
+
+def set_organization_timezone(ctx: TenantContext, value: Any) -> str:
+    """Cambia la zona horaria de la organización de `ctx` (nunca otra: `organizations` no tiene
+    RLS) y lo audita con el antes y el después. La misma zona no escribe ni audita."""
+    alias = require_scope(ctx)
+    if not isinstance(value, str):
+        raise ValueError("timezone: tiene que ser texto")
+    try:
+        zone = branch_timezone(value)
+    except ValueError as error:
+        raise ValueError(f"timezone: {error}") from None
+    with transaction.atomic(using=alias):  # savepoint: el cambio y su auditoría, o nada
+        rows = Organization.objects.using(alias).select_for_update(no_key=True)
+        organization = rows.get(pk=ctx.organization_id)
+        if organization.timezone != zone:
+            changes = {"timezone": [organization.timezone, zone]}
+            organization.timezone = zone
+            organization.save(using=alias, update_fields=["timezone"])
+            entity = Entity("organization", organization.pk, organization.slug)
+            record(ctx, "organization.timezone_changed", entity, changes)
+    return zone

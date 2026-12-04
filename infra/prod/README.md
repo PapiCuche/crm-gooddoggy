@@ -201,8 +201,8 @@ Qué vigila lo escribe el propietario en `/etc/crm/neighbor-watch` (de `root`, s
 
 Si el archivo falta, está mal escrito o tiene escritura ajena, bloquea `cd-preflight.sh` y, vigilando, pide la parada.
 
-- **Nada lo arranca solo en este PR:** sin unidad de systemd ni cron. Lo lanzará el agente de F1-20e junto a `deploy.sh`. En fase 0, el operador puede tenerlo en otro panel de tmux (`sudo infra/prod/neighbor-watch.sh`) y pararlo con Ctrl-C al terminar el despliegue.
-- **`deploy.sh` todavía no mira `cd-halted`** (lo hace F1-20e). Una vuelta atrás manual del propietario (`sudo infra/prod/deploy.sh --rollback`) funciona aunque la marca esté puesta. Solo necesita el lock del CRM y el común. La marca para al agente y a `cd-preflight.sh`, no a esa vuelta atrás: F1-20e tiene que mantenerlo así para `--rollback`. Solo la quita el propietario (ADR-048 §9).
+- **Quién lo arranca:** el agente de la fase 1 (F1-20e2), en su propia unidad (`crm-cd-watch`), antes que `deploy.sh`. En fase 0, el operador puede tenerlo en otro panel de tmux (`sudo infra/prod/neighbor-watch.sh`) y pararlo con Ctrl-C al terminar el despliegue.
+- **`deploy.sh` y `cd-halted` (F1-20e2):** con la marca no empieza un despliegue. Si aparece a mitad, para antes de `migrate` o antes de recrear el runtime, y después vuelve atrás. Cualquier fallo, vuelta atrás o interrupción desde el `pull` la deja. `--rollback` y `--migrate` no la miran. Solo la quita el propietario (ADR-048 §9) con `sudo infra/prod/deploy.sh --resume "<motivo>"`. Agente, avisos y runbook: [continuous-delivery.md](../../docs/runbooks/continuous-delivery.md), §8 a §14.
 
 ## Probar en local
 

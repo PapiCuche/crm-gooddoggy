@@ -5,6 +5,7 @@ from django.urls import path
 from apps.organizations.api import views
 
 urlpatterns = [
+    path("organization/", views.OrganizationSettingsView.as_view(), name="organization-settings"),
     path("branches/", views.BranchesView.as_view(), name="branches"),
     path("branches/<uuid:branch_id>/", views.BranchView.as_view(), name="branch"),
     path("teams/", views.TeamsView.as_view(), name="teams"),
