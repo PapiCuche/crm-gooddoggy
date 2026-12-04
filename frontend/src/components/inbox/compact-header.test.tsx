@@ -229,6 +229,15 @@ describe("pulido de la cabecera compacta (UX-INBOX-03c)", () => {
       expect(pressed(button(name).firstElementChild!), name).toBe(false); // su icono, dentro
     }
     expect(pressed(button("Más acciones de la conversación"))).toBe(false);
+    const [link, custom] = [document.createElement("a"), document.createElement("div")];
+    link.href = "#m1"; // un enlace del chat, pulsado en lo que lleva dentro
+    link.append(document.createElement("span"));
+    custom.setAttribute("role", "button");
+    panel.querySelector("header")!.append(link, custom);
+    expect(pressed(link.firstElementChild!)).toBe(false);
+    expect(pressed(custom)).toBe(false);
+    link.remove();
+    custom.remove();
     expect(pressed(box())).toBe(true); // el cuadro mismo, ni lo que no es botón
     expect(pressed(row)).toBe(true); // fuera del panel
     const picker = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
@@ -284,7 +293,7 @@ describe("pulido de la cabecera compacta (UX-INBOX-03c)", () => {
     search.remove();
   });
 
-  it("Android: si el teclado se cierra sin quitar el foco, se suelta el cuadro; girar o la barra no", async () => {
+  it("Android: si el teclado se va con el foco en el cuadro, vuelve la cabecera completa sin quitarlo", async () => {
     const viewport = Object.assign(new EventTarget(), { width: 390, height: 780, scale: 1 });
     vi.stubGlobal("visualViewport", viewport);
     serve();
@@ -303,20 +312,78 @@ describe("pulido de la cabecera compacta (UX-INBOX-03c)", () => {
     resize(390, 370); // el teclado crece un poco (emojis)
     resize(390, 500); // y vuelve: 130 px
     resize(390, 250, 2); // se amplía con los dedos: lo visible en CSS se reduce, en pantalla no
+    expect(panel.style.getPropertyValue("--keyboard-vh")).toBe("500px");
     resize(390, 500);
-    expect(box()).toHaveFocus();
     expect(panel).toHaveAttribute("data-composing");
-    resize(390, 521); // 151 px más que lo menor visto: el teclado se cerró
-    expect(box()).not.toHaveFocus();
-    await tick();
+    resize(390, 521); // 151 px más que lo menor visto: no queda teclado que tape
     expect(panel).not.toHaveAttribute("data-composing");
+    expect(box()).toHaveFocus(); // pudo ser un teclado flotante o uno físico: se sigue escribiendo
+    expect(fireEvent.mouseDown(button("Enviar"))).toBe(true); // sin compactar, lo de siempre
+    resize(390, 300); // vuelve (se toca el cuadro, o el flotante se acopla)
+    expect(panel).toHaveAttribute("data-composing");
+    resize(390, 521);
+    act(() => box().blur());
+    await tick();
     act(() => box().focus()); // otra vez: se mide desde aquí, no desde lo de antes
-    expect(box()).toHaveFocus();
-    pointer(false); // con ratón, cambiar el tamaño de la ventana no suelta nada
-    act(() => box().focus());
+    expect(panel).toHaveAttribute("data-composing");
+    pointer(false); // con ratón, cambiar el tamaño de la ventana no cambia nada
     resize(390, 300);
     resize(390, 780);
+    expect(panel).toHaveAttribute("data-composing");
     expect(box()).toHaveFocus();
+  });
+
+  it("Android: salir de la búsqueda de emojis o la pantalla dividida no sueltan el cuadro; un teclado flotante no le quita el foco", async () => {
+    const viewport = Object.assign(new EventTarget(), { width: 390, height: 780, scale: 1 });
+    vi.stubGlobal("visualViewport", viewport);
+    serve();
+    show();
+    const panel = await openChat();
+    const resize = (height: number) =>
+      act(() => void Object.assign(viewport, { height }).dispatchEvent(new Event("resize")));
+    act(() => box().focus());
+    resize(400); // el teclado
+    resize(230); // la búsqueda de emojis o GIF, más alta
+    resize(400); // se sale: crece 170 px, pero el teclado sigue (lejos de lo mayor)
+    resize(250); // la pantalla dividida encoge la ventana…
+    resize(560); // …y crece 310 px, con el teclado aún abierto
+    expect(panel).toHaveAttribute("data-composing");
+    expect(box()).toHaveFocus();
+    resize(780); // teclado flotante o físico: no tapa, y el foco sigue
+    expect(panel).not.toHaveAttribute("data-composing");
+    expect(box()).toHaveFocus();
+  });
+
+  it("tras el selector de archivos, en el teléfono el foco no vuelve solo al cuadro; con ratón, sí", async () => {
+    serve();
+    show();
+    const panel = await openChat();
+    const picker = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+    picker.mockClear(); // el mismo espía de la prueba anterior
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const choose = () =>
+      fireEvent.change(input, {
+        target: { files: [new File(["x"], "foto.png", { type: "image/png" })] },
+      });
+    const field = box();
+    act(() => field.focus());
+    expect(panel).toHaveAttribute("data-composing");
+    fireEvent.click(button("Adjuntar imagen o PDF"));
+    expect(picker).toHaveBeenCalledTimes(1);
+    expect(field).not.toHaveFocus(); // al volver, la página no se lo devuelve
+    await tick();
+    expect(panel).not.toHaveAttribute("data-composing");
+    choose();
+    await screen.findByText("foto.png");
+    expect(field).not.toHaveFocus(); // sin gesto el teclado no se abriría
+    pointer(false);
+    act(() => field.focus());
+    fireEvent.click(button("Adjuntar imagen o PDF"));
+    expect(field).toHaveFocus();
+    act(() => button("Adjuntar imagen o PDF").focus()); // con el teclado, el foco en el clip
+    choose();
+    expect(field).toHaveFocus(); // con ratón o teclado, se sigue con el pie de foto
+    picker.mockRestore();
   });
 
   it("con lo último a la vista, encoger el chat lo sigue: el desplazamiento al encoger no cuenta", async () => {

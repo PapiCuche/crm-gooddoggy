@@ -664,7 +664,7 @@ function ComposeBox({
         : null;
     setRefusal(refused && errors(`api.${refused}`));
     if (!refused) setFile(chosen);
-    box.current?.focus();
+    if (!coarse()) box.current?.focus(); // en un teléfono, sin gesto, el teclado no se abriría
   };
   const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (quick.onKey(event)) return; // con el selector abierto, Enter elige y no envía
@@ -872,7 +872,15 @@ function ComposeBox({
                 title={t("attach")}
                 disabled={closed}
                 aria-disabled={busy}
-                onClick={() => busy || picker.current?.click()}
+                onClick={() => {
+                  if (busy) return;
+                  // Táctil: se suelta el cuadro antes del selector. Si no, al volver la página le
+                  // devolvería el foco sin gesto: el teclado no se abre y la vista compacta (que
+                  // sigue con el foco en el redactor, también en el clip) volvería sin él. Se
+                  // escribe tocando el cuadro (UX-INBOX-03d).
+                  if (coarse()) box.current?.blur();
+                  picker.current?.click();
+                }}
               >
                 <Paperclip aria-hidden />
               </Button>
