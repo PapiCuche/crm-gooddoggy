@@ -8,6 +8,8 @@
 # volcado previo con postgres parado, un fallo de `up postgres redis`, `--migrate` y el lock que
 # comparte con el backup nocturno. F1-20f: el lock común del servidor (host-lock.sh, flock real): se crea
 # root 0755/0644, se tiene durante cada llamada a docker, bloquea sin esperar y falla cerrado.
+# F1-20e2: la marca de parada cd-halted (HALT_ON: el vigilante la pone durante esa llamada a docker), en
+# cada punto de parada; la deja cada fallo desde el pull y solo la quita --resume.
 # Uso: bash infra/prod/test-deploy.sh
 set -euo pipefail
 src=$(cd "$(dirname "$0")" && pwd)
@@ -32,6 +34,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 echo "$release ${args[*]}" >> "$CALLS"
+if [ -n "$HALT_ON" ] && [[ "${args[*]}" == "$HALT_ON"* ]]; then echo "vigilante: prueba" > "$CRM_DEPLOY_DIR/cd-halted"; fi
 # Cada llamada a docker, con el lock común tomado por quien la lanza (otro descriptor no lo consigue).
 if flock -n "$CRM_HOST_LOCK_DIR/lock" true 2> /dev/null; then echo "UNLOCKED ${args[*]}" >> "$CALLS"; fi
 fails() { [ -n "$release" ] && case $1 in *"$release"*) true ;; *) false ;; esac; }
@@ -93,7 +96,7 @@ release c > "$work/c.env"
 export CALLS="$work/calls" CRM_ENV_DIR="$work/etc" CRM_DEPLOY_DIR="$work/state" CRM_HEALTH_TIMEOUT=5
 export CRM_HOST_LOCK_DIR="$work/host" # no existe: el primer despliegue lo crea
 export PATH="$work/bin:$PATH" FAIL_RUN="" FAIL_READY="" FAIL_DUMP="" FAIL_SMOKE="" FAIL_ENTRY=0 KILL_ON_PULL="" KILL_ON_UP=""
-export FAIL_STORES=""
+export FAIL_STORES="" HALT_ON=""
 deploy() {
   : > "$CALLS"
   if "$work/infra/prod/deploy.sh" "$@" > "$work/out" 2>&1; then rc=0; else rc=$?; fi
@@ -132,6 +135,11 @@ rolled_back() { # rolled_back <contexto>: el release nuevo (c) falló y se volvi
   if [ -e "$work/etc/release.env.next" ] || [ -e "$work/state/lock" ]; then fail "$1: quedan restos"; fi
 }
 variant() { sed "$1" "$work/a.env" > "$work/v.env"; }
+halted_by() { # halted_by <texto>: la marca lo dice; después el propietario la quita con --resume
+  grep -q -- "$1" "$work/state/cd-halted" 2> /dev/null || fail "la marca no dice «$1»"
+  deploy --resume "revisado: prueba (F1-20e2)"
+  [ "$rc" = 0 ] && [ ! -e "$work/state/cd-halted" ] || fail "--resume no quitó la marca (exit $rc)"
+}
 
 # Negativas, antes de tocar nada.
 FAKE_UID=1000 refused "$work/a.env" "ejecútalo con sudo"
@@ -176,6 +184,7 @@ echo "CRM_DOMAIN=example.invalid" > "$work/etc/proxy.env"
 FAIL_READY=a deploy "$work/a.env"
 [ "$rc" = 2 ] || fail "primer despliegue roto: exit $rc, se esperaba 2"
 expect "ROLLBACK IMPOSIBLE"
+halted_by "deploy.sh: ROLLBACK"
 if [ -e "$work/etc/release.env" ] || [ -e "$work/etc/release.env.next" ] || [ -e "$work/state/lock" ]; then
   fail "primer despliegue roto: quedan restos"
 fi
@@ -245,6 +254,7 @@ FAIL_STORES=b deploy "$work/c.env"
 expect "postgres o redis no arrancan"
 if grep -q -e '^backup' -e 'run --rm' -e '^c up' "$CALLS"; then fail "siguió tras fallar postgres o redis"; fi
 state b a "postgres o redis rotos"
+halted_by "DESPLIEGUE FALLIDO: postgres o redis no arrancan"
 
 # --migrate (crm-migrate.timer): solo migrate de la versión en marcha, con el lock.
 deploy --migrate
@@ -289,23 +299,28 @@ FAIL_DUMP=b deploy "$work/c.env"
 expect "falló el volcado previo"
 if grep -q -e 'run --rm' -e '^c up' "$CALLS"; then fail "migró o arrancó tras un volcado roto"; fi
 state b a "volcado roto"
+halted_by "falló el volcado previo"
 
 # Cada fallo de la puerta con c vuelve solo a b, que vuelve a pasar la puerta entera.
 FAIL_READY=c deploy "$work/c.env"
 rolled_back "ready"
 grep -q "ROLLBACK OK" "$work/state/deploy.log" || fail "el registro no cuenta el rollback"
+halted_by ROLLBACK
 FAIL_SMOKE=c deploy "$work/c.env"
 rolled_back "smoke.sh"
 expect "smoke.sh falló"
+halted_by ROLLBACK
 FAIL_ENTRY=1 deploy "$work/c.env"
 rolled_back "entrada"
 expect "la entrada https://crm.example.invalid/login no responde 200"
+halted_by ROLLBACK
 
 # Si la vuelta atrás tampoco pasa la puerta: exit 2.
 FAIL_READY=cb deploy "$work/c.env"
 [ "$rc" = 2 ] || fail "rollback fallido: exit $rc, se esperaba 2"
 expect "ROLLBACK FALLIDO"
 state b a "rollback fallido"
+halted_by ROLLBACK
 
 # Una señal mientras la vuelta atrás levanta b: el stack queda a medias, así que el lock se queda.
 FAIL_READY=c KILL_ON_UP=b deploy "$work/c.env"
@@ -316,6 +331,7 @@ expect "INTERRUMPIDO"
 state b a "TERM en el rollback"
 rmdir "$work/state/lock"
 rm "$work/etc/release.env.next"
+halted_by ROLLBACK # la primera razón se queda: INTERRUMPIDO no la sobrescribe
 
 # migrate falla con c: para antes del up; ni rollback ni cambio de release.env.
 FAIL_RUN=c deploy "$work/c.env"
@@ -323,6 +339,7 @@ FAIL_RUN=c deploy "$work/c.env"
 expect "fallaron las migraciones"
 if grep -q '^c up' "$CALLS"; then fail "migrate roto tocó el runtime"; fi
 state b a "tras migrate roto"
+halted_by "fallaron las migraciones"
 
 # Idempotente: repetir b no pierde la versión anterior. Vuelta atrás manual: a actual, b anterior.
 deploy "$work/b.env"
@@ -331,6 +348,7 @@ state b a "repetir b"
 deploy --rollback
 [ "$rc" = 0 ] || fail "--rollback"
 state a b "tras --rollback"
+halted_by "ROLLBACK manual"
 
 # SIGHUP (sesión SSH perdida) no corta el despliegue.
 KILL_ON_PULL=HUP deploy "$work/c.env"
@@ -343,10 +361,58 @@ KILL_ON_PULL=TERM deploy "$work/b.env"
 [ -d "$work/state/lock" ] || fail "la señal quitó el lock"
 [ -f "$work/etc/release.env.next" ] || fail "la señal quitó release.env.next"
 grep -q "INTERRUMPIDO" "$work/state/deploy.log" || fail "el registro no cuenta la interrupción"
+grep -q "deploy.sh: INTERRUMPIDO" "$work/state/cd-halted" || fail "la interrupción no deja la marca"
 refused "$work/b.env" "hay otro despliegue o el backup nocturno en curso"
 [ -d "$work/state/lock" ] || fail "borró un lock ajeno"
 rmdir "$work/state/lock"
 rm "$work/etc/release.env.next"
+halted_by INTERRUMPIDO
+
+# F1-20e2: la marca que pone el vigilante a mitad (ADR-048 §8). Antes de migrate y antes de recrear el
+# runtime sale sin tocarlo; después, vuelve atrás por el camino de siempre. Nunca sobrescribe la marca.
+deploy "$work/b.env"
+state b c "b en marcha"
+stopped_at() { # stopped_at <llamada a docker en la que aparece la marca> <mensaje>
+  HALT_ON=$1 deploy "$work/c.env"
+  [ "$rc" = 1 ] || fail "parada en «$1»: exit $rc"
+  expect "$2"
+  if grep -q '^c up -d --wait' "$CALLS"; then fail "parada en «$1»: recreó el runtime"; fi
+  state b c "parada en «$1»"
+  if [ -e "$work/etc/release.env.next" ] || [ -e "$work/state/lock" ]; then fail "parada en «$1»: quedan restos"; fi
+  cp "$CALLS" "$work/stopped"
+  halted_by "vigilante: prueba"
+}
+stopped_at "pull --quiet" "PARADA por $work/state/cd-halted antes del volcado"
+if grep -q -e '^backup' -e 'run --rm' "$work/stopped"; then fail "volcó o migró con la marca"; fi
+stopped_at "up -d --no-recreate" "antes de migrate: no se ha migrado"
+if ! grep -q '^backup predeploy b' "$work/stopped" || grep -q 'run --rm' "$work/stopped"; then fail "parada antes de migrate"; fi
+stopped_at "run --rm --no-deps migrate" "tras migrate y antes de recrear el runtime"
+HALT_ON="up -d --wait" deploy "$work/c.env"
+if [ "$rc" != 1 ] || ! grep -q '^c up -d --wait' "$CALLS"; then fail "parada en la puerta: exit $rc"; fi
+expect "PARADA por $work/state/cd-halted durante la puerta de salud"
+expect "ROLLBACK OK"
+grep -q '^b exec -T backend python' "$CALLS" || fail "la vuelta atrás no pasó la puerta con la marca puesta"
+state b c "parada en la puerta"
+halted_by "vigilante: prueba"
+# Con la marca no empieza un despliegue; --rollback sí, y no la cambia.
+echo "motivo del propietario" > "$work/state/cd-halted"
+cp "$work/state/cd-halted" "$work/kept"
+refused "$work/c.env" "la línea está parada y no se despliega"
+deploy --rollback
+if [ "$rc" != 0 ] || ! cmp -s "$work/kept" "$work/state/cd-halted"; then fail "--rollback con la marca: exit $rc o la cambió"; fi
+state c b "--rollback con la marca"
+# --resume: solo un motivo de una línea con caracteres seguros; sin marca, no hace nada.
+for bad in "" "ab" "\$(id)" "a\`b\`c" $'dos\nlíneas' "con tildé" "$(printf 'x%.0s' $(seq 201))"; do
+  refused_args "uso: deploy.sh --resume" --resume "$bad"
+  cmp -s "$work/kept" "$work/state/cd-halted" || fail "--resume «$bad» tocó la marca"
+done
+refused_args "uso: deploy.sh --resume" --resume uno dos
+deploy --resume "ok del propietario, ticket #12"
+[ "$rc" = 0 ] && [ ! -e "$work/state/cd-halted" ] || fail "--resume válido"
+grep -q "REANUDA: el propietario quita $work/state/cd-halted (motivo del propietario); motivo: ok del propietario, ticket #12" \
+  "$work/state/deploy.log" || fail "--resume no queda en deploy.log"
+refused_args "no existe $work/state/cd-halted" --resume "otra vez"
+echo "ok   marca de parada: cada punto de parada, sin sobrescribirla, y solo --resume la quita"
 
 # El backup nocturno (backup.sh real, con docker, age y rclone falsos) y deploy.sh comparten el lock.
 mkdir -p "$work/backup-bin" "$work/sleep-bin"

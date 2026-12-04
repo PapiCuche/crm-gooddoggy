@@ -7350,6 +7350,56 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: ''
+  /api/v1/o/{org_slug}/organization/:
+    patch:
+      operationId: organization_settings_update
+      description: Cambia la zona horaria. La misma que ya tiene no escribe ni audita.
+      parameters:
+      - in: path
+        name: org_slug
+        schema:
+          type: string
+        required: true
+      tags:
+      - organization
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedOrganizationSettingsRequest'
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationSettings'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
   /api/v1/o/{org_slug}/permissions/:
     get:
       operationId: permissions_list
@@ -16880,6 +16930,15 @@ components:
       required:
       - amount
       - version
+    OrganizationSettings:
+      type: object
+      properties:
+        timezone:
+          type: string
+          description: 'Zona horaria IANA de la organización: el horario de las automatizaciones.'
+          maxLength: 64
+      required:
+      - timezone
     OrganizationSummary:
       type: object
       properties:
@@ -17703,6 +17762,14 @@ components:
           description: La que se leyó; si no, 409.
       required:
       - version
+    PatchedOrganizationSettingsRequest:
+      type: object
+      properties:
+        timezone:
+          type: string
+          minLength: 1
+          description: 'Zona horaria IANA de la organización: el horario de las automatizaciones.'
+          maxLength: 64
     PatchedPipelineUpdateRequest:
       type: object
       properties:

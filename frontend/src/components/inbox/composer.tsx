@@ -90,8 +90,9 @@ const DROP_FILE_ON: ApiErrorKey[] = [
   "MEDIA_NOT_SUPPORTED_BY_CHANNEL",
 ];
 // `draft`: la clave del borrador al enviar; los callbacks corren aunque el cuadro ya no esté montado.
-// `press`: el id del toque (UX-INBOX-06f).
-type Outgoing = SendMessageRequest & { file?: File; draft: string; press: string };
+// `press`: el id del toque (UX-INBOX-06f); `retry`: repite un intento que ya salió (#1204). Ni la
+// clave, ni el toque ni `retry` van a la API.
+type Outgoing = SendMessageRequest & { file?: File; draft: string; press: string; retry?: boolean };
 // UX-INBOX-06f: un envío pulsado sin conexión sale al volver la red solo en los 5 min siguientes al
 // toque, medidos con el reloj de pared (`Date.now()` sigue contando con la pestaña o el equipo
 // dormidos; si el reloj retrocede, no se fía). Caducado o cancelado, se rechaza sin pedir nada.
@@ -153,6 +154,9 @@ const outgoingId = ({ state }: Sending) =>
   (state.variables as Partial<Outgoing> | undefined)?.client_message_id ?? null;
 export const pausedId = (sending: Sending) =>
   sending.state.isPaused && sending.state.status === "pending" ? outgoingId(sending) : null;
+// El de un reintento de algo que ya salió (#1204): su burbuja no dice «aún no se envió» a secas.
+export const retriedId = (sending: Sending) =>
+  (sending.state.variables as Partial<Outgoing> | undefined)?.retry ? pausedId(sending) : null;
 
 // UX-INBOX-06c: releer la primera página conserva las burbujas `pending-…` de esta conversación
 // salvo la que ya trae el servidor (mismo `client_message_id`, que la API da en lo saliente y en las
@@ -373,7 +377,26 @@ function ComposeBox({
   const sentFile = useRef<File | null>(null); // el archivo del último intento de este cuadro
   const [problem, setProblem] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
-  const [file, setFile] = useState<File | null>(null);
+  const [own, setFile] = useState<File | null>(null);
+  // #1204: el cuadro remontado muestra el archivo de su toque retenido, que vive en la mutación; al
+  // soltarse vuelve al cuadro. Si sale, deja de verse (como el de un envío en curso al volver).
+  const live = useMutationState({
+    filters: { status: "pending" },
+    select: ({ state }) => state.variables as Outgoing | undefined,
+  }).find((sending) => held && sending?.draft === draft && sending.press === held.id)?.file;
+  const file = own ?? live ?? null;
+  // Soltado con el cuadro desmontado: el borrador lo guardó; pasa al cuadro y se quita de allí.
+  const stashed = useDraftsValue((all) => all.get(draft).file ?? null);
+  const [taken, setTaken] = useState<File | null>(null);
+  if (stashed !== taken) {
+    setTaken(stashed); // y al quitarse del borrador, tampoco queda aquí
+    if (stashed) setFile(stashed);
+  }
+  useEffect(() => {
+    if (!stashed) return;
+    sentFile.current = stashed; // el mismo archivo: el siguiente toque reutiliza el id
+    drafts.update(draft, () => ({ file: null }));
+  }, [stashed, drafts, draft]);
   const [refusal, setRefusal] = useState<string | null>(null); // el archivo elegido no se adjuntó
   // UX-INBOX-04c: el primer «Enviar» tras un archivo dudoso; vale solo para ese texto y ese archivo.
   // Atado a su intento: armado para otro dudoso anterior no confirma el de ahora.
@@ -439,17 +462,27 @@ function ComposeBox({
   // Devuelve un toque que no salió (caducado o cancelado): el texto y el archivo siguen en el cuadro y
   // el intento conserva su id; no es «dudoso», no hubo petición. Solo el toque vigente y sin salir.
   // Un reintento de algo que ya salió no dice «no se envió nada»: lo anterior pudo llegar. El aviso
-  // queda en el borrador (se ve al volver); el archivo solo sigue si el cuadro sigue montado.
-  const release = (at: string, id: string, why: "expired" | "cancelled") => {
+  // queda en el borrador (se ve al volver). El archivo vuelve a este cuadro o, desmontado, al
+  // borrador (#1204). Si el reloj retrocedió no se habla de 5 minutos. Ya salida, no se cancela.
+  const release = (at: string, id: string, why: "expired" | "cancelled", attached: File | null) => {
     const { press: current, attempt } = drafts.get(at);
-    if (current?.id !== id || current.started) return;
-    const kept = String(file !== null && box.current !== null);
-    const notice = t(`held.${why}`, {
+    if (current?.id !== id) return;
+    if (current.started) {
+      if (why === "cancelled") drafts.update(at, () => ({ notice: t("held.left") }));
+      return;
+    }
+    const reason = why === "expired" && Date.now() < current.since ? "clock" : why;
+    const notice = t(`held.${reason}`, {
       note: String(note),
-      file: kept,
+      file: String(attached !== null),
       retry: String(!!current.retry),
     });
-    drafts.update(at, () => ({ sending: false, press: null, notice }));
+    const stash = box.current ? {} : { file: attached }; // desmontado: lo guarda el borrador
+    drafts.update(at, () => ({ sending: false, press: null, notice, ...stash }));
+    if (box.current && attached) {
+      setFile(attached);
+      sentFile.current = attached;
+    }
     const mine = `pending-${attempt?.id}`;
     client.setQueryData<Pages>(key, (data) =>
       edit(data, (rows) => rows.filter((row) => row.id !== mine)),
@@ -459,7 +492,7 @@ function ComposeBox({
     setNow(at);
     if (!held || fresh(held.since, at)) return;
     const focus = document.activeElement;
-    release(draft, held.id, "expired");
+    release(draft, held.id, "expired", file);
     // Con el foco en «Cancelar» (que se va) o en ninguna parte, vuelve al cuadro, como al cancelar.
     if (focus === document.body || box.current?.form?.contains(focus)) box.current?.focus();
   });
@@ -501,10 +534,10 @@ function ComposeBox({
             )
           : conversationMessagesSend(slug, conversation.id, request, options);
     },
-    // Un toque viejo que vuelve tras cancelarse no suelta el candado de otro más nuevo.
+    // Al terminar, suelta su candado y «Ya salió» (#1204); un toque viejo no toca uno más nuevo.
     onSettled: (_done, _error, request) =>
       drafts.update(request.draft, ({ press }) =>
-        press?.id === request.press ? { sending: false, press: null } : {},
+        press?.id === request.press ? { sending: false, press: null, notice: null } : {},
       ),
     onMutate: async (request) => {
       await client.cancelQueries({ queryKey: key });
@@ -546,7 +579,8 @@ function ComposeBox({
       if (!document.activeElement?.closest("dialog[open]")) box.current?.focus();
     },
     onError: (error, request) => {
-      if (error === GONE) return release(request.draft, request.press, "expired"); // nada salió
+      if (error === GONE)
+        return release(request.draft, request.press, "expired", request.file ?? null);
       client.setQueryData<Pages>(key, (data) =>
         edit(data, (rows) =>
           rows.filter(({ id }) => id !== `pending-${request.client_message_id}`),
@@ -617,7 +651,7 @@ function ComposeBox({
     const pressed = { id: uuid(), since: Date.now(), retry: !!tried.sent };
     drafts.update(draft, () => ({ attempt: tried, sending: true, press: pressed, notice: null }));
     const request = { client_message_id: tried.id, body: text, draft, press: pressed.id };
-    send.mutate({ ...request, file: file ?? undefined });
+    send.mutate({ ...request, retry: pressed.retry, file: file ?? undefined });
   };
   // Solo JPEG, PNG o PDF dentro de su tope; si no, se explica y el archivo no queda adjunto.
   const pick = (chosen: File | undefined) => {
@@ -870,7 +904,7 @@ function ComposeBox({
             className="border-border h-11 border"
             aria-label={t("held.cancelLabel", { note: String(note) })}
             onClick={() => {
-              release(draft, held.id, "cancelled");
+              release(draft, held.id, "cancelled", file);
               box.current?.focus();
             }}
           >

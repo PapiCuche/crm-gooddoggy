@@ -18,6 +18,8 @@ type Attempt = { id: string; first: string; media: boolean; unsure?: boolean; se
 // El toque de «Enviar» en curso (UX-INBOX-06f): `since`, su hora de reloj (`Date.now()`); `started`,
 // la petición ya salió y desde ahí no se cancela ni caduca; `retry`, repite un intento que ya salió.
 // `notice`: por qué se soltó el último (caducado o cancelado), aunque el cuadro no estuviera abierto.
+// `file`: el archivo de un toque soltado con su cuadro desmontado; el cuadro lo recoge al montarse y
+// lo quita de aquí (#1204). Solo en memoria, como todo el borrador.
 export type Press = { id: string; since: number; started?: boolean; retry?: boolean };
 export type Draft = {
   text: string;
@@ -25,6 +27,7 @@ export type Draft = {
   sending: boolean;
   press?: Press | null;
   notice?: string | null;
+  file?: File | null;
 };
 const EMPTY: Draft = { text: "", attempt: null, sending: false };
 const MODES: readonly Mode[] = ["reply", "note"];
