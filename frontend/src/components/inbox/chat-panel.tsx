@@ -163,8 +163,8 @@ export function ChatPanel({
   const content = useRef<HTMLDivElement>(null); // lo que se desplaza: su alto lo vigila un observador
   const height = useRef(0); // `scrollHeight` tras la última colocación
   const panel = useRef<HTMLDivElement>(null);
-  useKeyboardHeight(panel, scroller);
-  const [composing, release] = useComposing(panel); // UX-INBOX-03b: lo compacto existe solo entonces
+  const [composing, release, shut] = useComposing(panel); // UX-INBOX-03b: lo compacto, solo entonces
+  useKeyboardHeight(panel, scroller, shut);
   const human = useHumanRequest(conversation, composing); // con `conversations.view`, como ver el chat
   const refresh = useRef<HTMLButtonElement>(null);
   const kept = useRef<{ rest: number; pages: number } | null>(null); // al pedir los anteriores
