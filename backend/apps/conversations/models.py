@@ -4,6 +4,7 @@ marca borrada, una conversación se cierra o se archiva, el historial de asignac
 y un mensaje no se reescribe salvo el estado de entrega, que solo avanza."""
 
 import datetime as dt
+from typing import Any
 
 from django.conf import settings
 from django.contrib.postgres.constraints import ExclusionConstraint
@@ -122,6 +123,11 @@ class Origin(models.TextChoices):  # de dónde entró el mensaje al CRM (ADR-032
 
 PHONE_ALERTS = ("CONTACT_BLOCKED", "CONSENT_REVOKED")  # un eco a un cliente bloqueado o de baja
 OUTSIDE = ("PHONE_APP", "HISTORY")  # lo que no escribió el CRM: puede no entenderse (UNSUPPORTED)
+EDITS_MAX = 21  # F7-13h: el historial de un mensaje del teléfono, 20 ediciones y la eliminación
+
+
+def _edits(function: str, output: models.Field[Any, Any]) -> models.Func:
+    return models.Func("edits", function=function, output_field=output)
 
 
 class MessageType(models.TextChoices):
@@ -753,6 +759,11 @@ class Message(TenantModel):
     # F7b-05c (ADR-035 §6): la ficha aleatoria (128 bits, `secrets`) que un envío de Instagram o
     # Messenger lleva en `message.metadata`; su eco la devuelve. Nunca el id ni datos del mensaje.
     echo_token = models.CharField(max_length=32, null=True, blank=True)  # noqa: DJ001
+    # F7-13h: lo editado o eliminado desde el teléfono (hora del canal) y el historial del propio
+    # mensaje: `[{id, action, at, body}]`, el cuerpo que cada cambio sustituyó (disparador `0076`).
+    edited_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    edits = models.JSONField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -803,8 +814,26 @@ class Message(TenantModel):
             models.CheckConstraint(  # «no soportado» y los medios solo los escribe un cliente;
                 condition=~models.Q(message_type__in=INBOUND_ONLY)  # lo del teléfono o del
                 | models.Q(direction="INBOUND")  # historial, «no soportado» también saliente
-                | models.Q(message_type="UNSUPPORTED", origin__in=OUTSIDE),
+                | models.Q(message_type="UNSUPPORTED", origin__in=OUTSIDE)  # y el video del
+                | models.Q(message_type="VIDEO", origin="PHONE_APP"),  # teléfono (F7-13h)
                 name="messages_unsupported_ck",
+            ),
+            models.CheckConstraint(  # solo un mensaje del teléfono se edita o se elimina
+                condition=models.Q(
+                    edited_at__isnull=True, revoked_at__isnull=True, edits__isnull=True
+                )
+                | (
+                    models.Q(origin="PHONE_APP")
+                    & models.Q(
+                        models.lookups.Exact(_edits("jsonb_typeof", models.TextField()), "array")
+                    )
+                    & models.Q(
+                        LessThanOrEqual(
+                            _edits("jsonb_array_length", models.IntegerField()), EDITS_MAX
+                        )
+                    )
+                ),
+                name="messages_phone_change_ck",
             ),
             models.CheckConstraint(  # la app del teléfono nunca es el CRM; un eco es suyo y sale
                 condition=models.Q(origin__in=Origin.values)
@@ -880,7 +909,8 @@ class Message(TenantModel):
                     models.Q(file_id__isnull=True)
                     & ~models.Q(message_type="DOCUMENT")
                     & ~models.Q(direction="OUTBOUND", message_type="IMAGE")
-                ),
+                )  # F7-13h: la imagen del teléfono va en su adjunto, sin archivo propio
+                | models.Q(file_id__isnull=True, origin="PHONE_APP", message_type="IMAGE"),
                 name="messages_file_ck",
             ),
         ]

@@ -88,6 +88,16 @@ export interface Message {
   read_at: string | null;
   /** @nullable */
   failed_at: string | null;
-  /** El medio de un mensaje entrante; `null` si no tiene. */
+  /**
+   * Solo lo enviado desde el teléfono: cuándo se editó allí.
+   * @nullable
+   */
+  edited_at: string | null;
+  /**
+   * Solo lo enviado desde el teléfono: cuándo se eliminó allí (`body` es entonces una frase fija y el medio ya no se sirve).
+   * @nullable
+   */
+  revoked_at: string | null;
+  /** El medio de un mensaje entrante o enviado desde el teléfono; `null` si no tiene. */
   readonly attachment: MessageAttachment | null;
 }

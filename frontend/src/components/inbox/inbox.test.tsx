@@ -251,6 +251,34 @@ describe("Inbox, lista (F6-03)", () => {
     expect(li("Hola")).not.toHaveTextContent("sender."); // un remitente desconocido, sin clave cruda
   });
 
+  it("lo editado o eliminado en el teléfono lo dice, y lo eliminado no enseña nada (F7-13h)", async () => {
+    const phone = {
+      direction: "OUTBOUND",
+      sender_type: "BUSINESS_APP",
+      origin: "PHONE_APP",
+    } as const;
+    const at = { edited_at: "2026-11-04T15:31:00Z" };
+    const file = { id: "a1", status: "DONE", mime_type: "image/jpeg", size_bytes: 9 } as const;
+    const attachment = { ...file, kind: "IMAGE", scan_status: "CLEAN", available: true } as const;
+    serve({
+      [LIST]: page([rosa]),
+      [MESSAGES("1")]: page([
+        message("m1", { ...phone, ...at, body: "Mejor el martes" }),
+        message("m2", { ...phone, ...at, revoked_at: at.edited_at, body: "Lo que se borró" }),
+        message("m3", { ...phone, message_type: "IMAGE", attachment, revoked_at: at.edited_at }),
+      ]),
+    });
+    show();
+    await open(/Rosa Díaz/);
+    expect(await screen.findByText("Mejor el martes")).toBeInTheDocument();
+    expect(screen.getByText("Mejor el martes").closest("li")).toHaveTextContent("Editado");
+    const gone = screen.getAllByText("Eliminado desde el teléfono");
+    expect(gone).toHaveLength(2);
+    expect(screen.queryByText("Lo que se borró")).toBeNull(); // nunca el cuerpo de antes
+    for (const row of gone) expect(row.closest("li")).not.toHaveTextContent(/Editado|Imagen/);
+    expect(screen.queryByRole("link")).toBeNull(); // ni el archivo
+  });
+
   it("un medio muestra su clase, la frase fija como texto y su archivo sin pintarlo", async () => {
     const file = {
       id: "a1",

@@ -28,9 +28,12 @@ from apps.files.models import File
 # en `CLEAN` (D-F7-04; F7-15: ni `PENDING`, ni `INFECTED`, ni `ERROR`) y un tipo del mapa canónico
 # (el de los magic bytes).
 SERVABLE = Q(purpose="message-media", scan_status="CLEAN", mime_type__in=EXTENSIONS)
-# El adjunto que se puede servir: `DONE` y de un mensaje **entrante** (lo saliente y las notas no,
-# aunque alguien lo dejara en la base). La misma regla para la lista (`available`) y la URL.
-SERVED = Q(download_status="DONE", message__direction="INBOUND")
+# El adjunto que se puede servir: `DONE` y de un mensaje **entrante** o enviado desde la app del
+# teléfono (F7-13h) y no eliminado allí (lo del CRM y las notas no, aunque alguien lo dejara en la
+# base). La misma regla para la lista (`available`) y la URL.
+SERVED = Q(download_status="DONE", message__revoked_at__isnull=True) & (
+    Q(message__direction="INBOUND") | Q(message__origin="PHONE_APP")
+)
 # Sin responder (F6-09): abierta (ni `RESOLVED` ni `CLOSED`) y lo último lo dijo el cliente. Una
 # nota interna no cuenta (no toca `last_message_direction`). F7b-14: una respuesta cuenta solo si
 # no terminó `FAILED` (`PROVIDER_UNKNOWN` sí cuenta: pudo salir); si ninguna desde el último

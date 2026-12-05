@@ -200,16 +200,14 @@ def test_only_a_pending_or_open_thread_moves_to_waiting_customer(
 # --- Lo que espera y lo que no se entiende ------------------------------------------------------
 
 
-def test_an_echo_without_phone_or_of_a_later_type_waits_with_its_payload_and_writes_nothing(
+def test_an_echo_without_phone_waits_with_its_payload_and_writes_nothing(
     crm: SimpleNamespace, migrator: DB, caplog: pytest.LogCaptureFixture
 ) -> None:
     coex(crm.a)
     caplog.set_level(logging.INFO)
-    later = [sim.echo(kind, wamid=f"wamid.{kind}") for kind in ("image", "video", "document")]
-    later += [sim.echo(kind, wamid=f"wamid.{kind}") for kind in ("edit", "revoke")]
     empty = sim.echo(to="", wamid="wamid.EMPTY")
-    assert run(sim.echo(to=None), empty, *later) == {"FAILED": 7}
-    for row in rows(migrator).values():  # esperan 6 h sin gastar intentos (F7-13h, identidad)
+    assert run(sim.echo(to=None), empty) == {"FAILED": 2}
+    for row in rows(migrator).values():  # esperan 6 h sin gastar intentos (la identidad, #1344)
         assert (row["status"], row["attempts"], row["payload"] is not None) == ("FAILED", 0, True)
     assert migrator.execute("SELECT count(*) FROM webhook_failures").fetchone() == (0,)
     assert migrator.execute(COUNTS).fetchone()[0] == 0  # type: ignore[index]
@@ -443,9 +441,10 @@ def test_the_database_refuses_a_phone_message_shape_the_crm_could_not_write(
     for constraint, shapes in refused.items():
         for shape in shapes:
             assert insert(org, convo, **shape) == constraint, shape
-    with tenant_scope(ctx(org)), pytest.raises(ProgrammingError):  # nadie las reescribe
-        with transaction.atomic(), connection.cursor() as cursor:
-            cursor.execute("UPDATE messages SET origin = 'PHONE_APP', phone_alert = NULL")
+    for column in ("origin", "phone_alert", "sender_type"):  # nadie las reescribe, una a una
+        with tenant_scope(ctx(org)), pytest.raises(ProgrammingError):
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute(f"UPDATE messages SET {column} = NULL")  # noqa: S608
 
 
 def test_the_checks_are_validated_and_the_column_widened(migrator: DB) -> None:
@@ -457,3 +456,60 @@ def test_the_checks_are_validated_and_the_column_widened(migrator: DB) -> None:
     assert migrator.execute(f"{column} 'messages' AND column_name = 'sender_type'").fetchone() == (
         16,
     )
+
+
+# --- Huecos de la revisión de #1345 (F7-13h) -----------------------------------------------------
+
+
+def test_another_integrity_error_is_raised_not_taken_for_the_same_id(
+    talk: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Solo el índice único devuelve el mensaje guardado: otra regla rota no se calla."""
+    org, other = talk.crm.a, coex(talk.crm.a, "100000000000006", "100000000000005")
+    real = commands._open
+    monkeypatch.setattr(commands, "_open", lambda *a, **k: real(a[0], a[1], a[2], other))
+    with tenant_scope(webhook(org)) as scope, pytest.raises(IntegrityError):
+        commands.record_echo(  # la conversación de otra cuenta: la FK compuesta lo impide
+            scope, contact_id=talk.conversation.contact_id, channel_account_id=talk.account,
+            external_message_id=WAMID, body="x", message_type="TEXT", provider_at=None, alert=None,
+        )  # fmt: skip
+
+
+def test_only_a_sending_crm_message_of_this_account_delays_an_echo(talk: SimpleNamespace) -> None:
+    org = talk.crm.a
+    other = coex(org, "100000000000006", "100000000000005")
+    with tenant_scope(ctx(org)) as scope:
+        elsewhere, _ = commands.open_conversation(
+            scope, contact_id=talk.conversation.contact_id, channel_account_id=other
+        )
+    sending(org, elsewhere)  # el mismo cliente, `SENDING` en otra cuenta de la organización
+    queued = sending(org, talk.conversation)
+    with tenant_scope(ctx(org)):  # y en esta, uno aún en cola: no ha salido, no hay carrera
+        Message.objects.filter(pk=queued.pk).update(delivery_status="QUEUED")
+    assert run(echo()) == {"PROCESSED": 1}
+
+
+def test_two_echoes_at_once_to_a_new_number_make_one_contact_and_one_thread(
+    crm: SimpleNamespace,
+) -> None:
+    account, start, outcome = coex(crm.a), threading.Barrier(2), []
+
+    def work(wamid: str) -> None:
+        try:
+            with tenant_scope(webhook(crm.a)) as scope:
+                found = ChannelAccount.objects.get(pk=account)
+                start.wait(timeout=10)
+                outcome.append(inbound.receive_echo(scope, found, echo(wamid), race=True))
+        except Exception as error:  # noqa: BLE001 — lo comprueba el test
+            outcome.append(type(error).__name__)
+        finally:
+            connection.close()
+
+    threads = [threading.Thread(target=work, args=(f"wamid.T{n}",)) for n in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert outcome == [None, None], outcome
+    found = chat(crm.a)
+    assert (len(found.contacts), len(found.conversations), len(found.messages)) == (1, 1, 2)

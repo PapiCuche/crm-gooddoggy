@@ -70,7 +70,7 @@ LABELS = {  # lo que ve el chat de lo que aún no se entiende: una frase fija, n
     "interactive": "Respuesta interactiva recibida", "button": "Respuesta interactiva recibida",
 }  # fmt: skip
 GENERIC = "Mensaje no soportado"
-ECHO_LATER = frozenset(("image", "video", "document", "edit", "revoke"))  # F7-13h (#745)
+PHONE_DOCUMENT = "Documento enviado desde el teléfono"  # hasta que haya antivirus (D-F7-04)
 SOCIAL_LABELS = {  # `attachments[].type` de Instagram y Messenger [S7] [S18]
     "image": "Imagen recibida", "audio": "Audio recibido", "video": "Video recibido",
     "file": "Archivo recibido", "share": "Publicación compartida",
@@ -278,25 +278,68 @@ def receive(ctx: TenantContext, account: ChannelAccount, message: dict[str, Any]
     return None
 
 
+def _when(echo: dict[str, Any]) -> dt.datetime | None:
+    stamp = echo.get("timestamp")  # texto en los ejemplos de Meta, entero en sus tablas
+    return instant(str(stamp) if isinstance(stamp, int) and not isinstance(stamp, bool) else stamp)
+
+
+def _said(found: Any) -> str | None:
+    """El texto o el pie de foto de un eco (o de lo que trae un `edit`), si se puede mostrar."""
+    kind = found.get("type") if isinstance(found, dict) else None
+    inner = found.get(kind) if isinstance(kind, str) else None
+    raw = inner.get("body" if kind == "text" else "caption") if isinstance(inner, dict) else None
+    text = clean_text(raw) if isinstance(raw, str) else ""
+    return text if visible(text) and shows_all(text) else None
+
+
+def _change(
+    ctx: TenantContext, account: ChannelAccount, echo: dict[str, Any], kind: str, *, race: bool
+) -> str | None:
+    """Un `edit` o `revoke` del teléfono (F7-13h): solo sobre un mensaje de esta cuenta. Uno que
+    aún no está (el eco original puede esperar la carrera) espera mientras dura `race`."""
+    change: dict[str, Any] = found if isinstance(found := echo.get(kind), dict) else {}
+    target = change.get("original_message_id")
+    if not isinstance(target, str):
+        reason: str | None = "BAD_CHANGE"
+    else:
+        new = _said(change.get("message")) if kind == "edit" else None
+        reason = commands.change_echo(
+            ctx, channel_account_id=account.pk, external_message_id=target, change_id=echo["id"],
+            action=kind, text=new, provider_at=_when(echo),
+        )  # fmt: skip
+    if reason == "UNKNOWN_MESSAGE" and race:
+        raise Deferred("MESSAGE_NOT_FOUND")
+    if reason is not None:  # la métrica: la cuenta, la acción y el motivo
+        logger.info("meta.webhook.echo_change_ignored", channel_account_id=str(account.pk),
+                    action=kind, reason=reason)  # fmt: skip
+    return reason
+
+
 def receive_echo(
     ctx: TenantContext, account: ChannelAccount, echo: dict[str, Any], *, race: bool
 ) -> str | None:
     """Un eco de la app del teléfono ya enrutado (ADR-032 §4, F7-13g): `None` si quedó registrado
-    (o ya estaba) o `BAD_PHONE`. `Deferred` si espera: F7-13h (`ECHO_LATER`), sin teléfono (#1344)
-    o, con `race`, un envío del CRM a ese teléfono en esta cuenta que sigue `SENDING`."""
+    (o ya estaba) o el motivo para ignorarlo. `Deferred` si espera: sin teléfono (#1344) o, con
+    `race`, un envío del CRM a ese teléfono en esta cuenta que sigue `SENDING`. F7-13h: imagen y
+    video con su adjunto (flujo de F7-09a, antivirus); documento, `UNSUPPORTED` con frase fija;
+    `edit` y `revoke`, `_change`."""
     alias = require_scope(ctx)
     kind, external, to = echo.get("type"), echo["id"], echo.get("to")
-    if kind in ECHO_LATER:
-        raise Deferred("NO_PROCESSOR")
+    if kind in ("edit", "revoke"):
+        return _change(ctx, account, echo, kind, race=race)
     if to in (None, ""):  # se cuenta, sin quién ni qué; el ítem no se pierde
         logger.info("meta.webhook.echo_no_phone", channel_account_id=str(account.pk))
         raise Deferred("NO_PROCESSOR")
     if (phone := normalize_phone(to)) is None:
         return "BAD_PHONE"
-    text = echo.get("text") if kind == "text" else None
-    raw = text.get("body") if isinstance(text, dict) else None
-    body = clean_text(raw) if isinstance(raw, str) else ""
-    shown = visible(body) and shows_all(body)
+    said = _said(echo)
+    found = media.found(kind, echo) if kind in ("image", "video") else None
+    body, message_type = (said, MessageType.TEXT) if kind == "text" and said else (
+        GENERIC, MessageType.UNSUPPORTED)  # fmt: skip
+    if found is not None:
+        body, message_type = said or commands.PHONE_LABELS[found[0]], MessageType(found[0])
+    elif kind == "document":
+        body = PHONE_DOCUMENT
     mine = Message.objects.using(alias).filter(channel_account_id=account.pk)
     if mine.filter(external_message_id=external).exists():
         return None  # repetido, o el eco de un envío del propio CRM: nada que escribir
@@ -313,12 +356,10 @@ def receive_echo(
     channel = policy.CONSENT_CHANNELS[account.platform]
     if alert is None and is_revoked(contact.pk, channel, "ALL_PROACTIVE", alias=alias):
         alert = "CONSENT_REVOKED"
-    stamp = echo.get("timestamp")  # texto en los ejemplos de Meta, entero en sus tablas
-    stamp = str(stamp) if isinstance(stamp, int) and not isinstance(stamp, bool) else stamp
     _, created = commands.record_echo(
         ctx, contact_id=contact.pk, channel_account_id=account.pk, external_message_id=external,
-        body=body if shown else GENERIC, message_type=MessageType.TEXT if shown else
-        MessageType.UNSUPPORTED, provider_at=instant(stamp), alert=alert,
+        body=body, message_type=message_type, provider_at=_when(echo), alert=alert,
+        attachment=found,
     )  # fmt: skip
     if created:  # la métrica: solo la cuenta y el aviso
         logger.info("meta.webhook.echo", channel_account_id=str(account.pk), alert=alert)

@@ -16204,12 +16204,24 @@ components:
           type: string
           format: date-time
           nullable: true
+        edited_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 'Solo lo enviado desde el teléfono: cuándo se editó allí.'
+        revoked_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 'Solo lo enviado desde el teléfono: cuándo se eliminó allí
+            (`body` es entonces una frase fija y el medio ya no se sirve).'
         attachment:
           allOf:
           - $ref: '#/components/schemas/MessageAttachment'
           nullable: true
           readOnly: true
-          description: El medio de un mensaje entrante; `null` si no tiene.
+          description: El medio de un mensaje entrante o enviado desde el teléfono;
+            `null` si no tiene.
       required:
       - attachment
       - body
@@ -16219,6 +16231,7 @@ components:
       - delivery_status
       - direction
       - dispatch_attempts
+      - edited_at
       - failed_at
       - id
       - message_type
@@ -16227,6 +16240,7 @@ components:
       - provider_error_code
       - provider_error_detail
       - read_at
+      - revoked_at
       - sender_type
       - sender_user_id
       - sent_at

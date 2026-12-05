@@ -562,8 +562,11 @@ function Bubble({
   // cuerpo, si llega, es una frase fija del servidor («Imagen recibida»), nunca el contenido. Un
   // tipo que esta pantalla no conoce es «no soportado», nunca un texto.
   const type = message.message_type;
-  const media = !note && Object.hasOwn(MEDIA, type) ? type : null;
-  const unsupported = !note && !media && type !== "TEXT";
+  // F7-13h: lo eliminado en el teléfono es solo una frase fija de esta pantalla: ni su cuerpo ni
+  // su medio. Lo editado allí lo dice junto a la hora.
+  const revoked = Boolean(message.revoked_at);
+  const media = !note && !revoked && Object.hasOwn(MEDIA, type) ? type : null;
+  const unsupported = !note && !media && !revoked && type !== "TEXT";
   const outbound = message.direction === "OUTBOUND";
   // F7-13g: lo enviado desde el teléfono a un cliente bloqueado o de baja; un valor desconocido, nada.
   const alert = PHONE_ALERTS.find((known) => known === message.phone_alert);
@@ -640,7 +643,9 @@ function Bubble({
           {label}
         </p>
       ) : null}
-      {message.body === null ? (
+      {revoked ? (
+        <p className="text-muted text-sm italic">{t("revoked")}</p>
+      ) : message.body === null ? (
         unsupported || media ? null : (
           <p className="text-muted text-sm italic">{t("bodyHidden")}</p>
         )
@@ -660,6 +665,7 @@ function Bubble({
         <time dateTime={message.created_at}>
           {format.dateTime(new Date(message.created_at), WHEN)}
         </time>
+        {message.edited_at && !revoked ? <span>{t("edited")}</span> : null}
         {paused ? (
           <span className="inline-flex items-center gap-1 [&_svg]:size-3.5">
             <WifiOff aria-hidden />
