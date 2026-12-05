@@ -262,9 +262,7 @@ def test_a_confirmed_disconnect_disconnects_without_deregistering_and_tells_the_
     assert len(django_mail.outbox) == 1 and state(world.a, mine)[0] == "DISCONNECTED"
 
 
-def test_a_reconnect_is_only_believed_after_the_graph_check(
-    world: SimpleNamespace, migrator: DB
-) -> None:
+def test_a_reconnect_needs_the_graph(world: SimpleNamespace, migrator: DB) -> None:
     gone = coex(world.a, status="DISCONNECTED", status_detail="APP_DISCONNECTED")
     world.graph.on_biz_app.clear()
     assert receive("account_reconnected") == {"PROCESSED": 1}
@@ -308,9 +306,7 @@ def test_a_waba_in_two_orgs_unknown_or_without_coexistence_changes_nothing(
     assert events(migrator) == []
 
 
-def test_the_partner_entry_id_never_routes_even_when_it_equals_a_waba(
-    world: SimpleNamespace, migrator: DB
-) -> None:
+def test_a_partner_entry_id_never_routes(world: SimpleNamespace, migrator: DB) -> None:
     mine = coex(world.a)
     value = {"event": "PARTNER_REMOVED"}  # sin `waba_info`; `entry.id` = el WABA de A, por azar
     sent = sim.signed("account_update", value)
@@ -358,7 +354,7 @@ def test_a_stale_confirmation_is_a_no_op(world: SimpleNamespace, migrator: DB) -
     assert state(world.a, mine) == ("DEGRADED", "APP_DISCONNECTED")
 
 
-def test_the_outbox_event_enqueues_the_confirmation_in_its_organization(
+def test_the_outbox_event_queues_the_check(
     world: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mine = coex(world.a)
@@ -375,9 +371,7 @@ def test_the_outbox_event_enqueues_the_confirmation_in_its_organization(
 # --- La función `SECURITY DEFINER` -------------------------------------------------------------
 
 
-def test_the_parent_resolver_is_minimal_and_only_sees_live_whatsapp_accounts(
-    world: SimpleNamespace, migrator: DB
-) -> None:
+def test_the_parent_resolver_is_minimal(world: SimpleNamespace, migrator: DB) -> None:
     signature = "public.resolve_channel_accounts_by_parent(text, text)"
     found = migrator.execute(
         "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig::text,"
@@ -424,18 +418,14 @@ def test_an_account_event_key_carries_its_waba_and_its_time() -> None:
         assert parse(encode(body)) == meta_webhook.Parsed([], ["time"]), bad
 
 
-def test_one_orgs_offboarding_never_swallows_another_orgs(
-    world: SimpleNamespace, migrator: DB
-) -> None:
+def test_offboarding_is_per_org(world: SimpleNamespace, migrator: DB) -> None:
     mine, theirs = coex(world.a), coex(world.b, OTHER_NUMBER, OTHER_WABA)
     assert post(offboarded()).status_code == post(offboarded(OTHER_WABA)).status_code == 200
     assert ingress.process() == {"PROCESSED": 2}
     assert state(world.a, mine) == state(world.b, theirs) == ("DEGRADED", "APP_DISCONNECTED")
 
 
-def test_a_second_real_disconnect_after_a_reconnect_is_not_deduplicated_away(
-    world: SimpleNamespace, migrator: DB
-) -> None:
+def test_a_later_disconnect_counts(world: SimpleNamespace, migrator: DB) -> None:
     mine = coex(world.a)
     assert receive("partner_removed") == {"PROCESSED": 1}
     assert tasks.check_account(world.a, mine) == "OK"
@@ -455,9 +445,7 @@ def test_a_second_history_refusal_is_its_own_item(migrator: DB) -> None:
     ]
 
 
-def test_more_accounts_than_the_resolver_returns_is_ambiguous(
-    world: SimpleNamespace, migrator: DB
-) -> None:
+def test_a_truncated_waba_is_ambiguous(world: SimpleNamespace, migrator: DB) -> None:
     mine = coex(world.a)
     with tenant_scope(ctx(world.a)):
         for n in range(ingress.PARENT_MAX):  # con la de A, una más de las que caben
