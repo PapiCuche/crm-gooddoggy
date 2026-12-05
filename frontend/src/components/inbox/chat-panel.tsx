@@ -514,6 +514,7 @@ export function ChatPanel({
           conversation={conversation}
           modes={modes}
           onQueued={() => (toBottom.current = true)}
+          uncompact={release}
         />
       ) : (
         <p className="border-border text-muted border-t p-3 text-sm">{t("composer.cannot")}</p>

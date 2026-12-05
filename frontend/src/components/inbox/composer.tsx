@@ -46,7 +46,7 @@ import { cn } from "@/lib/utils";
 
 import { useDraftsValue } from "./drafts";
 import { fileSize } from "./media-file";
-import { coarse, useCoarse, useCompact } from "./mobile";
+import { coarse, phone, useCoarse, useCompact } from "./mobile";
 import { useQuickReplies } from "./quick-replies";
 
 // El tope de la API (`BODY_MAX`, 4096 caracteres; se cuentan puntos de código, como ella).
@@ -252,12 +252,14 @@ export function Composer({
   onQueued,
   inserter,
   tools,
+  uncompact,
 }: {
   conversation: Conversation;
   modes: { reply: boolean; note: boolean };
   onQueued: () => void;
   inserter?: RefObject<Inserter | null>; // el copiloto inserta en «Responder», que pasa a verse
   tools?: ReactNode; // al final de la fila de los modos («Sugerir respuesta», F8-09a)
+  uncompact?: () => void; // suelta la vista compacta (`useComposing`)
 }) {
   const t = useTranslations("inbox.composer");
   const [chosen, setChosen] = useState<Mode>(modes.reply ? "reply" : "note");
@@ -321,6 +323,7 @@ export function Composer({
             onQueued={onQueued}
             inserter={mode === "reply" ? replyInserter : undefined}
             slot={slot}
+            uncompact={uncompact}
           />
         ) : null,
       )}
@@ -336,6 +339,7 @@ function ComposeBox({
   onQueued,
   inserter,
   slot,
+  uncompact,
 }: {
   mode: Mode;
   active: boolean;
@@ -344,6 +348,7 @@ function ComposeBox({
   onQueued: () => void;
   inserter?: RefObject<Inserter | null>;
   slot: HTMLElement | null; // la fila de los modos, si la hay
+  uncompact?: () => void;
 }) {
   const t = useTranslations("inbox.composer");
   const errors = useTranslations("errors");
@@ -664,7 +669,7 @@ function ComposeBox({
         : null;
     setRefusal(refused && errors(`api.${refused}`));
     if (!refused) setFile(chosen);
-    if (!coarse()) box.current?.focus(); // en un teléfono, sin gesto, el teclado no se abriría
+    if (!phone()) box.current?.focus(); // en un teléfono, sin gesto, el teclado no se abriría
   };
   const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (quick.onKey(event)) return; // con el selector abierto, Enter elige y no envía
@@ -872,13 +877,17 @@ function ComposeBox({
                 title={t("attach")}
                 disabled={closed}
                 aria-disabled={busy}
-                onClick={() => {
+                onClick={(event) => {
                   if (busy) return;
-                  // Táctil: se suelta el cuadro antes del selector. Si no, al volver la página le
-                  // devolvería el foco sin gesto: el teclado no se abre y la vista compacta (que
-                  // sigue con el foco en el redactor, también en el clip) volvería sin él. Se
-                  // escribe tocando el cuadro (UX-INBOX-03d).
-                  if (coarse()) box.current?.blur();
+                  // En un teléfono se suelta el cuadro antes del selector. Si no, al volver la
+                  // página le devolvería el foco sin gesto: el teclado no se abre y la vista
+                  // compacta volvería sin él. Se escribe tocando el cuadro (UX-INBOX-03d). El foco
+                  // queda en el clip, no en `body`, y lo compacto se suelta ya: con el foco en el
+                  // redactor seguiría (UX-INBOX-03e).
+                  if (phone()) {
+                    event.currentTarget.focus();
+                    uncompact?.();
+                  }
                   picker.current?.click();
                 }}
               >
