@@ -2992,6 +2992,39 @@ paths:
                 $ref: '#/components/schemas/Error'
           description: ''
   /api/v1/o/{org_slug}/channels/whatsapp/embedded-signup/:
+    get:
+      operationId: channels_whatsapp_signup_available
+      description: 'Si este despliegue tiene encendida y configurada el alta en coexistencia
+        (`channels.manage`; F7-13e). Solo un booleano: ni ids ni ajustes.'
+      parameters:
+      - in: path
+        name: org_slug
+        schema:
+          type: string
+        required: true
+      tags:
+      - conversations
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignupAvailable'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
     post:
       operationId: channels_whatsapp_signup
       description: 'Conecta un número en coexistencia (`channels.manage`, MFA reciente):
@@ -20111,6 +20144,14 @@ components:
           $ref: '#/components/schemas/User'
       required:
       - user
+    SignupAvailable:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+          description: El alta en coexistencia está encendida.
+      required:
+      - enabled
     SignupStart:
       type: object
       properties:

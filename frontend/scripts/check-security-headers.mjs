@@ -12,6 +12,8 @@ const FIXED = {
   "cross-origin-opener-policy": "same-origin",
   "permissions-policy": "camera=(), geolocation=(), microphone=(), payment=()",
 };
+// F7-13e: la única ruta con excepción, a mano (no la regla de csp.ts): ensancharla rompe sus vecinas.
+const SIGNUP = "/o/ci/canales/whatsapp-business";
 // Rutas reales y 404 de Next (su HTML también lleva scripts). La imagen se construye con el perfil
 // `production` (F1-14): /demo no existe en ella.
 const PAGES = {
@@ -20,6 +22,10 @@ const PAGES = {
   "/restablecer": 200,
   "/o": 200,
   "/o/ci": 200,
+  "/o/ci/canales": 200,
+  [SIGNUP]: 200,
+  "/o/ci/canales/whatsapp-business/otra": 404,
+  "/o/ci/canales/whatsapp-businessx": 404,
   "/cuenta/seguridad": 200,
   "/demo": 404,
   "/demo/workspace/inbox": 404,
@@ -38,7 +44,8 @@ for (const [path, status] of Object.entries(PAGES)) {
   const csp = response.headers.get("content-security-policy") ?? "";
   const nonce = /'nonce-([A-Za-z0-9+/]{22}==)'/.exec(csp)?.[1];
   if (!nonce) fail("la CSP no lleva un nonce de 128 bits");
-  else if (csp !== buildCsp(nonce)) fail(`CSP inesperada: ${csp}`);
+  // La excepción de Embedded Signup solo en su ruta; el COOP no cambia sin su ajuste (apagado).
+  else if (csp !== buildCsp(nonce, false, null, path === SIGNUP)) fail(`CSP: ${csp}`);
   for (const [name, value] of Object.entries(FIXED)) {
     if (response.headers.get(name) !== value) fail(`${name}: ${response.headers.get(name)}`);
   }

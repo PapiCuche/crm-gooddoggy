@@ -27,7 +27,7 @@ from tests.meta_sim import GRAPH_VERSION, send_webhook
 from tests.meta_sim import server as sim_server
 from tests.meta_sim.graph import TEST_TOKEN
 from tests.meta_sim.server import Simulator, serve
-from tests.meta_sim.social import IG_ACCOUNT_ID, IGSID, PAGE_ID, PSID
+from tests.meta_sim.social import APP_ID, IG_ACCOUNT_ID, IGSID, PAGE_ID, PSID
 from tests.meta_sim.webhooks import (
     PHONE_NUMBER_ID,
     SIGNATURE_HEADER,
@@ -106,6 +106,21 @@ def test_the_simulator_scripts_outcomes_and_shows_what_it_received(local: Simple
     assert admin("/_sim/state")["subscribed"] == {PAGE_ID: graph.SUBSCRIBED_FIELDS.split(",")}
     with pytest.raises(urllib.request.HTTPError):
         admin("/_sim/then", {"page": ["no-existe"]})
+
+
+def test_in_local_mode_the_coexistence_signup_exchanges_the_code_with_the_simulator(
+    local: SimpleNamespace, settings: Any
+) -> None:
+    """F7-13e: el alta del navegador contra el stack local; `--on-biz-app`: el número en la app."""
+    settings.META_APP_ID, settings.META_APP_SECRETS = APP_ID, ["metasimdevappsecretnotreal0000"]
+    with pytest.raises(graph.NotOnBusinessApp):  # por omisión, el número no está en la app
+        graph.business_app(TEST_TOKEN, PHONE_NUMBER_ID)
+    local.graph.whatsapp.on_biz_app |= Simulator(on_biz_app=True).whatsapp.on_biz_app
+    assert graph.exchange_code("sim-code-valid") == TEST_TOKEN
+    graph.business_app(TEST_TOKEN, PHONE_NUMBER_ID)
+    with pytest.raises(graph.SignupLost):  # el código vale una vez
+        graph.exchange_code("sim-code-valid")
+    assert local.graph.page.calls == []  # nada fue a la Graph API de las páginas
 
 
 @pytest.mark.parametrize(
