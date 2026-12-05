@@ -66,6 +66,7 @@ FUNCTIONS = (
     "public.credentials_expiry_due(boolean, integer)",  # F7b-12, SECURITY DEFINER
     "public.conversations_reply_guard()",  # F7b-14, INVOKER
     "public.conversations_reply_wait()",  # F11-04, INVOKER
+    "public.conversations_platform()",  # F6-PERF-01, INVOKER
     "public.messages_sending_stamped()",  # F7b-21, INVOKER
     "public.credentials_stamped()",
     "public.automation_runs_retention()",  # F11-10, INVOKER
