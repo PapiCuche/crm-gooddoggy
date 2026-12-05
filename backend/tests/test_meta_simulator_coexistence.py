@@ -119,7 +119,8 @@ def test_a_history_chunk_has_phase_order_progress_and_threads_without_to() -> No
 def test_history_without_phone_and_a_media_placeholder() -> None:
     catalogue = coexistence.catalogue()
     (thread,) = change(catalogue["history_no_phone"])[2]["history"][0]["threads"]
-    assert "id" not in thread and thread["context"] == {"user_id": BSUID}
+    assert "id" not in thread
+    assert thread["context"] == {"user_id": BSUID, "username": "cliente.sim"}
     assert "from" not in thread["messages"][0] and thread["messages"][0]["from_user_id"] == BSUID
     (media,) = change(catalogue["history_media"])[2]["history"][0]["threads"][0]["messages"]
     assert media["type"] == "media_placeholder" and set(media) == {
@@ -180,7 +181,10 @@ def test_contact_add_remove_and_without_phone() -> None:
     assert removed["action"] == "remove" and removed["contact"] == {
         "user_id": BSUID, "phone_number": CUSTOMER,
     }  # fmt: skip
-    assert "phone_number" not in no_phone["contact"] and no_phone["contact"]["user_id"] == BSUID
+    assert no_phone["contact"] == {
+        "full_name": "Cliente Libreta", "first_name": "Cliente", "user_id": BSUID,
+        "username": "cliente.sim",
+    }  # fmt: skip
     assert added["metadata"]["timestamp"].isdigit()
     with pytest.raises(ValueError):
         coexistence.contact("edit")
@@ -283,6 +287,23 @@ def test_the_exchange_needs_our_app_id_and_secret_and_never_spends_the_code(
     response = call("GET", "oauth/access_token?code=sim-code-valid&code=x", headers=None)
     assert error_of(response) == expected("client")
     assert graph.codes["sim-code-valid"] == "valid" and exchange("sim-code-valid").status == 200
+
+
+@ALLOWED
+def test_the_exchange_follows_the_script_and_only_a_lost_reply_spends_the_code(
+    graph: FakeGraph,
+) -> None:
+    graph.then("cut", "server", "rate_limit")
+    with pytest.raises(ProtocolError):
+        exchange("sim-code-valid")  # cortada antes de llegar: el código sigue valiendo
+    assert exchange("sim-code-valid").status == 500
+    assert error_of(exchange("sim-code-valid"))[1] == 130429
+    assert graph.codes["sim-code-valid"] == "valid" and not graph.script
+    graph.then("cut_after")
+    with pytest.raises(ProtocolError):
+        exchange("sim-code-valid")  # Meta lo gastó y la respuesta se perdió
+    assert error_of(exchange("sim-code-valid")) == expected("code_used")
+    assert not graph.script and call("POST", f"{WABA_ID}/subscribed_apps").status == 200
 
 
 @ALLOWED

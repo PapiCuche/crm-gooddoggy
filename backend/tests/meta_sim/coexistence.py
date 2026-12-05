@@ -122,10 +122,13 @@ def said(
 
 
 def thread(
-    *messages: dict[str, Any], phone: str | None = CUSTOMER, user_id: str = BSUID
-) -> dict[str, Any]:
-    """Un hilo: `id` es el teléfono del cliente y falta sin él, como `context.wa_id` [S7]."""
-    found: dict[str, Any] = {"context": _person(phone, user_id, None), "messages": list(messages)}
+    *messages: dict[str, Any], phone: str | None = CUSTOMER, user_id: str = BSUID,
+    username: str | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    """Un hilo: `id` es el teléfono del cliente y falta sin él, como `context.wa_id`; `username`
+    va en `context.username` si el cliente adoptó uno [S7]."""
+    context = _person(phone, user_id, None) | ({"username": username} if username else {})
+    found: dict[str, Any] = {"context": context, "messages": list(messages)}
     return ({"id": phone} if phone is not None else {}) | found
 
 
@@ -188,10 +191,10 @@ def declined() -> Delivery:
 
 def contact(
     action: str = "add", *, phone: str | None = CUSTOMER, user_id: str = BSUID,
-    name: str = "Cliente Libreta", at: int = AT,
+    name: str = "Cliente Libreta", username: str | None = None, at: int = AT,
 ) -> dict[str, Any]:  # fmt: skip
     """Un ítem de `state_sync[]` [S8]: `add` es también «editado»; `remove` va sin los nombres;
-    `phone=None` omite `phone_number` (nombre de usuario sin teléfono)."""
+    `phone=None` omite `phone_number` (nombre de usuario sin teléfono, en `contact.username`)."""
     if action not in ("add", "remove"):
         raise ValueError(action)
     found: dict[str, Any] = {"user_id": user_id}
@@ -199,6 +202,8 @@ def contact(
         found = {"full_name": name, "first_name": name.split()[0], **found}
     if phone is not None:
         found["phone_number"] = phone
+    if username is not None:
+        found["username"] = username
     return {"type": "contact", "contact": found, "action": action,
             "metadata": {"timestamp": str(at)}}  # fmt: skip
 
@@ -212,11 +217,11 @@ def account(
     waba_id: str = WABA_ID, at: int = AT,
 ) -> Delivery:  # fmt: skip
     """`account_update` [S9]: sin `messaging_product` ni `metadata` (ni `phone_number_id`), con
-    `entry.time`. `PARTNER_*` llevan `waba_info` y su `entry.id` es la cartera del socio (en el
-    ejemplo de [S9] coincide con un `solution_partner_business_ids`; SIN CONFIRMAR para un Tech
-    Provider sin solución). `ACCOUNT_OFFBOARDED` y `ACCOUNT_RECONNECTED` traen solo `event`, y su
-    `entry.id` es el WABA (SIN CONFIRMAR: [S9] no lo dice; el ejemplo de [S1] usa ese mismo número
-    como `waba_id`). `disconnection_info` solo en `PARTNER_REMOVED` [S1] [S9]."""
+    `entry.time`. `PARTNER_*` llevan `waba_info`; su `entry.id` es aquí una cartera del socio, como
+    en los ejemplos de [S9] (coincide con un `solution_partner_business_ids`; SIN CONFIRMAR).
+    `ACCOUNT_OFFBOARDED` y `ACCOUNT_RECONNECTED` traen solo `event`, y su `entry.id` es el WABA
+    (SIN CONFIRMAR: [S9] no lo dice; el ejemplo de [S1] usa ese mismo número como `waba_id`).
+    `disconnection_info` solo en `PARTNER_REMOVED` [S1] [S9]."""
     if event not in ACCOUNT_EVENTS:
         raise ValueError(event)
     value: dict[str, Any] = {"event": event}
@@ -241,13 +246,14 @@ def catalogue() -> dict[str, Delivery]:
         "echo_no_phone": echoes(no_phone, username="cliente.sim"),
         "history": history(chunk(conversation(1))),
         "history_no_phone": history(chunk(thread(
-            said("Hola", wamid="wamid.SIMHIST000009", phone=None), phone=None))),
+            said("Hola", wamid="wamid.SIMHIST000009", phone=None), phone=None,
+            username="cliente.sim"))),
         "history_media": history(chunk(thread(
             said("", wamid="wamid.SIMHIST000008", kind="media_placeholder", status="PLAYED")))),
         "history_declined": declined(),
         "contact_add": contacts(contact()),
         "contact_remove": contacts(contact("remove")),
-        "contact_no_phone": contacts(contact(phone=None)),
+        "contact_no_phone": contacts(contact(phone=None, username="cliente.sim")),
         "partner_added": account("PARTNER_ADDED"),
         "partner_removed": account("PARTNER_REMOVED"),
         "partner_removed_by_phone": account("PARTNER_REMOVED", reason="ACCOUNT_DISCONNECTED",

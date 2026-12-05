@@ -84,7 +84,8 @@ OUTCOMES = ("ok", "slow", "cut", "timeout", *LOST, *ERRORS)
 @dataclass
 class FakeGraph:
     """Estado y comportamiento de la API falsa. `script` fija el resultado de las próximas
-    llamadas de envío, una por llamada; sin script, el envío sale bien."""
+    llamadas guionizables (envío, subida de medios, intercambio del código, `subscribed_apps` y
+    `smb_app_data`), una por llamada; sin script, salen bien."""
 
     token: str = TEST_TOKEN
     numbers: dict[str, str] = field(default_factory=lambda: {PHONE_NUMBER_ID: WABA_ID})
@@ -199,11 +200,14 @@ class FakeGraph:
         got = {k: v[0] for k, v in query.items() if len(v) == 1}
         if (got.get("client_id"), got.get("client_secret")) != (APP_ID, TEST_APP_SECRET):
             return self._error("client")
+        outcome = self._next()  # un corte o un error del guion no gastan el código
+        if outcome in ERRORS:
+            return self._error(outcome)
         state = self.codes.get(got.get("code", ""))
         if state != "valid":
             return self._error(f"code_{state}" if state else "code_invalid")
-        self.codes[got["code"]] = "used"
-        return self._ok({"access_token": self.token, "token_type": "bearer"})
+        self.codes[got["code"]] = "used"  # `cut_after`: Meta lo gastó y la respuesta se pierde
+        return self._lost_or({"access_token": self.token, "token_type": "bearer"}, outcome)
 
     def _sync(self, number: str, body: bytes | None) -> Response:
         """`POST /<número>/smb_app_data` [S1]: cada tipo, una sola vez, dentro de las 24 h y en un
