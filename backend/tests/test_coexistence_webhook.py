@@ -94,13 +94,15 @@ def test_every_coexistence_shape_becomes_its_item_with_its_key() -> None:
     ]
     (chunk,) = found["history"]
     assert chunk.kind == "history" and chunk.key.startswith(f"wa:history:{PHONE_NUMBER_ID}:0:1:")
-    assert found["history_declined"][0].key == f"wa:history:{PHONE_NUMBER_ID}:declined"
+    assert found["history_declined"][0].key == f"wa:history:{PHONE_NUMBER_ID}:declined:0"
     (book,) = found["contact_add"]
     assert book.kind == "contact_sync" and book.key.endswith(f":add:{sim.AT}")
+    assert book.key.startswith(f"wa:contact:{PHONE_NUMBER_ID}:")  # por número (ADR-040)
     assert BSUID not in book.key and book.key != found["contact_remove"][0].key  # resumido
     for name in ("partner_added", "partner_removed", "account_offboarded", "account_reconnected"):
         (event,) = found[name]  # el WABA de `waba_info`, nunca la cartera del socio
         assert (event.kind, event.waba_id, event.phone_number_id) == ("account", WABA_ID, None)
+        assert event.key.startswith(f"wa:account_update:{WABA_ID}:{sim.AT}:")
     for name in NUMBERED:
         assert {(i.waba_id, i.phone_number_id) for i in found[name]} == {(WABA_ID, PHONE_NUMBER_ID)}
 
@@ -128,7 +130,7 @@ def test_a_bad_item_is_discarded_alone_and_the_rest_of_the_change_still_counts()
     edited = sim.contact() | {"action": "edit"}
     anonymous = sim.contact() | {"contact": {"full_name": "Sin id"}}
     parsed = parse(sim.contacts(edited, anonymous, sim.contact("remove")).body)
-    assert [i.key.split(":")[3] for i in parsed.items] == ["remove"] and len(parsed.rejected) == 2
+    assert [i.key.split(":")[4] for i in parsed.items] == ["remove"] and len(parsed.rejected) == 2
     parsed = parse(sim.echoes(sim.echo(wamid=" spaced"), sim.echo(wamid="wamid.OK")).body)
     assert [i.key for i in parsed.items] == ["wa:echo:wamid.OK"] and parsed.rejected == ["mid"]
     media = sim.signed("history", sim.numbered(messages=[{"id": "x"}]))  # D-COEX-10: fuera
@@ -393,5 +395,85 @@ def test_the_parent_resolver_is_minimal_and_only_sees_live_whatsapp_accounts(
     assert ingress.resolve_parent(WABA_ID) == [(world.a, mine)]
     assert ingress.resolve_parent(OTHER_WABA) == [(world.b, theirs)]
     assert ingress.resolve_parent(PHONE_NUMBER_ID) == []
+    with tenant_scope(ctx(world.a)):  # Instagram con el mismo padre: no es de WhatsApp
+        ChannelAccount.objects.create(
+            platform="INSTAGRAM", name="IG", external_account_id="100000000000011",
+            external_parent_id=WABA_ID, status="PENDING",
+        )  # fmt: skip
+    assert ingress.resolve_parent(WABA_ID) == [(world.a, mine)]
     sql = "SELECT * FROM public.resolve_channel_accounts_by_parent(%s, %s)"
     assert ingress._call(sql, ["MESSENGER", WABA_ID]) == []
+
+
+# --- Claves: el mismo evento en otro WABA o en otro momento es otro ítem (revisión de #1341) ---
+
+
+def offboarded(waba: str = WABA_ID, at: int = sim.AT) -> Any:
+    return sim.account("ACCOUNT_OFFBOARDED", waba_id=waba, at=at)
+
+
+def test_an_account_event_key_carries_its_waba_and_its_time() -> None:
+    keys = {parse(sent.body).items[0].key for sent in (
+        offboarded(), offboarded(OTHER_WABA), offboarded(at=sim.AT + 1),
+        sim.account("PARTNER_REMOVED"), sim.account("PARTNER_REMOVED", at=sim.AT + 1),
+    )}  # fmt: skip
+    assert len(keys) == 5
+    for bad in (True, -1, "1700000000", 10**13):
+        body = offboarded().json
+        body["entry"][0]["time"] = bad
+        assert parse(encode(body)) == meta_webhook.Parsed([], ["time"]), bad
+
+
+def test_one_orgs_offboarding_never_swallows_another_orgs(
+    world: SimpleNamespace, migrator: DB
+) -> None:
+    mine, theirs = coex(world.a), coex(world.b, OTHER_NUMBER, OTHER_WABA)
+    assert post(offboarded()).status_code == post(offboarded(OTHER_WABA)).status_code == 200
+    assert ingress.process() == {"PROCESSED": 2}
+    assert state(world.a, mine) == state(world.b, theirs) == ("DEGRADED", "APP_DISCONNECTED")
+
+
+def test_a_second_real_disconnect_after_a_reconnect_is_not_deduplicated_away(
+    world: SimpleNamespace, migrator: DB
+) -> None:
+    mine = coex(world.a)
+    assert receive("partner_removed") == {"PROCESSED": 1}
+    assert tasks.check_account(world.a, mine) == "OK"
+    post(sim.account("PARTNER_REMOVED", at=sim.AT + 86400 * 30))  # un mes después
+    assert ingress.process() == {"PROCESSED": 1}
+    assert state(world.a, mine) == ("DEGRADED", "APP_DISCONNECTED")
+
+
+def test_a_second_history_refusal_is_its_own_item(migrator: DB) -> None:
+    for at in (sim.AT, sim.AT + 60):
+        body = sim.declined().json
+        body["entry"][0]["time"] = at
+        post(deliver(encode(body)))
+    assert sorted(rows(migrator)) == [
+        f"wa:history:{PHONE_NUMBER_ID}:declined:{sim.AT}",
+        f"wa:history:{PHONE_NUMBER_ID}:declined:{sim.AT + 60}",
+    ]
+
+
+def test_more_accounts_than_the_resolver_returns_is_ambiguous(
+    world: SimpleNamespace, migrator: DB
+) -> None:
+    mine = coex(world.a)
+    with tenant_scope(ctx(world.a)):
+        for n in range(ingress.PARENT_MAX):  # con la de A, una más de las que caben
+            ChannelAccount.objects.create(
+                platform="WHATSAPP", name="WA", status="PENDING", external_parent_id=WABA_ID,
+                external_account_id=f"2000000000{n:05d}",
+            )  # fmt: skip
+    assert receive("partner_removed") == {"IGNORED": 1}
+    assert ignored(migrator) == [("IGNORED", "WABA_AMBIGUOUS")]
+    assert state(world.a, mine) == ("CONNECTED", None)
+
+
+def test_no_processor_only_defers_a_coexistence_item(migrator: DB) -> None:
+    ingress.insert("message", "wa:msg:x", WABA_ID, PHONE_NUMBER_ID, {"id": "x"})
+    (item,) = ingress.claim()
+    assert ingress.mark(item, "FAILED", reason="NO_PROCESSOR") == "FAILED"
+    (row,) = rows(migrator).values()
+    assert row["attempts"] == 1  # un mensaje con ese motivo gasta su intento y deja su fila
+    assert migrator.execute("SELECT count(*) FROM webhook_failures").fetchone() == (1,)

@@ -484,6 +484,19 @@ allowed_importers = [
 ]
 
 [[tool.importlinter.contracts]]
+name = "La ingesta, de los comandos del Inbox, solo importa `accounts` (F7-13f)"
+type = "forbidden"
+source_modules = ["apps.conversations.ingress"]
+forbidden_modules = [
+    "apps.conversations.commands",
+    "apps.conversations.credentials",
+    "apps.conversations.quick_replies",
+    "apps.conversations.expiry",
+    "apps.conversations.coexistence",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
 name = "Comandos de sucursales: solo la API de organizations los importa (F2-44)"
 type = "protected"
 protected_modules = ["apps.organizations.branches"]

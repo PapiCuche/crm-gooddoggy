@@ -5,7 +5,7 @@
 - `webhook_ingress_mark` (de `0011`): un ítem cerrado `FAILED` con el motivo `NO_PROCESSOR` (un
   eco, un trozo de historial o un contacto cuyo procesador aún no existe, F7-13g…j) espera 6 h sin
   gastar un intento y sin fila en `webhook_failures`, como `RATE_LIMITED`: no se vacía, no muere
-  ni alerta como un fallo.
+  ni alerta como un fallo. Solo para las clases de la coexistencia.
 - `resolve_channel_accounts_by_parent` (nueva, ADR-002 §3.3): las cuentas vivas de WhatsApp de un
   WABA, solo `(organization_id, channel_account_id)`, para `account_update`, que no trae número.
 
@@ -29,10 +29,16 @@ NEW_KINDS = (
     " 'contact_sync', 'account')"
 )
 LIMITED = "p_reason IS NOT DISTINCT FROM 'RATE_LIMITED'"
-DEFERRED = "coalesce(p_reason, '') IN ('RATE_LIMITED', 'NO_PROCESSOR')"
+# Solo un ítem de la coexistencia (de su propia fila) espera su procesador; otro con ese motivo
+# es un fallo normal: gasta intentos y deja su fila.
+NO_PROCESSOR = (
+    "coalesce(p_reason = 'NO_PROCESSOR' AND (SELECT k.kind FROM public.webhook_ingress k"
+    " WHERE k.id = p_id) IN ('echo', 'history', 'history_declined', 'contact_sync'), false)"
+)
+DEFERRED = f"(coalesce(p_reason, '') = 'RATE_LIMITED' OR {NO_PROCESSOR})"
 WAIT = f"next_attempt_at = CASE WHEN {DEFERRED}\n"
 LONG_WAIT = (
-    "next_attempt_at = CASE WHEN p_reason = 'NO_PROCESSOR' THEN now() + interval '6 hours'\n"
+    f"next_attempt_at = CASE WHEN {NO_PROCESSOR} THEN now() + interval '6 hours'\n"
     f"          WHEN {LIMITED}\n"
 )
 
@@ -91,8 +97,9 @@ class Migration(migrations.Migration):
         Replace(_op("0033_webhook_ingress_refuse", "webhook_ingress_insert"), kinds),
         Replace(_op("0033_webhook_ingress_refuse", "webhook_ingress_refuse"), kinds),
         Replace(_op("0011_webhook_rate_limited_deferral", "webhook_ingress_mark"), deferral),
-        # A lo sumo 100 filas, solo los dos ids, solo cuentas vivas de WhatsApp; quien llama decide
-        # si el WABA es de una sola organización y filtra dentro de su tenant.
+        # A lo sumo 101 filas (más de 100 es ambiguo para quien llama), solo los dos ids, solo
+        # cuentas vivas de WhatsApp; quien llama decide si el WABA es de una sola organización y
+        # filtra dentro de su tenant.
         SecurityDefinerFunction(
             "resolve_channel_accounts_by_parent",
             "p_platform text, p_waba_id text",
@@ -101,7 +108,7 @@ class Migration(migrations.Migration):
             "SELECT a.organization_id, a.id FROM public.channel_accounts a "
             "WHERE p_platform = 'WHATSAPP' AND a.platform = 'WHATSAPP' "
             "AND a.external_parent_id = p_waba_id AND a.deleted_at IS NULL "
-            "ORDER BY a.organization_id, a.id LIMIT 100",
+            "ORDER BY a.organization_id, a.id LIMIT 101",
             search_path=PG,
         ),
         migrations.RunSQL(migrations.RunSQL.noop, LOCK),  # hacia atrás corre primero

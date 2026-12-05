@@ -44,6 +44,7 @@ WAKE_EVERY = 1.0  # segundos entre dos avisos de un mismo proceso: el resto lo r
 _last_wake = 0.0
 # F7-13f (ADR-032 §3): sin procesador hasta F7-13g…j; esperan (`NO_PROCESSOR`) sin vaciarse.
 COEXISTENCE = ("echo", "history", "history_declined", "contact_sync")
+PARENT_MAX = 100  # cuentas por WABA; la función devuelve una más para saber si hay más
 _now = time.monotonic  # separado para que una prueba mueva el reloj
 
 
@@ -210,9 +211,10 @@ def resolve(platform: str, number: str) -> tuple[UUID, UUID] | None:
 
 
 def resolve_parent(waba_id: str) -> list[tuple[UUID, UUID]]:
-    """(organización, cuenta) de cada cuenta viva de WhatsApp de ese WABA (F7-13f), sin nada más."""
+    """(organización, cuenta) de cada cuenta viva de WhatsApp de ese WABA (F7-13f), sin nada más.
+    El WABA va aparte (`_bound`): nunca en el texto de la sentencia ni en su registro de errores."""
     sql = "SELECT * FROM public.resolve_channel_accounts_by_parent(%s, %s)"
-    return [(row[0], row[1]) for row in _call(sql, ["WHATSAPP", waba_id])]
+    return [(row[0], row[1]) for row in _bound(sql, ["WHATSAPP", waba_id])]
 
 
 def resolve_social(platform: str, external_id: str) -> tuple[UUID, UUID] | None:
@@ -291,7 +293,9 @@ def _route_account(item: Claimed) -> tuple[str, UUID | None, UUID | None, str | 
     leídas en su tenant; ningún dato del evento elige la organización ni la cuenta."""
     found = resolve_parent(item.waba_id or "")
     organizations = {organization for organization, _ in found}
-    if len(organizations) != 1:  # un WABA en dos organizaciones no debería existir: alerta
+    # Un WABA en dos organizaciones no debería existir (alerta); más de `PARENT_MAX` cuentas es una
+    # lista truncada: no se sabe si hay otra organización, así que tampoco se elige.
+    if len(organizations) != 1 or len(found) > PARENT_MAX:
         if organizations:
             logger.error("meta.webhook.waba_ambiguous", organizations=len(organizations))
         return "IGNORED", None, None, "WABA_AMBIGUOUS" if organizations else "UNKNOWN_WABA"
