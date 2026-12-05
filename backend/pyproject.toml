@@ -480,7 +480,16 @@ allowed_importers = [
     "apps.conversations.media",  # F7-09a1c: `credentials.open_token`
     "apps.conversations.expiry",  # F7b-12: la caducidad que no se sabe, con `open_token`
     "apps.conversations.coexistence",  # F7-13d: el alta en coexistencia, como `accounts`
+    "apps.conversations.ingress",  # F7-13f: `account_update` cambia el estado de la cuenta
 ]
+
+[[tool.importlinter.contracts]]
+name = "La ingesta, de los comandos del Inbox, solo importa `accounts` (F7-13f)"
+type = "forbidden"
+source_modules = ["apps.conversations.ingress"]
+forbidden_modules = ["apps.conversations.commands", "apps.conversations.credentials",
+    "apps.conversations.quick_replies", "apps.conversations.expiry", "apps.conversations.coexistence"]
+allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Comandos de sucursales: solo la API de organizations los importa (F2-44)"
