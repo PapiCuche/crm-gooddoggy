@@ -126,13 +126,14 @@ class MessageSerializer(serializers.Serializer[Any]):
         "(`body` es entonces una frase fija y el medio ya no se sirve).",
     )  # fmt: skip
     attachment = serializers.SerializerMethodField(
-        help_text="El medio de un mensaje entrante o enviado desde el teléfono; `null` si no tiene."
+        help_text="El medio de un mensaje entrante o enviado desde el teléfono; `null` si no "
+        "tiene o se eliminó en el teléfono."
     )
 
     @extend_schema_field(MessageAttachmentSerializer(allow_null=True))
     def get_attachment(self, instance: Message) -> dict[str, Any] | None:
         found = self.context.get("attachments", {}).get(instance.pk)
-        if found is None:
+        if found is None or instance.revoked_at is not None:  # eliminado en el teléfono
             return None
         seen = bool(self.context.get("show_body", False))  # D-F6-10: como el texto
         shown = {**found, "available": found["available"] and seen}

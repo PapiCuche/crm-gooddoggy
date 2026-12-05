@@ -431,9 +431,8 @@ def record_echo(
     saliente `SENT` de `BUSINESS_APP` (sin vendedor, D-COEX-04) y `PHONE_APP`. Sin política, sin
     ventana (`last_inbound_at` no cambia), sin `message.received` (ni IA ni aviso). `PENDING` u
     `OPEN` pasan a `WAITING_CUSTOMER` sin tocar la asignación. `alert`: bloqueado o de baja. F7-13h:
-    `attachment` (una imagen o un video, `media.found`) nace `PENDING` con el mensaje; un eco
-    `UNSUPPORTED` o anterior al último mensaje del cliente se guarda sin tocar la conversación (no
-    responde a nada: no acaba «Sin responder»)."""
+    `attachment` (imagen o video) nace `PENDING`; un eco `UNSUPPORTED` o anterior al último del
+    cliente no toca la conversación (no acaba «Sin responder»)."""
     alias = require_scope(ctx)
     allowed: tuple[str, ...] = (MessageType.TEXT, MessageType.UNSUPPORTED)
     if attachment is not None:  # solo imagen o video, con un id de solo dígitos
@@ -498,12 +497,10 @@ def change_echo(
     ctx: TenantContext, *, channel_account_id: UUID, external_message_id: str, change_id: str,
     action: str, text: str | None, provider_at: dt.datetime | None,
 ) -> str | None:  # fmt: skip
-    """Un `edit` o `revoke` hecho en el teléfono (ADR-032 §4, F7-13h) sobre el mensaje de **esa**
-    cuenta con ese id. `None` si quedó (o ya estaba: el mismo `change_id`, o ya eliminado); si no,
-    el motivo para ignorarlo: `UNKNOWN_MESSAGE`, `NOT_PHONE_APP` (nunca un mensaje del CRM),
-    `REVOKED`, `NOT_EDITABLE`, `EDIT_LIMIT`, `STALE_EDIT` (más antiguo que la última edición) o
-    `UNREADABLE`. El cuerpo sustituido queda en `edits` (la base exige ese rastro); eliminar pone
-    una frase fija y nunca borra la fila ni su adjunto. `text`: el texto o pie de foto nuevo."""
+    """Un `edit` o `revoke` del teléfono (ADR-032 §4, F7-13h) sobre el mensaje de **esa** cuenta
+    con ese id: `None` si quedó (o ya estaba), o el motivo para ignorarlo. El cuerpo sustituido
+    queda en `edits` (la base exige ese rastro); eliminar pone una frase fija y nunca borra la fila
+    ni su adjunto. `text`: el texto o pie de foto nuevo."""
     alias = require_scope(ctx)
     if action not in ("edit", "revoke"):
         raise ValueError("acción: edit o revoke")
@@ -538,19 +535,23 @@ def change_echo(
                 return "UNREADABLE"
             new = shown
         old, stamp = found.body, "edited_at" if action == "edit" else "revoked_at"
-        found.edits = [
-            *history,
-            {"id": change, "action": action, "at": at.isoformat(), "body": old},
-        ]
+        entry = {"id": change, "action": action, "at": at.isoformat(), "body": old}
+        found.edits = [*history, entry]
         found.body = new
         setattr(found, stamp, at)
         found.save(using=alias, update_fields=["body", "edits", stamp])
+        # Lo eliminado nunca queda en la lista; lo editado, si nada posterior la cambió.
+        quiet = Q(message_type=MessageType.UNSUPPORTED)
+        if convo.last_inbound_at is not None:
+            quiet |= Q(provider_timestamp__lt=convo.last_inbound_at)
         later = Message.objects.using(alias).filter(
             conversation_id=convo.pk, created_at__gt=found.created_at
-        ).exclude(direction="INTERNAL")  # fmt: skip
-        if convo.last_message_preview == _preview(old) and not later.exists():
-            convo.last_message_preview = _preview(new)  # la lista no enseña lo eliminado
+        ).exclude(direction="INTERNAL").exclude(Q(origin="PHONE_APP") & quiet)  # fmt: skip
+        listed = convo.last_message_preview == _preview(old)
+        if listed and (action == "revoke" or not later.exists()):
+            convo.last_message_preview = _preview(new)
             convo.save(using=alias, update_fields=["last_message_preview", "updated_at"])
+            emit(ctx, "conversation.updated", aggregate_type="conversation", aggregate_id=convo.pk)
         verb = "edited" if action == "edit" else "revoked"
         record(ctx, f"message.{verb}", Entity("message", found.pk), None, _sent(found))
         emit(  # solo para la pantalla: ids, nunca el texto

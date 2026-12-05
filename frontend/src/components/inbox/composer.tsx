@@ -206,13 +206,8 @@ function pendingBubble(
     ...{ delivery_status: note ? null : "QUEUED", created_at: new Date(at).toISOString() },
     ...{ sent_at: null, delivered_at: null, read_at: null, failed_at: null },
     ...{ provider_error_code: null, provider_error_detail: null, attachment: null },
-    ...{
-      dispatch_attempts: 0,
-      origin: "CRM",
-      phone_alert: null,
-      edited_at: null,
-      revoked_at: null,
-    },
+    ...{ dispatch_attempts: 0, origin: "CRM", phone_alert: null },
+    ...{ edited_at: null, revoked_at: null },
   };
 }
 

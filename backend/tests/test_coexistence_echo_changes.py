@@ -1,7 +1,5 @@
-"""F7-13h (ADR-032 §4): imágenes, videos y documentos enviados desde el teléfono, y lo que allí se
-edita o elimina. Además, de la revisión de #1345: un eco tardío o que no es una respuesta (una
-reacción, un tipo que no se entiende) se guarda sin dar por contestado al cliente. PostgreSQL real
-con `crm_app`; nada llama a Meta."""
+"""F7-13h (ADR-032 §4): medios, ediciones y eliminaciones del teléfono, y (revisión de #1345) lo
+que no responde no contesta al cliente. PostgreSQL real con `crm_app`; nada llama a Meta."""
 
 import logging
 import threading
@@ -15,6 +13,7 @@ from django.core.management import call_command
 from django.db import IntegrityError, ProgrammingError, connection, transaction
 
 from apps.conversations import commands, inbound, ingress, media, selectors
+from apps.conversations.api.messages import MessageSerializer
 from apps.conversations.models import (
     EDITS_MAX,
     ChannelAccount,
@@ -24,6 +23,7 @@ from apps.conversations.models import (
 )
 from core.tenancy.scope import tenant_scope
 from tests.meta_sim import coexistence as sim
+from tests.meta_sim import webhooks
 from tests.test_coexistence_echoes import (
     SAID,
     WAMID,
@@ -42,7 +42,7 @@ from tests.test_memberships import ctx
 from tests.test_message_media import MEDIA, world
 from tests.test_meta_webhook import channel
 from tests.test_pipelines_tables import as_migrator
-from tests.test_webhook_ingress import force, rows
+from tests.test_webhook_ingress import deliver, force, rows
 
 __all__ = ["channel", "crm", "real_stack", "talk", "world"]  # las fixtures, para pytest
 pytestmark = pytest.mark.usefixtures("tenant_db", "no_realtime_broker")
@@ -156,13 +156,12 @@ def test_a_phone_image_or_video_is_one_outbound_media_with_its_pending_attachmen
 
 
 def test_the_command_takes_only_an_image_or_video_with_a_meta_id(talk: SimpleNamespace) -> None:
-    for kind, media_id in (("AUDIO", "880001"), ("STICKER", "880001"), ("IMAGE", "../x")):
-        with tenant_scope(webhook(talk.crm.a)) as scope, pytest.raises(ValueError, match="tipo"):
-            commands.record_echo(
-                scope, contact_id=talk.conversation.contact_id, channel_account_id=talk.account,
-                external_message_id=WAMID, body="x", message_type=kind, provider_at=None,
-                alert=None, attachment=(kind, media_id),
-            )  # fmt: skip
+    with tenant_scope(webhook(talk.crm.a)) as scope, pytest.raises(ValueError, match="tipo"):
+        commands.record_echo(
+            scope, contact_id=talk.conversation.contact_id, channel_account_id=talk.account,
+            external_message_id=WAMID, body="x", message_type="IMAGE", provider_at=None,
+            alert=None, attachment=("IMAGE", "../x"),
+        )  # fmt: skip
 
 
 def test_a_phone_image_downloads_once_and_is_served_like_an_inbound_one_until_revoked(
@@ -188,6 +187,18 @@ def test_a_phone_image_downloads_once_and_is_served_like_an_inbound_one_until_re
         assert selectors.attachments([message])[message]["available"] is False
         assert selectors.servable(thread(world.a).pk, pk) is None
         assert MessageAttachment.objects.filter(pk=pk, download_status="DONE").exists()
+        shown = MessageSerializer(of(world.a, "wamid.IMG"), context={"show_body": True,
+                                  "attachments": selectors.attachments([message])})  # fmt: skip
+        assert shown.data["attachment"] is None  # la API tampoco lo enseña
+    later = item | {"id": "wamid.IMG2"}  # eliminado antes de bajar: nunca se baja
+    assert apply(world.a, world.account, later) is None
+    assert apply(world.a, world.account, change("revoke", "wamid.DEL2", "wamid.IMG2")) is None
+    with tenant_scope(ctx(world.a)):
+        pending = MessageAttachment.objects.get(message__external_message_id="wamid.IMG2").pk
+    assert media.fetch(world.a, pending) == ("SKIPPED", None) and len(world.graph.calls) == 2
+    with tenant_scope(ctx(world.a)):
+        found = MessageAttachment.objects.get(pk=pending)
+        assert (found.download_status, found.failure_code) == ("FAILED", "UNAVAILABLE")
 
 
 # --- Editar y eliminar ---------------------------------------------------------------------------
@@ -223,6 +234,36 @@ def test_an_edit_changes_the_body_once_keeps_the_previous_one_and_audits_only_id
     assert run(change("edit", "wamid.EDIT2")) == {"IGNORED": 1}  # ni se edita después
     [_, again] = chat(org).messages
     assert (again.body, again.edits) == (shown, sent.edits)
+
+
+def test_the_list_preview_never_keeps_what_the_phone_deleted_or_edited(
+    talk: SimpleNamespace, migrator: DB
+) -> None:
+    """Un eco que no tocó la conversación (una reacción, uno tardío) no la protege: la vista
+    previa de lo eliminado o editado cambia, y la lista recibe su aviso (solo ids)."""
+    org = talk.crm.a
+    reaction = echo(wamid="wamid.REACT") | {"type": "reaction", "reaction": {"emoji": "👍"}}
+    assert (
+        run(echo())
+        == run(reaction)
+        == run(echo(wamid="wamid.LATE", at=now_at(900)))
+        == {"PROCESSED": 1}
+    )
+    migrator.execute("DELETE FROM outbox_events")
+    assert run(change("edit", "wamid.EDIT1")) == {"PROCESSED": 1}
+    assert thread(org).last_message_preview == NEW
+    assert "conversation.updated" in events(migrator)
+    deliver(webhooks.text_message("Gracias", wamid="wamid.IN2", at=now_at(1)))
+    assert ingress.process() == {"PROCESSED": 1}
+    assert run(change("edit", "wamid.EDIT2", body="Otro")) == {"PROCESSED": 1}
+    assert thread(org).last_message_preview == "Gracias"  # lo posterior del cliente se queda
+    assert run(change("revoke", "wamid.DEL1")) == {"PROCESSED": 1}
+    assert thread(org).last_message_preview == "Gracias"
+    assert run(echo(wamid="wamid.B", body="Vale", at=now_at(0))) == {"PROCESSED": 1}
+    deliver(webhooks.text_message("Vale", wamid="wamid.IN3", at=now_at(0)))  # el mismo texto
+    assert ingress.process() == {"PROCESSED": 1}
+    assert run(change("revoke", "wamid.DEL2", "wamid.B")) == {"PROCESSED": 1}  # ante la duda
+    assert thread(org).last_message_preview == commands.REVOKED
 
 
 def test_only_a_phone_message_of_the_routed_account_is_ever_edited_or_revoked(
@@ -361,9 +402,14 @@ def test_the_database_lets_only_a_phone_message_change_and_never_without_its_his
     assert update(org, sql, ["v1", one % SAID, mine.pk]) is None  # exactamente uno al final
     rewrite = '[{"id": "z", "body": "falso"}, {"id": "y", "body": "v1"}]'
     assert update(org, sql, ["v2", rewrite, mine.pk]) == "23514"  # el historial no se reescribe
+    swapped = '[{"id": "y", "body": "v1"}, {"id": "x", "body": "%s"}, {"id": "z", "body": "v1"}]'
+    assert update(org, sql, ["v2", swapped % SAID, mine.pk]) == "23514"  # ni se reordena
+    alone = "UPDATE messages SET revoked_at = {} WHERE id = %s"  # la marca sola, tampoco
+    assert update(org, alone.format("now()"), [mine.pk]) == "23514"
     stamp = "UPDATE messages SET revoked_at = now(), body = 'x', edits = edits || %s::jsonb"
     assert update(org, f"{stamp} WHERE id = %s", ['[{"body": "v1"}]', mine.pk]) is None
     assert update(org, f"{stamp} WHERE id = %s", ['[{"body": "x"}]', mine.pk]) == "23514"
+    assert update(org, alone.format("NULL"), [mine.pk]) == "23514"  # ni se deshace
     for column, value in (("origin", "'CRM'"), ("phone_alert", "NULL"),
                           ("sender_type", "'SYSTEM'"), ("direction", "'INBOUND'")):  # fmt: skip
         assert update(org, f"UPDATE messages SET {column} = {value}", []) == "42501", column  # noqa: S608

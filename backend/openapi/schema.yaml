@@ -16221,7 +16221,7 @@ components:
           nullable: true
           readOnly: true
           description: El medio de un mensaje entrante o enviado desde el teléfono;
-            `null` si no tiene.
+            `null` si no tiene o se eliminó en el teléfono.
       required:
       - attachment
       - body

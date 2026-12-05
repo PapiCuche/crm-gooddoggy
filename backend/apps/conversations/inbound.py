@@ -295,8 +295,7 @@ def _said(found: Any) -> str | None:
 def _change(
     ctx: TenantContext, account: ChannelAccount, echo: dict[str, Any], kind: str, *, race: bool
 ) -> str | None:
-    """Un `edit` o `revoke` del teléfono (F7-13h): solo sobre un mensaje de esta cuenta. Uno que
-    aún no está (el eco original puede esperar la carrera) espera mientras dura `race`."""
+    """`edit` o `revoke` del teléfono (F7-13h), solo en esta cuenta; sin su mensaje, espera."""
     change: dict[str, Any] = found if isinstance(found := echo.get(kind), dict) else {}
     target = change.get("original_message_id")
     if not isinstance(target, str):
@@ -318,11 +317,9 @@ def _change(
 def receive_echo(
     ctx: TenantContext, account: ChannelAccount, echo: dict[str, Any], *, race: bool
 ) -> str | None:
-    """Un eco de la app del teléfono ya enrutado (ADR-032 §4, F7-13g): `None` si quedó registrado
-    (o ya estaba) o el motivo para ignorarlo. `Deferred` si espera: sin teléfono (#1344) o, con
-    `race`, un envío del CRM a ese teléfono en esta cuenta que sigue `SENDING`. F7-13h: imagen y
-    video con su adjunto (flujo de F7-09a, antivirus); documento, `UNSUPPORTED` con frase fija;
-    `edit` y `revoke`, `_change`."""
+    """Un eco de la app del teléfono ya enrutado (ADR-032 §4): `None` si quedó registrado (o ya
+    estaba) o el motivo para ignorarlo. `Deferred` si espera: sin teléfono (#1344) o, con `race`,
+    un envío del CRM a ese teléfono en esta cuenta que sigue `SENDING`. Medios: F7-13h."""
     alias = require_scope(ctx)
     kind, external, to = echo.get("type"), echo["id"], echo.get("to")
     if kind in ("edit", "revoke"):

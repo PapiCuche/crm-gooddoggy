@@ -98,6 +98,6 @@ export interface Message {
    * @nullable
    */
   revoked_at: string | null;
-  /** El medio de un mensaje entrante o enviado desde el teléfono; `null` si no tiene. */
+  /** El medio de un mensaje entrante o enviado desde el teléfono; `null` si no tiene o se eliminó en el teléfono. */
   readonly attachment: MessageAttachment | null;
 }
