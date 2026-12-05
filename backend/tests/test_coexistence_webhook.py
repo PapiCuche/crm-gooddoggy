@@ -1,0 +1,390 @@
+"""F7-13f (ADR-032 §3, §10): el webhook acepta los campos de la coexistencia, los enruta solo a la
+organización dueña del número o del WABA y confirma con la Graph API (falsa) una desconexión desde
+el teléfono antes de cambiar la cuenta. PostgreSQL real con `crm_app`; nada llama a Meta."""
+
+import logging
+from types import SimpleNamespace
+from typing import Any
+from uuid import UUID
+
+import psycopg
+import pytest
+from django.core import mail as django_mail
+from django.utils import timezone
+
+from apps.conversations import accounts, credentials, ingress, meta_webhook, tasks
+from apps.conversations.meta_webhook import BODY_MAX, parse
+from apps.conversations.models import ChannelAccount
+from core.ids import new_id
+from core.tenancy.scope import tenant_scope
+from tests.meta_sim import coexistence as sim
+from tests.meta_sim.graph import TEST_TOKEN, FakeGraph
+from tests.meta_sim.webhooks import BSUID, PHONE_NUMBER_ID, WABA_ID, deliver, encode
+from tests.test_authorization import give
+from tests.test_channel_health import OLD, read
+from tests.test_memberships import ctx, join, make_user
+from tests.test_meta_webhook import channel, post
+from tests.test_webhook_ingress import force, rows
+from tests.test_whatsapp_outbound import graph
+
+__all__ = ["channel", "graph"]  # los fixtures, para pytest
+pytestmark = pytest.mark.usefixtures("tenant_db")
+DB = psycopg.Connection[Any]
+OTHER_WABA, OTHER_NUMBER = "100000000000007", "100000000000008"
+NUMBERED = ("echo_text", "history", "history_declined", "contact_add")
+GONE = ("partner_removed", "partner_removed_by_phone", "account_offboarded")
+COUNTS = (
+    "SELECT (SELECT count(*) FROM messages), (SELECT count(*) FROM contacts),"
+    " (SELECT count(*) FROM conversations)"
+)
+
+
+@pytest.fixture
+def world(orgs: dict[str, UUID], graph: FakeGraph, settings: Any) -> SimpleNamespace:
+    """A y B; vera gestiona los canales de A. El número de A está en la app del teléfono."""
+    settings.APP_ORIGIN = "https://crm.example"
+    vera = make_user(email="vera@example.com")
+    give(orgs["A"], join(orgs["A"], vera).pk, {"channels.manage": None})
+    graph.on_biz_app.add(PHONE_NUMBER_ID)
+    return SimpleNamespace(a=orgs["A"], b=orgs["B"], graph=graph)
+
+
+def account(org: UUID, number: str = PHONE_NUMBER_ID, waba: str = WABA_ID, **over: Any) -> UUID:
+    """Una cuenta de WhatsApp `CONNECTED` con su token cifrado (`CLOUD_API` por omisión)."""
+    mine = new_id()
+    fields = {"status": "CONNECTED", "quality_rating": "GREEN", "last_healthcheck_at": OLD}
+    with tenant_scope(ctx(org)) as tenant:
+        stored = credentials.store(tenant, mine, TEST_TOKEN)
+        ChannelAccount.objects.create(
+            id=mine, platform="WHATSAPP", name="WA", credential_id=stored.pk,
+            external_account_id=number, external_parent_id=waba, **fields | over,
+        )  # fmt: skip
+    return mine
+
+
+def coex(org: UUID, number: str = PHONE_NUMBER_ID, waba: str = WABA_ID, **over: Any) -> UUID:
+    now = timezone.now()
+    return account(org, number, waba, connection_mode="COEXISTENCE", coexistence_onboarded_at=now,
+                   **over)  # fmt: skip
+
+
+def events(migrator: DB) -> list[str]:
+    found = migrator.execute("SELECT event_type FROM outbox_events ORDER BY occurred_at, id")
+    return [row[0] for row in found.fetchall()]
+
+
+def state(org: UUID, pk: UUID) -> tuple[str, str | None]:
+    found = read(org, pk)
+    return found.status, found.status_detail
+
+
+def ignored(migrator: DB) -> list[tuple[str, str]]:
+    return sorted((r["status"], r["ignored_reason"]) for r in rows(migrator).values())
+
+
+# --- El esquema: un ítem por eco, por trozo, por contacto y por evento; lo malo, solo ---------
+
+
+def test_every_coexistence_shape_becomes_its_item_with_its_key() -> None:
+    found = {name: parse(sent.body).items for name, sent in sim.catalogue().items()}
+    assert [(i.kind, i.key) for i in found["echo_text"]] == [
+        ("echo", "wa:echo:wamid.SIMECHO000001")
+    ]
+    (chunk,) = found["history"]
+    assert chunk.kind == "history" and chunk.key.startswith(f"wa:history:{PHONE_NUMBER_ID}:0:1:")
+    assert found["history_declined"][0].key == f"wa:history:{PHONE_NUMBER_ID}:declined"
+    (book,) = found["contact_add"]
+    assert book.kind == "contact_sync" and book.key.endswith(f":add:{sim.AT}")
+    assert BSUID not in book.key and book.key != found["contact_remove"][0].key  # resumido
+    for name in ("partner_added", "partner_removed", "account_offboarded", "account_reconnected"):
+        (event,) = found[name]  # el WABA de `waba_info`, nunca la cartera del socio
+        assert (event.kind, event.waba_id, event.phone_number_id) == ("account", WABA_ID, None)
+    for name in NUMBERED:
+        assert {(i.waba_id, i.phone_number_id) for i in found[name]} == {(WABA_ID, PHONE_NUMBER_ID)}
+
+
+def test_a_partner_event_without_waba_info_is_dropped_never_routed_by_the_partner_entry() -> None:
+    value = {"event": "PARTNER_REMOVED"}  # su `entry.id` coincide con un WABA: no cuenta
+    body = {
+        "object": "whatsapp_business_account",
+        "entry": [{"id": WABA_ID, "changes": [{"field": "account_update", "value": value}]}],
+    }
+    assert parse(encode(body)) == meta_webhook.Parsed([], ["waba_info"])
+    value["waba_info"] = {"waba_id": "no-es-un-id"}
+    assert parse(encode(body)).items == []
+    value |= {"event": "VERIFIED_ACCOUNT"}  # lo que no es de la coexistencia sigue como hoy
+    assert [i.kind for i in parse(encode(body)).items] == ["other"]
+
+
+def test_a_bad_item_is_discarded_alone_and_the_rest_of_the_change_still_counts() -> None:
+    good = sim.chunk(sim.conversation(1))
+    bad_phase = sim.chunk(sim.conversation(2), phase=3)
+    flag = sim.chunk(sim.conversation(3)) | {"metadata": {"phase": True, "chunk_order": 1,
+                                                          "progress": 1}}  # fmt: skip
+    parsed = parse(sim.history(good, bad_phase, flag, "x").body)  # type: ignore[arg-type]
+    assert [i.kind for i in parsed.items] == ["history"] and len(parsed.rejected) == 3
+    edited = sim.contact() | {"action": "edit"}
+    anonymous = sim.contact() | {"contact": {"full_name": "Sin id"}}
+    parsed = parse(sim.contacts(edited, anonymous, sim.contact("remove")).body)
+    assert [i.key.split(":")[3] for i in parsed.items] == ["remove"] and len(parsed.rejected) == 2
+    parsed = parse(sim.echoes(sim.echo(wamid=" spaced"), sim.echo(wamid="wamid.OK")).body)
+    assert [i.key for i in parsed.items] == ["wa:echo:wamid.OK"] and parsed.rejected == ["mid"]
+    media = sim.signed("history", sim.numbered(messages=[{"id": "x"}]))  # D-COEX-10: fuera
+    assert parse(media.body) == meta_webhook.Parsed([], ["history"])
+
+
+def test_a_list_over_its_cap_stores_nothing_and_asks_meta_to_retry(
+    monkeypatch: pytest.MonkeyPatch, migrator: DB
+) -> None:
+    monkeypatch.setattr(meta_webhook, "MAX_ROWS", 2)
+    many = sim.echoes(*(sim.echo(wamid=f"wamid.E{n}") for n in range(3)))
+    assert post(many).status_code == 503 and rows(migrator) == {}
+
+
+def test_a_signed_three_megabyte_history_chunk_is_accepted_and_a_larger_body_is_413(
+    migrator: DB,
+) -> None:
+    near = sim.large(BODY_MAX - 200_000)
+    assert len(near.body) <= BODY_MAX and post(near).status_code == 200
+    assert [r["kind"] for r in rows(migrator).values()] == ["history"]  # un ítem por trozo
+    assert post(deliver(near.body + b" " * (BODY_MAX - len(near.body) + 1))).status_code == 413
+
+
+# --- El enrutado de ecos, historial y contactos -----------------------------------------------
+
+
+@pytest.mark.parametrize("name", NUMBERED)
+def test_a_signed_event_for_another_orgs_number_writes_nothing_and_alerts(
+    name: str, world: SimpleNamespace, migrator: DB, caplog: pytest.LogCaptureFixture
+) -> None:
+    """El número es de B, con otro WABA; el evento trae el WABA de A (que A usa en otro número)."""
+    mine = coex(world.a, OTHER_NUMBER)
+    theirs = coex(world.b, waba=OTHER_WABA)
+    caplog.set_level(logging.INFO)
+    assert post(sim.catalogue()[name]).status_code == 200
+    assert ingress.process() == {"IGNORED": 1}
+    assert ignored(migrator) == [("IGNORED", "WABA_MISMATCH")]
+    assert "meta.webhook.waba_mismatch" in caplog.text and str(theirs) in caplog.text
+    assert migrator.execute(COUNTS).fetchone() == (0, 0, 0) and events(migrator) == []
+    assert state(world.a, mine) == state(world.b, theirs) == ("CONNECTED", None)
+    for private in (BSUID, sim.CUSTOMER, "Desde el teléfono", "Pregunta"):
+        assert private not in caplog.text, private
+
+
+@pytest.mark.parametrize("name", NUMBERED)
+def test_an_unknown_number_or_a_cloud_api_account_ignores_the_item(
+    name: str, world: SimpleNamespace, migrator: DB, caplog: pytest.LogCaptureFixture
+) -> None:
+    post(sim.catalogue()[name])
+    assert ingress.process() == {"IGNORED": 1}  # sin cuenta: lo mismo que una de otra org
+    assert ignored(migrator) == [("IGNORED", "UNKNOWN_NUMBER")]
+    plain = account(world.a)  # `CLOUD_API`: un eco aquí no puede ser de la app del teléfono
+    migrator.execute("DELETE FROM webhook_ingress")
+    post(sim.catalogue()[name])
+    assert ingress.process() == {"IGNORED": 1} and "meta.webhook.not_coexistence" in caplog.text
+    assert [r["ignored_reason"] for r in rows(migrator).values()] == ["NOT_COEXISTENCE"]
+    assert migrator.execute(COUNTS).fetchone() == (0, 0, 0) and state(world.a, plain)[0] == (
+        "CONNECTED"
+    )
+
+
+@pytest.mark.parametrize("name", NUMBERED)
+def test_a_routed_coexistence_item_waits_for_its_processor_and_is_never_lost_or_acted_on(
+    name: str, world: SimpleNamespace, migrator: DB
+) -> None:
+    mine = coex(world.a, status="PENDING", status_detail="WEBHOOK_NOT_SEEN")
+    post(sim.catalogue()[name])
+    post(sim.catalogue()[name])  # Meta repite: la misma clave, un solo ítem
+    assert ingress.process() == {"FAILED": 1}
+    (item,) = rows(migrator).values()
+    assert (item["status"], item["attempts"], item["payload"] is not None) == ("FAILED", 0, True)
+    wait = migrator.execute("SELECT next_attempt_at - now() FROM webhook_ingress").fetchone()[0]
+    assert 5.9 * 3600 < wait.total_seconds() <= 6 * 3600  # 6 h, sin gastar intentos
+    assert migrator.execute("SELECT count(*) FROM webhook_failures").fetchone() == (0,)
+    assert ingress.process() == {}  # no vuelve antes de su hora
+    assert migrator.execute(COUNTS).fetchone() == (0, 0, 0)  # ni mensajes, ni contactos, ni chats
+    assert state(world.a, mine) == ("CONNECTED", None)  # el primer evento firmado: «visto»
+    for _ in range(12):  # el intento nunca se gasta: nunca llega a `DEAD`
+        force(migrator, item["event_key"], "next_attempt_at = now()")
+        assert ingress.process() == {"FAILED": 1}
+    force(migrator, item["event_key"], "received_at = now() - interval '91 days'")
+    assert ingress.purge(90, 100) == 1  # la retención de la ingesta (90 días) lo borra
+
+
+# --- `account_update`: por WABA, una sola organización, y confirmado con la Graph API ----------
+
+
+def receive(name: str) -> dict[str, int]:
+    post(sim.catalogue()[name])
+    return ingress.process()
+
+
+@pytest.mark.parametrize("name", GONE)
+def test_a_forged_disconnect_degrades_and_the_graph_check_restores_the_account(
+    name: str, world: SimpleNamespace, migrator: DB
+) -> None:
+    mine = coex(world.a, quality_rating="GREEN")
+    assert receive(name) == {"PROCESSED": 1}
+    assert state(world.a, mine) == ("DEGRADED", "APP_DISCONNECTED")
+    assert events(migrator) == ["channel_account.app_disconnected"]
+    assert tasks.check_account(world.a, mine) == "OK"  # Meta: el número sigue en la app
+    assert state(world.a, mine) == ("CONNECTED", None)
+    found = migrator.execute(
+        "SELECT action, metadata::text FROM audit_logs WHERE entity_type = 'channel_account'"
+    ).fetchall()
+    assert [a for a, _ in found] == ["channel_account.app_disconnected", "channel_account.health"]
+    for _, metadata in found:  # ids y códigos, nunca el WABA, el número ni el evento
+        assert WABA_ID not in metadata and PHONE_NUMBER_ID not in metadata
+    assert django_mail.outbox == []
+
+
+def test_a_confirmed_disconnect_disconnects_without_deregistering_and_tells_the_managers(
+    world: SimpleNamespace, migrator: DB, caplog: pytest.LogCaptureFixture
+) -> None:
+    mine, other = coex(world.a), coex(world.a, OTHER_NUMBER)  # dos números del WABA
+    world.graph.on_biz_app.clear()
+    caplog.set_level(logging.INFO)
+    assert receive("partner_removed_by_phone") == {"PROCESSED": 1}
+    assert state(world.a, other) == ("DEGRADED", "APP_DISCONNECTED")  # sin número: todas
+    assert tasks.check_account(world.a, mine) == "APP_GONE"
+    found = read(world.a, mine)
+    assert (found.status, found.status_detail, found.deleted_at) == (
+        "DISCONNECTED", "APP_DISCONNECTED", None)  # fmt: skip
+    assert found.credential_id is not None  # se conserva: un regreso confirmado la reutiliza
+    assert [m.to for m in django_mail.outbox] == [["vera@example.com"]]
+    assert "channel.alert.app_disconnected" in caplog.text and str(mine) in caplog.text
+    assert all(m == "GET" for m, _ in world.graph.requests)  # ni desregistro ni nada que escriba
+    assert tasks.check_account(world.a, mine) == "APP_GONE"  # ya confirmada: sin otro correo
+    assert len(django_mail.outbox) == 1 and state(world.a, mine)[0] == "DISCONNECTED"
+
+
+def test_a_reconnect_is_only_believed_after_the_graph_check(
+    world: SimpleNamespace, migrator: DB
+) -> None:
+    gone = coex(world.a, status="DISCONNECTED", status_detail="APP_DISCONNECTED")
+    world.graph.on_biz_app.clear()
+    assert receive("account_reconnected") == {"PROCESSED": 1}
+    assert events(migrator) == ["channel_account.app_reconnecting"]
+    assert state(world.a, gone) == ("DISCONNECTED", "APP_DISCONNECTED")  # aún nada
+    assert tasks.check_account(world.a, gone) == "APP_GONE"
+    assert state(world.a, gone) == ("DISCONNECTED", "APP_DISCONNECTED")  # Meta no lo confirma
+    world.graph.on_biz_app.add(PHONE_NUMBER_ID)
+    world.graph.quality = "RED"
+    assert tasks.check_account(world.a, gone) == "OK"
+    assert state(world.a, gone) == ("DEGRADED", "QUALITY_LOW")  # vuelve, y con su calidad
+
+
+@pytest.mark.parametrize("status", ["PENDING", "ERROR", "DISCONNECTED"])
+def test_a_disconnect_never_touches_an_account_that_is_not_working(
+    status: str, world: SimpleNamespace, migrator: DB
+) -> None:
+    detail = {"PENDING": "WEBHOOK_NOT_SEEN", "ERROR": "TOKEN_INVALID",
+              "DISCONNECTED": "DISCONNECTED_BY_ADMIN"}[status]  # fmt: skip
+    mine = coex(world.a, status=status, status_detail=detail)
+    assert receive("partner_removed") == {"PROCESSED": 1} and events(migrator) == []
+    assert receive("account_reconnected") == {"PROCESSED": 1} and events(migrator) == []
+    assert state(world.a, mine) == (status, detail)
+
+
+def test_a_waba_in_two_orgs_unknown_or_without_coexistence_changes_nothing(
+    world: SimpleNamespace, migrator: DB, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert receive("partner_removed") == {"IGNORED": 1}  # nadie tiene ese WABA
+    plain = account(world.a)
+    assert receive("account_offboarded") == {"IGNORED": 1}  # solo `CLOUD_API`
+    mine = coex(world.a, OTHER_NUMBER)
+    theirs = account(world.b, "100000000000009")  # el hueco de #1324: falla cerrado
+    assert receive("partner_removed_by_phone") == {"IGNORED": 1}
+    assert sorted(r for _, r in ignored(migrator)) == [
+        "NOT_COEXISTENCE", "UNKNOWN_WABA", "WABA_AMBIGUOUS"]  # fmt: skip
+    assert "meta.webhook.waba_ambiguous" in caplog.text and WABA_ID not in caplog.text
+    assert {state(world.a, plain), state(world.a, mine), state(world.b, theirs)} == {
+        ("CONNECTED", None)
+    }
+    assert events(migrator) == []
+
+
+def test_the_partner_entry_id_never_routes_even_when_it_equals_a_waba(
+    world: SimpleNamespace, migrator: DB
+) -> None:
+    mine = coex(world.a)
+    value = {"event": "PARTNER_REMOVED"}  # sin `waba_info`; `entry.id` = el WABA de A, por azar
+    sent = sim.signed("account_update", value)
+    assert post(sent).status_code == 200 and rows(migrator) == {}
+    assert ingress.process() == {} and state(world.a, mine) == ("CONNECTED", None)
+
+
+def test_meta_unavailable_keeps_the_account_degraded_and_the_task_retries(
+    world: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = coex(world.a)
+    receive("partner_removed")
+    monkeypatch.setattr(tasks.graph, "phone_number", unavailable)
+    assert tasks.check_account(world.a, mine) == "UNAVAILABLE"
+    assert state(world.a, mine) == ("DEGRADED", "APP_DISCONNECTED")
+    retried: list[int] = []
+
+    def retry(**kw: Any) -> Exception:
+        retried.append(kw["countdown"])
+        return RuntimeError("otra vez")
+
+    monkeypatch.setattr(tasks.confirm_app, "retry", retry)
+    with pytest.raises(RuntimeError):
+        tasks.confirm_app.run(str(mine), str(world.a))
+    assert retried == [tasks.BACKOFF_SECONDS]
+
+
+def unavailable(*_: Any) -> Any:
+    raise tasks.graph.GraphUnavailable
+
+
+def test_a_stale_confirmation_is_a_no_op(world: SimpleNamespace, migrator: DB) -> None:
+    mine = coex(world.a)
+    receive("partner_removed")
+    with tenant_scope(ctx(world.a)) as tenant:
+        other = read(world.a, mine).credential_id
+        assert not accounts.app_gone(tenant, channel_account_id=mine, credential_id=mine)
+        ChannelAccount.objects.filter(pk=mine).update(status_detail="QUALITY_LOW")
+        assert not accounts.app_gone(tenant, channel_account_id=mine, credential_id=other)
+    assert state(world.a, mine) == ("DEGRADED", "QUALITY_LOW")
+
+
+def test_the_outbox_event_enqueues_the_confirmation_in_its_organization(
+    world: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = coex(world.a)
+    receive("partner_removed")
+    queued: list[dict[str, str]] = []
+    monkeypatch.setattr(tasks.confirm_app, "apply_async", lambda kwargs: queued.append(kwargs))
+    event = migrator.execute("SELECT id FROM outbox_events").fetchone()[0]
+    for org in (world.a, world.b):  # el evento de A no existe en B
+        done = tasks.app_event.apply(kwargs={"event_id": str(event), "organization_id": str(org)})
+        assert done.successful()
+    assert queued == [{"account_id": str(mine), "organization_id": str(world.a)}]
+
+
+# --- La función `SECURITY DEFINER` -------------------------------------------------------------
+
+
+def test_the_parent_resolver_is_minimal_and_only_sees_live_whatsapp_accounts(
+    world: SimpleNamespace, migrator: DB
+) -> None:
+    signature = "public.resolve_channel_accounts_by_parent(text, text)"
+    found = migrator.execute(
+        "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig::text,"
+        " has_function_privilege('public', p.oid, 'EXECUTE'),"
+        " has_function_privilege('crm_app', p.oid, 'EXECUTE'), pg_get_function_result(p.oid)"
+        " FROM pg_proc p WHERE p.oid = %s::regprocedure",
+        [signature],
+    ).fetchone()
+    assert found == (True, "crm_migrator", '{"search_path=pg_catalog, public, pg_temp"}', False,
+                     True, "TABLE(organization_id uuid, channel_account_id uuid)")  # fmt: skip
+    mine, theirs = coex(world.a), account(world.b, OTHER_NUMBER, OTHER_WABA)
+    gone = coex(world.a, "100000000000009")
+    with tenant_scope(ctx(world.a)):
+        ChannelAccount.objects.filter(pk=gone).update(deleted_at=timezone.now())
+    assert ingress.resolve_parent(WABA_ID) == [(world.a, mine)]
+    assert ingress.resolve_parent(OTHER_WABA) == [(world.b, theirs)]
+    assert ingress.resolve_parent(PHONE_NUMBER_ID) == []
+    sql = "SELECT * FROM public.resolve_channel_accounts_by_parent(%s, %s)"
+    assert ingress._call(sql, ["MESSENGER", WABA_ID]) == []

@@ -15,7 +15,7 @@ from typing import Any
 from uuid import UUID
 
 from django.db import IntegrityError, connections, transaction
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.db.models.functions import Now
 from django.utils import timezone
 
@@ -336,9 +336,11 @@ def _demote(
     detail: str,
     action: str,
     credential_id: UUID | None = None,
+    was: str | None = None,
 ) -> bool:
-    """Cambia el estado de una cuenta viva que está en uno de `only` (lo que informa el proveedor,
-    sin permiso de persona): `to` con su `detail`, auditado y con evento, solo con ids."""
+    """Cambia el estado de una cuenta viva que está en uno de `only` (y, con `was`, con ese
+    detalle; lo que informa el proveedor, sin permiso de persona): `to` con su `detail`, auditado y
+    con evento, solo con ids."""
     alias = require_scope(ctx)
     with transaction.atomic(using=alias):
         real = ChannelAccount.objects.filter(platform__in=REAL, deleted_at__isnull=True)
@@ -346,6 +348,8 @@ def _demote(
         found = found.filter(pk=account_id, status__in=only)
         if credential_id is not None:  # el resultado es de ESA credencial: ¿se rotó mientras tanto?
             found = found.filter(credential_id=credential_id)
+        if was is not None:
+            found = found.filter(status_detail=was)
         if (account := found.first()) is None:
             return False
         old, account.status, account.status_detail = account.status, to, detail
@@ -389,18 +393,54 @@ def mark_degraded(
 
 
 CHECKED = ("PENDING", "CONNECTED", "DEGRADED")  # las que se comprueban (ADR-029 §12)
+# F7-13f: desconectada desde el teléfono, sin confirmar (`DEGRADED`) o confirmada (`DISCONNECTED`,
+# viva: un `ACCOUNT_RECONNECTED` confirmado la devuelve). Su comprobación lee también la app.
+APP = Q(status__in=("DEGRADED", "DISCONNECTED"), status_detail="APP_DISCONNECTED")
+GONE = ("PARTNER_REMOVED", "ACCOUNT_OFFBOARDED")
+
+
+def app_event(ctx: TenantContext, *, channel_account_id: UUID, event: str) -> bool:
+    """Un `account_update` de la coexistencia ya enrutado a esta cuenta (F7-13f; ADR-032 §3). Nada
+    se desconecta a ciegas: `PARTNER_REMOVED` y `ACCOUNT_OFFBOARDED` dejan una cuenta `CONNECTED` o
+    `DEGRADED` en `DEGRADED` (`APP_DISCONNECTED`), y su evento encola la comprobación con la Graph
+    API; `ACCOUNT_RECONNECTED` solo la pide, y solo para una cuenta en `APP_DISCONNECTED`. Una
+    `PENDING` no cambia (nunca podría volver). `False` si no hizo nada."""
+    if event in GONE:
+        only, action = ("CONNECTED", "DEGRADED"), "channel_account.app_disconnected"
+        return _demote(ctx, channel_account_id, only=only, to="DEGRADED",
+                       detail="APP_DISCONNECTED", action=action)  # fmt: skip
+    if event != "ACCOUNT_RECONNECTED":
+        return False
+    alias = require_scope(ctx)
+    with transaction.atomic(using=alias):
+        found = _live().using(alias).select_for_update(no_key=True)
+        if (account := found.filter(APP, pk=channel_account_id).first()) is None:
+            return False
+        _announce(ctx, "channel_account.app_reconnecting", account, None, None)
+    return True
+
+
+def app_gone(ctx: TenantContext, *, channel_account_id: UUID, credential_id: UUID) -> bool:
+    """La Graph API confirmó la desconexión desde el teléfono (el número salió de la coexistencia
+    o el token ya no vale): `DEGRADED` (`APP_DISCONNECTED`) pasa a `DISCONNECTED` con el mismo
+    detalle, solo si sigue así y con esa credencial. Ni se borra ni se invalida la credencial."""
+    return _demote(ctx, channel_account_id, only=("DEGRADED",), to="DISCONNECTED",
+                   detail="APP_DISCONNECTED", action="channel_account.app_disconnect_confirmed",
+                   credential_id=credential_id, was="APP_DISCONNECTED")  # fmt: skip
 
 
 def health_target(
     ctx: TenantContext, *, channel_account_id: UUID
-) -> tuple[str, str, str, Credential] | None:
+) -> tuple[str, str, str, Credential, bool] | None:
     """Lo que la comprobación de salud necesita de una cuenta viva `PENDING`, `CONNECTED` o
     `DEGRADED`: su plataforma, su WABA (o su página en Messenger e Instagram, F7b-06g), su número
     (o su cuenta) y su credencial viva (la fila cifrada: el token se abre solo durante la llamada a
-    Meta). `None` si ya no se comprueba o no tiene credencial."""
+    Meta), y si está en `APP_DISCONNECTED` (F7-13f: también `DISCONNECTED`, viva). `None` si ya no
+    se comprueba o no tiene credencial."""
     alias = require_scope(ctx)
     real = ChannelAccount.objects.filter(platform__in=REAL, deleted_at__isnull=True)
-    account = real.using(alias).filter(pk=channel_account_id, status__in=CHECKED).first()
+    checked = Q(status__in=CHECKED) | APP
+    account = real.using(alias).filter(checked, pk=channel_account_id).first()
     live = Credential.objects.using(alias).filter(
         pk=account.credential_id if account else None, owner_id=channel_account_id,
         revoked_at__isnull=True,
@@ -409,7 +449,8 @@ def health_target(
         return None
     page = account.external_account_id if account.platform == Platform.MESSENGER else None
     parent = page or account.external_parent_id or ""
-    return account.platform, parent, account.external_account_id, credential
+    app = account.status_detail == "APP_DISCONNECTED"
+    return account.platform, parent, account.external_account_id, credential, app
 
 
 def apply_subscription(
@@ -453,25 +494,29 @@ def note_attempt(ctx: TenantContext, *, channel_account_id: UUID) -> None:
 
 
 def apply_health(
-    ctx: TenantContext, *, channel_account_id: UUID, credential_id: UUID, quality: str, tier: str
-) -> bool:
+    ctx: TenantContext, *, channel_account_id: UUID, credential_id: UUID, quality: str, tier: str,
+    app: bool = False,
+) -> bool:  # fmt: skip
     """Una comprobación de salud correcta (ADR-029 §12): guarda la calidad, el nivel de mensajería
     y la hora; una cuenta `PENDING` con el webhook ya visto pasa a `CONNECTED`; calidad `YELLOW` o
     `RED` deja `DEGRADED` (`QUALITY_LOW`) y calidad recuperada vuelve a `CONNECTED` (solo la
     degradada por calidad). Audita y avisa solo si algo cambió, con ids y valores cerrados.
     `False` si la cuenta ya no se comprueba (desconectada, en `ERROR`, borrada) o, como en
     `apply_subscription`, si ya no usa `credential_id` (F7b-20): se rotó durante la llamada a Meta
-    y la rotación ya aplicó una lectura más reciente; nada se escribe."""
+    y la rotación ya aplicó una lectura más reciente; nada se escribe. Con `app` (F7-13f), Meta
+    acaba de decir también que el número sigue en la coexistencia: una cuenta en `APP_DISCONNECTED`
+    vuelve a `CONNECTED` antes de la regla de la calidad."""
     alias = require_scope(ctx)
     with transaction.atomic(using=alias):
         found = _live().using(alias).select_for_update(no_key=True).annotate(db_now=Now())
-        account = found.filter(
-            pk=channel_account_id, status__in=CHECKED, credential_id=credential_id
-        ).first()  # fmt: skip
+        checked = Q(status__in=CHECKED) | APP if app else Q(status__in=CHECKED)
+        account = found.filter(checked, pk=channel_account_id, credential_id=credential_id).first()
         if account is None:
             return False
         before = {"status": account.status, "quality_rating": account.quality_rating,
                   "messaging_limit_tier": account.messaging_limit_tier}  # fmt: skip
+        if app and account.status_detail == "APP_DISCONNECTED":
+            account.status, account.status_detail = "CONNECTED", None
         _by_quality(account, quality)
         account.quality_rating, account.messaging_limit_tier = quality, tier
         changes = {key: [was, getattr(account, key)] for key, was in before.items()
