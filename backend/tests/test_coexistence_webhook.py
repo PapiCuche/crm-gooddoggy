@@ -13,16 +13,18 @@ from django.core import mail as django_mail
 from django.utils import timezone
 
 from apps.conversations import accounts, credentials, ingress, meta_webhook, tasks
+from apps.conversations import graph as graph_api
 from apps.conversations.meta_webhook import BODY_MAX, parse
 from apps.conversations.models import ChannelAccount
 from core.ids import new_id
 from core.tenancy.scope import tenant_scope
+from tests.factories import make_user
 from tests.meta_sim import coexistence as sim
 from tests.meta_sim.graph import TEST_TOKEN, FakeGraph
-from tests.meta_sim.webhooks import BSUID, PHONE_NUMBER_ID, WABA_ID, deliver, encode
+from tests.meta_sim.webhooks import BSUID, CUSTOMER, PHONE_NUMBER_ID, WABA_ID, deliver, encode
 from tests.test_authorization import give
 from tests.test_channel_health import OLD, read
-from tests.test_memberships import ctx, join, make_user
+from tests.test_memberships import ctx, join
 from tests.test_meta_webhook import channel, post
 from tests.test_webhook_ingress import force, rows
 from tests.test_whatsapp_outbound import graph
@@ -104,7 +106,7 @@ def test_every_coexistence_shape_becomes_its_item_with_its_key() -> None:
 
 
 def test_a_partner_event_without_waba_info_is_dropped_never_routed_by_the_partner_entry() -> None:
-    value = {"event": "PARTNER_REMOVED"}  # su `entry.id` coincide con un WABA: no cuenta
+    value: dict[str, Any] = {"event": "PARTNER_REMOVED"}  # `entry.id` = un WABA: no cuenta
     body = {
         "object": "whatsapp_business_account",
         "entry": [{"id": WABA_ID, "changes": [{"field": "account_update", "value": value}]}],
@@ -167,7 +169,7 @@ def test_a_signed_event_for_another_orgs_number_writes_nothing_and_alerts(
     assert "meta.webhook.waba_mismatch" in caplog.text and str(theirs) in caplog.text
     assert migrator.execute(COUNTS).fetchone() == (0, 0, 0) and events(migrator) == []
     assert state(world.a, mine) == state(world.b, theirs) == ("CONNECTED", None)
-    for private in (BSUID, sim.CUSTOMER, "Desde el teléfono", "Pregunta"):
+    for private in (BSUID, CUSTOMER, "Desde el teléfono", "Pregunta"):
         assert private not in caplog.text, private
 
 
@@ -198,7 +200,7 @@ def test_a_routed_coexistence_item_waits_for_its_processor_and_is_never_lost_or_
     assert ingress.process() == {"FAILED": 1}
     (item,) = rows(migrator).values()
     assert (item["status"], item["attempts"], item["payload"] is not None) == ("FAILED", 0, True)
-    wait = migrator.execute("SELECT next_attempt_at - now() FROM webhook_ingress").fetchone()[0]
+    wait = migrator.execute("SELECT next_attempt_at - now() FROM webhook_ingress").fetchone()[0]  # type: ignore[index]
     assert 5.9 * 3600 < wait.total_seconds() <= 6 * 3600  # 6 h, sin gastar intentos
     assert migrator.execute("SELECT count(*) FROM webhook_failures").fetchone() == (0,)
     assert ingress.process() == {}  # no vuelve antes de su hora
@@ -319,7 +321,7 @@ def test_meta_unavailable_keeps_the_account_degraded_and_the_task_retries(
 ) -> None:
     mine = coex(world.a)
     receive("partner_removed")
-    monkeypatch.setattr(tasks.graph, "phone_number", unavailable)
+    monkeypatch.setattr(graph_api, "phone_number", unavailable)
     assert tasks.check_account(world.a, mine) == "UNAVAILABLE"
     assert state(world.a, mine) == ("DEGRADED", "APP_DISCONNECTED")
     retried: list[int] = []
@@ -335,7 +337,7 @@ def test_meta_unavailable_keeps_the_account_degraded_and_the_task_retries(
 
 
 def unavailable(*_: Any) -> Any:
-    raise tasks.graph.GraphUnavailable
+    raise graph_api.GraphUnavailable
 
 
 def test_a_stale_confirmation_is_a_no_op(world: SimpleNamespace, migrator: DB) -> None:
@@ -343,11 +345,12 @@ def test_a_stale_confirmation_is_a_no_op(world: SimpleNamespace, migrator: DB) -
     receive("partner_removed")
     with tenant_scope(ctx(world.a)) as tenant:
         other = read(world.a, mine).credential_id
+        assert other is not None
         assert not accounts.app_gone(tenant, channel_account_id=mine, credential_id=mine)
         ChannelAccount.objects.filter(pk=mine).update(status_detail="QUALITY_LOW")
         assert not accounts.app_gone(tenant, channel_account_id=mine, credential_id=other)
         ChannelAccount.objects.filter(pk=mine).update(status_detail="APP_DISCONNECTED")
-        assert other is not None  # una comprobación leída antes del evento no la devuelve
+        # una comprobación leída antes del evento no la devuelve
         assert accounts.apply_health(tenant, channel_account_id=mine, credential_id=other,
                                      quality="GREEN", tier="TIER_1K")  # fmt: skip
     assert state(world.a, mine) == ("DEGRADED", "APP_DISCONNECTED")
@@ -360,7 +363,7 @@ def test_the_outbox_event_enqueues_the_confirmation_in_its_organization(
     receive("partner_removed")
     queued: list[dict[str, str]] = []
     monkeypatch.setattr(tasks.confirm_app, "apply_async", lambda kwargs: queued.append(kwargs))
-    event = migrator.execute("SELECT id FROM outbox_events").fetchone()[0]
+    event = migrator.execute("SELECT id FROM outbox_events").fetchone()[0]  # type: ignore[index]
     for org in (world.a, world.b):  # el evento de A no existe en B
         done = tasks.app_event.apply(kwargs={"event_id": str(event), "organization_id": str(org)})
         assert done.successful()
