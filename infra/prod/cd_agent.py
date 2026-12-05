@@ -60,6 +60,7 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 TOKEN = re.compile(r"[A-Za-z0-9_]{20,255}")
 ETAG = re.compile(r'(W/)?"[\w.:+/=-]{1,200}"')
 LIMIT = 4 << 20
+PER_PAGE, PAGES, PAYLOAD_MAX = 100, 5, 4096  # deployment records: up to 500 in 24 h; a payload is ~600 bytes
 ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0",
        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}  # no token, no credential helper
 PREFLIGHT = [str(ROOT / "infra/prod/cd-preflight.sh")]
@@ -70,9 +71,29 @@ OBSERVE = [str(ROOT / "infra/prod/cd-preflight.sh"), "--observe"]
 UNIT, SYSTEMCTL, CURL = ["systemd-run", "--quiet", "--collect"], ["systemctl"], ["curl"]
 # deploy.sh and its rollback. With the default Type=simple a unit killed by TERM, INT, HUP or PIPE is a clean exit
 # and `systemd-run --wait` returns 0; oneshot makes any signal a failure (real systemd 255, F1-20i #1175). Its start
-# timeout would be infinite: 1 h each (TERM, then a failure), so 2 h + 30 min of observation fit in the agent's 3 h.
-WAITED = ["--property=Type=oneshot", "--property=TimeoutStartSec=3600", "--wait"]
+# timeout would be infinite: a cap each, then TERM, KILL after TimeoutStopSec, and a failure.
+# --rollback is a deploy of release.env.previous (pull, pre-deploy dump, migrate, gate, its own way back): same cap.
+DEPLOY_MAX = ROLLBACK_MAX = 45 * 60
+STOP_MAX, WAIT_SLACK = 90, 60  # TimeoutStopSec of each waited unit; systemd-run's own time beyond the unit's
+
+
+def waited(cap: int) -> list[str]:
+    return ["--property=Type=oneshot", f"--property=TimeoutStartSec={cap}", f"--property=TimeoutStopSec={STOP_MAX}",
+            "--wait"]
+
+
 WINDOW, PROBE, UNHEALTHY = 30 * 60, 30, 3  # observation (§9): 30 min, a probe every 30 s, 3 bad probes in a row
+# Time budget of a run that deploys (review of #1254). crm-cd-agent.service kills the agent at TimeoutStartSec=3h:
+# cut there, no `fallo` notice leaves and a rollback unit runs unwatched. Worst case from the first git checkout on:
+# 2 checkouts (300 s), 4 systemctl calls (60 s: watcher start and stop, deploy unit inactive, rollback unit inactive),
+# 4 notices (4 URLs x 30 s), deploy.sh and its rollback (45 min each), 3 x (TimeoutStopSec + 60 s) (the two waits and
+# stopping the rollback unit), 30 min of observation plus a last probe (120 s) and its pause (30 s) = 9120 s
+# (2 h 32 min). execute() starts only with that plus 10 min left (python start, pipes held by a killed probe's
+# children), so the checks before it get at most 18 min; past that, a later cycle (nothing is consumed).
+AGENT_MAX, MARGIN = 3 * 3600, 600
+GIT_MAX, SYSTEMCTL_MAX, NOTICE_MAX, OBSERVE_MAX = 300, 60, 4 * 30, 120
+EXECUTION_MAX = 2 * GIT_MAX + 4 * SYSTEMCTL_MAX + 4 * NOTICE_MAX + DEPLOY_MAX + ROLLBACK_MAX \
+    + 3 * (STOP_MAX + WAIT_SLACK) + WINDOW + OBSERVE_MAX + PROBE
 WATCH_MAX = 3 * 3600  # the watcher never outlives a run (review of #1221), even if the agent dies
 PREFLIGHT_RETRY = 600  # a red cd-preflight.sh waits 10 min: it makes 4 anonymous GitHub calls (60/h per IP)
 MAX_RANGE = 200
@@ -148,7 +169,7 @@ class GitHub:
             return body, None
         try:
             return json.loads(body), tag
-        except ValueError:
+        except (ValueError, RecursionError):  # nested too deep: refused, not a crash of the whole pass
             raise Refused(f"GitHub answered invalid JSON for {path.split('?')[0]}") from None
 
 
@@ -231,22 +252,47 @@ class Agent:
         return rr.sha_arg(values.get("REVISION", ""), "REVISION of the release in production")
 
     def deployments(self) -> list:
-        """The latest records, with ETag. On a 304 the cached body is verified again (the 24 h window moves)."""
+        """Every record of the last 24 h (#1222: ten forged ones hid the good one), newest first, page by page: the
+        pages end at a short one or at a record older than 24 h; more than PAGES full ones refuses the whole pass.
+        page=N is built here (a Link header is never followed). ETag on page 1 only: on its 304 the cached list is
+        verified again (the 24 h window moves)."""
         cache, tag_file = self.state / "deployments.json", self.state / "etag"
         try:
             cached, etag = json.loads(cache.read_text()), tag_file.read_text().strip()
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             cached, etag = None, None
-        body, tag = self.gh.get(f"/repos/{REPO}/deployments?task=crm-release&environment=production&per_page=10",
-                                etag if cached is not None and ETAG.fullmatch(etag or "") else None)
+        query = f"/repos/{REPO}/deployments?task=crm-release&environment=production&per_page={PER_PAGE}&page="
+        body, tag = self.gh.get(f"{query}1", etag if cached is not None and ETAG.fullmatch(etag or "") else None)
         if body is None:
             body = cached
-        elif tag and ETAG.fullmatch(tag):
-            write(cache, json.dumps(body))
-            write(tag_file, tag)
+        else:
+            records = []
+            for page in range(2, PAGES + 2):
+                if not isinstance(body, list):
+                    break
+                records += body
+                if len(body) < PER_PAGE or any(self.stale(r) for r in body):
+                    body = records
+                    break
+                if page > PAGES:
+                    raise Refused(f"deployments: more than {PAGES * PER_PAGE} records in 24 h (flooding?)")
+                body = self.gh.get(f"{query}{page}")[0]
+            if isinstance(body, list) and tag and ETAG.fullmatch(tag):
+                try:
+                    text = json.dumps(body)
+                except RecursionError:
+                    raise Refused("deployments: nested too deep") from None
+                write(cache, text)
+                write(tag_file, tag)
         if not isinstance(body, list):
             raise Refused("deployments: not a list")
         return body
+
+    def stale(self, record) -> bool:
+        try:
+            return self.now - when(record.get("created_at"), "created_at") > rr.VALID_FOR
+        except (Refused, AttributeError):
+            return False  # unknown: the next page is read (bounded by PAGES)
 
     def cycle(self) -> dict | None:
         records = self.deployments()
@@ -287,7 +333,10 @@ class Agent:
         if record.get("task") != "crm-release" or record.get("environment") != "production":
             raise Refused("not a crm-release record of production")
         p = record["payload"]
-        if not isinstance(p, dict) or p.get("schema") != 1 or p.get("repository") != REPO:
+        if not isinstance(p, dict) or not all(not isinstance(v, (dict, list)) or isinstance(v, list) and not any(
+                isinstance(x, (dict, list)) for x in v) for v in p.values()) or len(json.dumps(p)) > PAYLOAD_MAX:
+            raise Refused(f"payload: not a flat object of at most {PAYLOAD_MAX} bytes")
+        if p.get("schema") != 1 or p.get("repository") != REPO:
             raise Refused("payload: unknown schema or another repository")
         sha, base = rr.sha_arg(p.get("sha"), "sha"), rr.sha_arg(p.get("base"), "base")
         if record.get("sha") != sha or record.get("ref") != sha:
@@ -463,6 +512,8 @@ class Agent:
         if self.now + dt.timedelta(seconds=clock() - self.started) >= when(rel["expires_at"], "expires_at") or \
                 self.revision() != rel["base"]:
             raise Refused("approval expired or production no longer at the base, right before executing (§5)")
+        if clock() - self.started + EXECUTION_MAX + MARGIN > AGENT_MAX:  # never a run the 3 h kill could cut
+            raise Refused(f"less than {(EXECUTION_MAX + MARGIN) // 60} min left in this run of the agent: a later cycle")
         self.append("consumed", run_id)  # before anything runs: a crash never deploys the same approval twice
         write(self.state / "executing", run_id)
         start = clock()
@@ -487,31 +538,47 @@ class Agent:
         write(release, "".join(f"{line}\n" for line in self.lines[rel["run_id"]]))
         self.notify(urls, "inicio", "deploy.sh", rel, start)
         # Its own unit, started before deploy.sh takes the host lock: never a child that inherits that fd (#1221).
-        if run_out([*UNIT, "--unit=crm-cd-watch", f"--property=RuntimeMaxSec={WATCH_MAX}", WATCH], 60)[0]:
+        if run_out([*UNIT, "--unit=crm-cd-watch", f"--property=RuntimeMaxSec={WATCH_MAX}", "--property=TimeoutStopSec=30",
+                    WATCH], SYSTEMCTL_MAX)[0]:  # its stop (TERM: exit 0 at once) ends inside SYSTEMCTL_MAX
             return self.stop(rel, urls, start, "vigilante", "neighbor-watch.sh does not start", "fallo")
-        rc = run_out([*UNIT, "--unit=crm-cd-deploy", *WAITED, DEPLOY, str(release)], None)[0]
+        rc, gone = self.wait_unit("crm-cd-deploy", DEPLOY_MAX, DEPLOY, str(release))
         if rc or self.revision() != rel["sha"]:  # exit 0 without the release in production is a failure too
-            run_out([*SYSTEMCTL, "stop", "crm-cd-watch.service"], 60)
-            return self.stop(rel, urls, start, "deploy.sh", f"deploy.sh exit {rc}", "fallo")
+            if gone:  # a deploy unit still running keeps its watcher (RuntimeMaxSec bounds it)
+                run_out([*SYSTEMCTL, "stop", "crm-cd-watch.service"], SYSTEMCTL_MAX)
+            return self.stop(rel, urls, start, "deploy.sh", f"deploy.sh exit {rc}" +
+                             ("" if gone else "; crm-cd-deploy still running"), "fallo")
         self.log(f"DEPLOY OK {rel['sha']}: observing for {WINDOW // 60} min")
         self.notify(urls, "despliegue-ok", "deploy.sh", rel, start)
         deployed = clock()
         breach = self.observe()
-        run_out([*SYSTEMCTL, "stop", "crm-cd-watch.service"], 60)
+        run_out([*SYSTEMCTL, "stop", "crm-cd-watch.service"], SYSTEMCTL_MAX)
         if breach is None:
             self.log("observation OK")
             return None
-        unsafe = self.unsafe(rel, deployed)
+        unsafe = self.unsafe(rel, deployed) or (None if self.inactive("crm-cd-deploy") else "crm-cd-deploy still running")
         why = f"observation: {breach}" + (f"; no automatic rollback: {unsafe}" if unsafe else "")
         halt(why)  # always, before any rollback: at most one per run, never a retry
         if unsafe:
             return self.stop(rel, urls, start, "observacion", why)
         self.log(f"observation: {breach}: rollback to {rel['base']}")
-        done = git(self.git_dir, "checkout", "--quiet", "--detach", rel["base"]) and \
-            run_out([*UNIT, "--unit=crm-cd-rollback", *WAITED, DEPLOY, "--rollback"], None)[0] == 0 and \
-            self.revision() == rel["base"]  # exit 0 without production back on the base is a failure too
-        return self.stop(rel, urls, start, "vuelta-atras", f"rollback {'OK' if done else 'FAILED'}",
-                         "vuelta-atras" if done else "fallo")
+        rc, gone = self.wait_unit("crm-cd-rollback", ROLLBACK_MAX, DEPLOY, "--rollback") \
+            if git(self.git_dir, "checkout", "--quiet", "--detach", rel["base"]) else (1, True)
+        done = rc == 0 and self.revision() == rel["base"]  # exit 0 without production back on the base is a failure too
+        return self.stop(rel, urls, start, "vuelta-atras", f"rollback {'OK' if done else 'FAILED'}" +
+                         ("" if gone else "; crm-cd-rollback still running"), "vuelta-atras" if done else "fallo")
+
+    def wait_unit(self, unit: str, cap: int, *argv: str) -> tuple[int, bool]:
+        """(exit code, the unit is confirmed gone). On any failure, a timeout of systemd-run here included, the unit
+        is stopped (it would go on alone) and must then be inactive: the caller marks and notifies only after that."""
+        rc = run_out([*UNIT, f"--unit={unit}", *waited(cap), *argv], cap + STOP_MAX + WAIT_SLACK)[0]
+        if rc == 0:
+            return 0, True
+        run_out([*SYSTEMCTL, "stop", f"{unit}.service"], STOP_MAX + WAIT_SLACK)  # waits for TERM, KILL
+        return rc, self.inactive(unit)
+
+    def inactive(self, unit: str) -> bool:
+        rc, out = run_out([*SYSTEMCTL, "is-active", f"{unit}.service"], SYSTEMCTL_MAX)
+        return rc != 0 and out.strip() in ("inactive", "failed")  # a collected transient unit is "inactive"
 
     def observe(self) -> str | None:
         end, bad, first = clock() + WINDOW, 0, None

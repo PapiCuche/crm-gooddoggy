@@ -37,9 +37,10 @@ cat > "$bin/docker" <<'EOF'
 echo "docker $*" >> "$CALLS"
 violation() { echo "VIOLATION docker $*" >> "$CALLS"; exit 99; }
 [ -n "${VIA_TIMEOUT:-}" ] || violation "sin timeout: $*"
-[ "$1 $2" = "inspect --format" ] || violation "$@"
-[ "$3" = '{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' ] || violation "$@"
-shift 3
+# --type container: un nombre nunca resuelve una imagen, un volumen o una red (F1-20e3).
+[ "$1 $2 $3 $4" = "inspect --type container --format" ] || violation "$@"
+[ "$5" = '{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' ] || violation "$@"
+shift 5
 [ "$(cat "$CONTAINERS")" != hang ] || exec "$REAL_SLEEP" 20
 rc=0
 for name; do grep "^/$name " "$CONTAINERS" || rc=1; done

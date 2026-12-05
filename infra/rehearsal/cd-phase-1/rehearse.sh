@@ -292,7 +292,7 @@ units() {
   wait
   rc=$(cat "$D/rc")
   row "systemd-run --wait, systemctl stop de una orden con el trap TERM de deploy.sh" 143 "$rc" "$([ "$rc" = 143 ] && echo OK || echo FAIL)"
-  # Como lo lanza el agente desde F1-20i (WAITED de cd_agent.py): un tope de arranque que vence es un fallo.
+  # Como lo lanza el agente desde F1-20i (waited() de cd_agent.py): un tope de arranque que vence es un fallo.
   rc=0
   systemd-run --quiet --collect --unit=rehearsal-timeout -p Type=oneshot -p TimeoutStartSec=3 --wait sleep 300 || rc=$?
   row "systemd-run --wait -p Type=oneshot -p TimeoutStartSec=3, vence el tope" "distinto de 0" "$rc" "$([ "$rc" != 0 ] && echo OK || echo FAIL)"

@@ -72,7 +72,8 @@ neighbor_ok() {
   rc=$?
   [[ $code =~ ^2[0-9][0-9]$ ]] || bad="; url: http ${code:-000}, curl $rc"
   # shellcheck disable=SC2086 # un nombre por palabra, validados al leer la configuración
-  if rows=$(timeout "$net_timeout" docker inspect --format \
+  # --type container: nunca una imagen, un volumen o una red que se llame igual (revisión de #1221).
+  if rows=$(timeout "$net_timeout" docker inspect --type container --format \
     '{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' \
     $want_healthy $want_running 2> /dev/null); then
     rows=$'\n'$rows$'\n'

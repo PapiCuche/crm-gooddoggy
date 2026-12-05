@@ -236,6 +236,32 @@ for d in "${dirs[@]}"; do
 done
 PATH="$work/no-flock" refused "$work/b.env" "falta flock (util-linux)"
 [ ! -e "$work/state/lock" ] || fail "sin flock dejó el lock del CRM"
+# F1-20e3: carrera de la primera creación. Otro (el backup, la otra aplicación) crea el directorio entre
+# el -e y el mkdir: el mkdir falla y host_lock sigue si ya es un directorio, con los mismos controles.
+race() { # race <qué deja el mkdir falso: dir, link o nada>: el código de host_lock 0 y su stderr en $work/race.err
+  rm -rf "$work/race" "$work/race-target"
+  (
+    CRM_HOST_LOCK_DIR="$work/race"
+    # shellcheck source=infra/prod/host-lock.sh
+    . "$src/host-lock.sh"
+    mkdir() {
+      case $RACE in
+        dir) command mkdir -m 755 "$3" ;;
+        link) command mkdir -m 755 "$work/race-target" && ln -s "$work/race-target" "$3" ;;
+      esac
+      echo "mkdir: $3: File exists" >&2
+      return 1
+    }
+    host_lock 0
+  ) 2> "$work/race.err"
+}
+RACE='dir' race || fail "carrera de la primera creación: no toma el lock común ($(cat "$work/race.err"))"
+[ ! -s "$work/race.err" ] && [ -f "$work/race/lock" ] && [ "$(mode "$work/race/lock")" = 644 ] ||
+  fail "carrera de la primera creación: $(cat "$work/race.err")"
+! RACE='link' race || fail "carrera con un enlace: tomó el lock común"
+grep -q "$work/race no es de root, tiene escritura de grupo u otros o es un enlace" "$work/race.err" || fail "carrera con un enlace: $(cat "$work/race.err")"
+! RACE="" race || fail "mkdir falla sin directorio: tomó el lock común"
+grep -qx "no se puede crear $work/race: no se toma el lock común" "$work/race.err" || fail "mkdir falla: $(cat "$work/race.err")"
 echo "ok   lock común: se crea, bloquea sin esperar y falla cerrado"
 
 # Segundo despliegue (postgres parado: el docker falso no lo da por arrancado): postgres y redis de a,

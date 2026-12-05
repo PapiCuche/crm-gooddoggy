@@ -16,7 +16,9 @@ host_lock_file=${CRM_HOST_LOCK_DIR:-/var/lib/host-deploy}/lock
 host_lock() {
   local dir=${host_lock_file%/*} path info uid mode
   command -v flock > /dev/null || { echo "falta flock (util-linux): no se puede tomar el lock común $host_lock_file" >&2; return 1; }
-  [ -e "$dir" ] || [ -L "$dir" ] || mkdir -m 755 "$dir" || return 1
+  # Dos que lo crean a la vez: el que pierde el mkdir sigue si ya existe (los controles de abajo lo miran igual).
+  [ -e "$dir" ] || [ -L "$dir" ] || mkdir -m 755 "$dir" 2> /dev/null || [ -d "$dir" ] ||
+    { echo "no se puede crear $dir: no se toma el lock común" >&2; return 1; }
   for path in "$dir" "$host_lock_file"; do
     if [ "$path" = "$host_lock_file" ] && [ ! -e "$path" ] && [ ! -L "$path" ]; then
       (umask 022 && : >> "$path") || return 1

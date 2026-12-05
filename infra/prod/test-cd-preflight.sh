@@ -40,18 +40,18 @@ echo "docker $1 ${2:-}" >> "$CALLS"
 violation() { echo "VIOLATION docker $*" >> "$CALLS"; exit 99; }
 [ -n "${VIA_TIMEOUT:-}" ] || violation "sin timeout: $1"
 # docker colgado (lo corta el timeout); FAKE_HANG y FAIL_INSPECT son del CRM, no de la otra aplicación.
-[ "$FAKE_HANG" != "$1" ] || [[ ${3:-} == "{{.Name}}"* ]] || exec sleep 20
+[ "$FAKE_HANG" != "$1" ] || [[ ${5:-} == "{{.Name}}"* ]] || exec sleep 20
 case $1 in
   info) [ "$*" = "info --format {{.DockerRootDir}}" ] || violation "$@"; [ -n "$FAKE_DOCKER_DIR" ] || exit 1; echo "$FAKE_DOCKER_DIR" ;;
   ps) [ "$*" = "ps -aq --filter label=com.docker.compose.project=crm" ] || violation "$@"; [ -z "$FAIL_PS" ] || exit 1; awk '{ print $4 }' "$CONTAINERS" ;;
   inspect)
-    [ "$2" = --format ] || violation "$@"
-    if [ "$3" = '{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' ]; then
-      shift 3 # neighbor-watch.sh: los contenedores de la otra aplicación, por nombre
+    if [ "$2 $3 $4 $5" = "--type container --format {{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" ]; then
+      shift 5 # neighbor-watch.sh: los contenedores de la otra aplicación, por nombre y solo contenedores
       rc=0
       for n; do grep "^/$n " "$NEIGHBOR" || rc=1; done
       exit $rc
     fi
+    [ "$2" = --format ] || violation "$@" # un {{.Name}} sin --type container cae aquí
     [[ $3 == *"{{.ID}}"* && $3 != *"{{.Id}}"* ]] || violation "inspect con {{.Id}}: JSON crudo, sin State.Health en Docker 29"
     shift 3
     [ -z "$FAIL_INSPECT" ] || exit 1
@@ -77,8 +77,14 @@ for a; do
       echo "VIOLATION curl $a" >> "$CALLS"; exit 99 ;;
   esac
   [ "${prev:-}" != -w ] || w=$a
+  [ "${prev:-}" != --max-time ] || max=$a
+  [ "$a" != -fsS ] || f=1
   prev=$a url=$a
 done
+# A GitHub, siempre con -f (un 4xx/5xx sale con 22, sin cuerpo) y --max-time 10 (F1-20e3).
+case $url in https://api.github.com/*)
+  [ -n "${f:-}" ] && [ "${max:-}" = 10 ] || { echo "VIOLATION curl sin -f o --max-time 10: $*" >> "$CALLS"; exit 99; } ;;
+esac
 # GET /labels/<etiqueta>: $GH/labels/<etiqueta> lleva el código HTTP en la 1.ª línea y el cuerpo
 # después; si no existe, la red está caída. Como curl -f: sin cuerpo si el código es de error.
 case $url in https://api.github.com/repos/PapiCuche/crm-gooddoggy/labels/*)
@@ -194,7 +200,7 @@ baseline() {
   export FAKE_HOST_BUSY=""
   printf '[ ]\n' > "$GH/stop-the-line"
   for l in incident stop-the-line; do # como la API de verdad: con espacios y otros campos
-    printf '200\n{\n  "id": 1,\n  "url": "https://api.github.com/repos/PapiCuche/crm-gooddoggy/labels/%s",\n  "name": "%s",\n  "default": false\n}\n' "$l" "$l" > "$GH/labels/$l"
+    printf '200\n{\n  "id": 1,\n  "url": "https://api.github.com/repos/PapiCuche/crm-gooddoggy/labels/%s",\n  "name": "%s",\n  "default": false,\n  "archived_at": null,\n  "archived_by": null\n}\n' "$l" "$l" > "$GH/labels/$l"
   done
   export FAKE_CURL_RC=""
   printf '# campañas de la otra aplicación\n\n2026-11-27 # campaña\n2026-12-20..2027-01-02\n' > "$srv/etc/deploy-freeze"
@@ -443,6 +449,25 @@ printf '403\n' > "$GH/labels/incident"
 blocks incidente "GitHub responde HTTP 403 (etiqueta incident)"
 rm "$GH/labels/incident"
 blocks incidente "no se puede consultar GitHub (etiqueta incident)"
+# F1-20e3: el cuerpo lo lee un parser JSON: archivada, sin archived_at, claves repetidas, un nombre que no
+# es texto, anidado o enorme bloquean; un 3xx (curl -f no falla con él y no sigue la redirección) también.
+printf '200\n{"name": "incident", "archived_at": "2026-12-01T00:00:00Z", "archived_by": {"login": "x"}}\n' > "$GH/labels/incident"
+blocks incidente "la etiqueta incident está archivada"
+printf '200\n{"name": "stop-the-line"}\n' > "$GH/labels/stop-the-line"
+blocks incidente "respuesta inesperada de GitHub (etiqueta stop-the-line)"
+printf '200\n{"name": "Incident", "name": "incident", "archived_at": null}\n' > "$GH/labels/incident"
+blocks incidente "respuesta inesperada de GitHub (etiqueta incident)"
+printf '200\n{"name": ["incident"], "archived_at": null}\n' > "$GH/labels/incident"
+blocks incidente "respuesta inesperada de GitHub (etiqueta incident)"
+printf '200\n{"name": "incident", "archived_at": null, "x": %s1%s}\n' "$(printf '[%.0s' $(seq 3000))" "$(printf ']%.0s' $(seq 3000))" > "$GH/labels/incident"
+blocks incidente "respuesta inesperada de GitHub (etiqueta incident)"
+{ printf '200\n{"name": "incident", "archived_at": null}'; head -c 70000 /dev/zero | tr '\0' ' '; echo; } > "$GH/labels/incident"
+blocks incidente "respuesta inesperada de GitHub (etiqueta incident)"
+printf '200\n{"name": "stop-the-line", "archived_at": null, "default": false}\n' > "$GH/labels/stop-the-line"
+passes "etiqueta sin espacios ni url, como otro formato válido de la API"
+printf '301\n{"message": "Moved Permanently", "url": "https://api.github.com/repositories/1/labels/incident"}\n' > "$GH/labels/incident"
+blocks incidente "GitHub responde HTTP 301 (etiqueta incident)"
+if grep -q 'labels=incident&' "$CALLS"; then fail "consultó los issues tras un 3xx"; fi
 FAKE_CURL_RC=18 blocks incidente "no se puede consultar GitHub (etiqueta incident); no se puede consultar GitHub (etiqueta stop-the-line)" # 200 cortada
 
 # Ventana de la fase 1 en hora de Lima (UTC−5).
