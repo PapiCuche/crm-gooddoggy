@@ -119,7 +119,8 @@ sudoedit /etc/crm/runtime.env
 - **Almacenamiento** (ADR-033 §5): `STORAGE_ENDPOINT_URL`, `STORAGE_PUBLIC_ENDPOINT_URL` si es otro, `STORAGE_REGION`, `STORAGE_BUCKET`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY` y, si el proveedor lo pide, `STORAGE_ADDRESSING_STYLE`. Bucket privado y credencial limitada a él, con `s3:ListBucket`: `/health/ready` comprueba el bucket con un `HEAD`.
 - **Correo** (ADR-019): `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS=true` (587) o `EMAIL_USE_SSL=true` (465), `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` y `MAIL_FROM`. Sin correo no hay recuperación de contraseña ni altas de miembros ([add-member.md](add-member.md)).
 - **Opcional:** `SENTRY_DSN` y `SENTRY_ENVIRONMENT` (ADR-033 decisión 7).
-- **No van en el primer arranque:** `META_ENABLED`, `META_APP_SECRETS`, `META_WEBHOOK_VERIFY_TOKEN` y `HTTP_ALLOWED_HOSTS` ([whatsapp-activation.md](whatsapp-activation.md)), `CLAMD_ADDRESS` (no hay servicio `clamd` en `infra/prod`) y `MFA_ENFORCEMENT` (paso 7.3). Una variable que no se usa se **borra** del archivo: vacía no es lo mismo que ausente.
+- **No va nunca:** `CLAMD_ADDRESS`. `compose.yaml` la fija en `backend` y `worker-media` (§8.1).
+- **No van en el primer arranque:** `META_ENABLED`, `META_APP_SECRETS`, `META_WEBHOOK_VERIFY_TOKEN` y `HTTP_ALLOWED_HOSTS` ([whatsapp-activation.md](whatsapp-activation.md)), y `MFA_ENFORCEMENT` (paso 7.3). Una variable que no se usa se **borra** del archivo: vacía no es lo mismo que ausente.
 
 `backup.env` lo crea el paso 4.
 
@@ -320,6 +321,52 @@ curl -sS -o /dev/null -w '%{ssl_verify_result}\n' https://crm.<DOMINIO>/      # 
 ```
 
 Y el navegador no avisa de nada al abrir `https://crm.<DOMINIO>/`: el certificado es para `crm.<DOMINIO>` y está vigente.
+
+## 8.1 El antivirus (F7b-TT-D3)
+
+`deploy.sh` arranca también `clamd`, `clamd-relay` y `freshclam` ([infra/prod/README.md](../../infra/prod/README.md), «Antivirus»), aparte y sin esperarlos: la primera vez cargan firmas (alrededor de un minuto) y el despliegue no depende de sus contenedores. Sí depende de la red `av-client`, en la que están `backend` y `worker-media`: si no se puede crear, el despliegue falla. Al final, `deploy.log` dice `antivirus sano` o `AVISO: el antivirus no está sano…`. Nada que añadir en `/etc/crm`.
+
+**Memoria, antes del primer despliegue que los trae** (decisión del propietario en un servidor compartido, ADR-046). El antivirus usa ~1 GiB fijo (clamd) y ~0,9 GiB más durante un momento cuando `freshclam` comprueba una descarga (una vez al día como mucho); medido en arm64 en local, en amd64 puede variar. Sus límites suman 3,6 GiB. Con el CRM y la otra aplicación en marcha, en el momento de más uso:
+
+```bash
+free -m                                   # «available»: al menos 3072 MiB libres, o no se despliega
+sudo docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'   # lo que usa cada contenedor de las dos aplicaciones
+swapon --show                             # el swap del paso 1 sigue activo
+```
+
+Si `available` baja de 3072 MiB, parar aquí y avisar al propietario: no se quita memoria a la otra aplicación ni se cambian los límites sin un PR.
+
+**Tras el despliegue** (`docker compose` siempre por `compose.sh`):
+
+```bash
+cd /opt/crm
+sudo infra/prod/compose.sh ps clamd clamd-relay freshclam          # los tres «healthy»
+sudo grep -E 'antivirus (sano|no)' /var/lib/crm-deploy/deploy.log | tail -n 1
+
+# EICAR (el archivo de prueba de los antivirus, inofensivo) por el mismo camino que el backend:
+# relay → clamd. «INFECTED» y después «CLEAN». No guarda nada.
+sudo infra/prod/compose.sh exec -T backend python -c 'import io, django
+django.setup()
+from core import antivirus as a
+e = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+print(a.scan(io.BytesIO(e), max_bytes=1 << 20, seconds=15).status)
+print(a.scan(io.BytesIO(b"archivo normal"), max_bytes=1 << 20, seconds=15).status)'
+```
+
+**Aislamiento.** Desde clamd no se alcanza nada. Cada línea tiene que decir `sin respuesta`:
+
+```bash
+gw=$(sudo docker network inspect crm_av -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}')
+[ -n "$gw" ] || { echo "crm_av sin puerta de enlace: parar y avisar"; exit 1; }
+for t in backend:8000 postgres:5432 redis:6379 freshclam:3310 1.1.1.1:443 "$gw":22 "$gw":80 "$gw":443; do
+  sudo infra/prod/compose.sh exec -T clamd bash -c "timeout 3 bash -c '</dev/tcp/${t%:*}/${t#*:}' 2>/dev/null && echo 'ALCANZABLE $t' || echo 'sin respuesta $t'"
+done
+sudo infra/prod/compose.sh exec -T clamd bash -c 'getent hosts example.com || echo "DNS: no resuelve"'
+```
+
+Añade a la lista cada puerto que el servidor escuche (`sudo ss -tlnp`): el SSH y, en un servidor compartido, los que publique la otra aplicación, con la IP de la puerta de enlace (`$gw`) y con la IP pública del servidor. Si alguna línea dice `ALCANZABLE` o el DNS resuelve, **parar y avisar al propietario**: no se toca el cortafuegos del servidor desde este runbook. Mientras tanto, `sudo infra/prod/compose.sh stop clamd` deja los medios fallando cerrados y el resto del CRM en marcha. En local (Docker 29.8, 2026-12-05) todas dieron `sin respuesta`, también un puerto publicado en `0.0.0.0`.
+
+**Si no está sano:** `sudo infra/prod/compose.sh logs --tail 50 clamd freshclam`. Lo habitual: memoria (`OOMKilled` en `sudo docker inspect crm-clamd-1 -f '{{.State.OOMKilled}}'`) o una descarga de firmas que clamd no carga; `freshclam` la comprueba antes de dejarla, y clamd sale y se reinicia solo. Mientras, ningún medio se abre ni se envía, y todo lo demás sigue.
 
 ## 9. Siguientes pasos
 

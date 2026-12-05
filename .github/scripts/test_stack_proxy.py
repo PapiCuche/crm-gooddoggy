@@ -102,7 +102,9 @@ class ProdStack(unittest.TestCase):
         for word in ("build:", "garage", "mailpit", "auto_https"):
             self.assertNotIn(word, code)
         images = re.findall(r"^\s+image: (.+)$", PROD, re.M)
-        self.assertTrue(images and all(re.fullmatch(r"\$\{[A-Z]+_IMAGE:\?.+\}", i) for i in images))
+        # Las propias, del release; las de terceros sin release (el antivirus, F7b-TT-D3), fijadas aquí por digest.
+        pinned = r"\$\{[A-Z]+_IMAGE:\?.+\}|[a-z0-9][a-z0-9./-]*:[\w.-]+@sha256:[0-9a-f]{64}"
+        self.assertTrue(images and all(re.fullmatch(pinned, i) for i in images))
 
     def test_postgres_logs_no_customer_values_and_the_superuser_stays_local(self):
         for setting in ("log_min_error_statement=panic", "log_statement=none",

@@ -3,7 +3,9 @@
 # sacados de las secciones de .env.production.example, y comprueba sobre el resultado que solo el
 # proxy publica puertos (80 y 443), que no hay build, Garage ni Mailpit, que cada imagen va por
 # digest y cada contenedor tiene límite de memoria y rotación de logs, y que cada archivo de
-# entorno llega solo a su destinatario. Con --caddy además construye la imagen de infra/prod/caddy
+# entorno llega solo a su destinatario. F7b-TT-D3: en los dos modos, el aislamiento del antivirus (clamd
+# solo en su red interna, el relay como único puente, freshclam con su propia salida) y sus
+# healthchecks (av-check.py). Con --caddy además construye la imagen de infra/prod/caddy
 # y pasa `caddy validate` al Caddyfile. F1-15b: cada Dockerfile del repositorio fija sus bases (FROM)
 # y su frontend (`# syntax=`) por digest; `--dockerfiles [raíz]` hace solo eso (test_workflow_security.py).
 # Uso: sh infra/prod/validate.sh [--caddy | --dockerfiles [raíz]]
@@ -44,7 +46,7 @@ import json, sys
 
 services = json.load(open(sys.argv[1]))["services"]
 runtime = {"backend", "ws", "worker", "worker-media", "beat"}
-expected = runtime | {"postgres", "redis", "migrate", "frontend", "proxy"}
+expected = runtime | {"postgres", "redis", "migrate", "frontend", "proxy", "clamd", "clamd-relay", "freshclam"}
 assert set(services) == expected, f"servicios inesperados: {set(services) ^ expected}"
 for name, svc in services.items():
     assert "build" not in svc, f"{name}: build en producción"
@@ -72,6 +74,7 @@ for name in ("proxy", "frontend"):
     assert "data" not in services[name]["networks"], f"{name}: en la red de datos"
 print("infra/prod: compose válido; solo el proxy publica 80 y 443")
 PY
+python3 "$here/av-check.py" "$work/config.json"
 
 # Variante de servidor compartido (ADR-046): compose.yaml + compose.shared.yaml. Ningún servicio
 # publica puertos, el proxy entra en la red externa `ingress` con su IP fija y monta Caddyfile.shared,
@@ -98,7 +101,7 @@ assert shared["networks"]["ingress"].get("external"), "compartido: ingress tiene
 mounts = {v["target"]: v.get("source", "") for v in proxy["volumes"]}
 assert mounts["/etc/caddy/Caddyfile"].endswith("/Caddyfile.shared"), "compartido: el proxy no monta Caddyfile.shared"
 assert proxy["environment"].get("CRM_EDGE_PROXY_IP"), "compartido: falta CRM_EDGE_PROXY_IP"
-for net in ("data", "egress"):
+for net in ("data", "egress", "av", "av-client", "av-egress"):
     assert shared["networks"][net]["ipam"]["config"][0]["subnet"], f"compartido: {net} sin subred fija"
 
 
@@ -115,6 +118,7 @@ def table(path):  # rutas, topes y tasa, en orden
 assert table(sys.argv[3]) == table(sys.argv[4]), "Caddyfile y Caddyfile.shared no tienen las mismas rutas y topes"
 print("infra/prod: variante compartida válida; ningún servicio publica puertos")
 PY
+python3 "$here/av-check.py" "$work/shared.json"
 
 if [ "${1:-}" = "--caddy" ]; then
   docker build -q -t crm-proxy:validate "$here/caddy" > /dev/null
