@@ -348,4 +348,3 @@ def test_get_says_only_whether_the_signup_is_on_to_whom_may_manage_channels(
         assert reply(ana.get(BASE)) == (200, b'{"enabled":false}')
         setattr(settings, attr, was)
     assert coex.calls == [] and ana.session.get(coexistence.NONCE) is None  # ni Meta ni `state`
-
