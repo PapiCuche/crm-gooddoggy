@@ -7,7 +7,7 @@ from typing import Any
 
 from rest_framework import serializers
 
-from apps.conversations import commands, outbound_media
+from apps.conversations import commands, graph, outbound_media
 from apps.conversations.accounts import ACCOUNT_REFUSED, NUMBER_REFUSED, _name
 from apps.conversations.models import BODY_MAX, META_ID, TOKEN_FORMAT, Platform
 from apps.conversations.text import clean_body
@@ -165,3 +165,12 @@ class SocialConnectSerializer(TokenSerializer):
             wrong = "Obligatorio en Instagram." if instagram else "Solo en Instagram."
             raise serializers.ValidationError({"instagram_account_id": [wrong]})
         return attrs
+
+
+class EmbeddedSignupSerializer(Closed, serializers.Serializer[Any]):
+    # F7-13d (ADR-032 §2): lo que dio Embedded Signup, no confiable: el servidor lo comprueba.
+    name = Checked(_name, max_length=100, help_text=NAME)
+    code = Pattern(graph.CODE_FORMAT, "Código no válido.", help_text="Vale una vez y unos minutos.")
+    state = Text(max_length=1024, help_text="El `state` que dio el comienzo del alta.")
+    phone_number_id = Pattern(META_ID, NUMBER_REFUSED, help_text="El número (`phone_number_id`).")
+    waba_id = Pattern(META_ID, "Identificador no válido.", help_text="El WABA del evento.")

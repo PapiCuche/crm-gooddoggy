@@ -2991,6 +2991,113 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: ''
+  /api/v1/o/{org_slug}/channels/whatsapp/embedded-signup/:
+    post:
+      operationId: channels_whatsapp_signup
+      description: 'Conecta un número en coexistencia (`channels.manage`, MFA reciente):
+        el servidor cambia el código por el token, comprueba el número, su WABA y
+        la app del teléfono, suscribe la app al WABA y guarda la cuenta `PENDING`.
+        400 en `phone_number_id` sin oráculo, `CHANNEL_CREDENTIALS_REJECTED` o `CHANNEL_NOT_ON_BUSINESS_APP`;
+        409 `CHANNEL_SIGNUP_RESTART` (se vuelve a iniciar el alta) o `CHANNEL_NOT_ENABLED`.'
+      parameters:
+      - in: path
+        name: org_slug
+        schema:
+          type: string
+        required: true
+      tags:
+      - conversations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmbeddedSignupRequest'
+        required: true
+      security:
+      - sessionCookie: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsAppAccount'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+  /api/v1/o/{org_slug}/channels/whatsapp/embedded-signup/start/:
+    post:
+      operationId: channels_whatsapp_signup_start
+      description: 'Empieza un alta en coexistencia (ADR-032 §2; `channels.manage`,
+        MFA reciente): los ids de la app y de Embedded Signup y un `state` nuevo.'
+      parameters:
+      - in: path
+        name: org_slug
+        schema:
+          type: string
+        required: true
+      tags:
+      - conversations
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignupStart'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
   /api/v1/o/{org_slug}/contacts/:
     get:
       operationId: contacts_list
@@ -15126,6 +15233,37 @@ components:
         * `FIXED_PRICE` - Fixed Price
         * `PERCENT_OFF` - Percent Off
         * `AMOUNT_OFF` - Amount Off
+    EmbeddedSignupRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: El nombre que le das a la cuenta.
+          maxLength: 100
+        code:
+          type: string
+          minLength: 1
+          description: Vale una vez y unos minutos.
+        state:
+          type: string
+          minLength: 1
+          description: El `state` que dio el comienzo del alta.
+          maxLength: 1024
+        phone_number_id:
+          type: string
+          minLength: 1
+          description: El número (`phone_number_id`).
+        waba_id:
+          type: string
+          minLength: 1
+          description: El WABA del evento.
+      required:
+      - code
+      - name
+      - phone_number_id
+      - state
+      - waba_id
     Error:
       type: object
       properties:
@@ -19973,6 +20111,22 @@ components:
           $ref: '#/components/schemas/User'
       required:
       - user
+    SignupStart:
+      type: object
+      properties:
+        app_id:
+          type: string
+        config_id:
+          type: string
+        state:
+          type: string
+        expires_in:
+          type: integer
+      required:
+      - app_id
+      - config_id
+      - expires_in
+      - state
     SocialAccount:
       type: object
       properties:
@@ -20153,6 +20307,7 @@ components:
       - PROVIDER_ERROR
       - MESSAGES_ACCESS_OFF
       - PAGE_NOT_SUBSCRIBED
+      - APP_DISCONNECTED
       type: string
       description: |-
         * `TOKEN_INVALID` - TOKEN_INVALID
@@ -20163,6 +20318,7 @@ components:
         * `PROVIDER_ERROR` - PROVIDER_ERROR
         * `MESSAGES_ACCESS_OFF` - MESSAGES_ACCESS_OFF
         * `PAGE_NOT_SUBSCRIBED` - PAGE_NOT_SUBSCRIBED
+        * `APP_DISCONNECTED` - APP_DISCONNECTED
     StockImport:
       type: object
       properties:

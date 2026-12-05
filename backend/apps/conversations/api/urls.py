@@ -128,6 +128,14 @@ urlpatterns = [
     path("channels/<uuid:account_id>/", channels.ChannelView.as_view(), name="channel"),
     path("channels/whatsapp/", channels.ConnectView.as_view(), name="whatsapp-connect"),
     path(
+        "channels/whatsapp/embedded-signup/", channels.SignupView.as_view(), name="whatsapp-signup"
+    ),
+    path(  # F7-13d: el alta en coexistencia por Embedded Signup empieza aquí
+        "channels/whatsapp/embedded-signup/start/",
+        channels.SignupStartView.as_view(),
+        name="whatsapp-signup-start",
+    ),  # fmt: skip
+    path(
         "channels/whatsapp/<uuid:account_id>/",
         channels.DisconnectView.as_view(),
         name="whatsapp-disconnect",

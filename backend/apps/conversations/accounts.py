@@ -135,8 +135,10 @@ def _announce(
 ) -> None:
     """Auditoría y outbox del hecho: solo ids y estados, nunca el token ni su cifrado."""
     ids = {"credential_id": credential_id} if credential_id else {}
+    mode = account.connection_mode
+    shown = {"connection_mode": mode} if mode != "CLOUD_API" else {}  # F7-13d: la coexistencia
     entity = Entity("channel_account", account.pk, account.name)
-    record(ctx, action, entity, changes, {"platform": account.platform, **ids})
+    record(ctx, action, entity, changes, {"platform": account.platform, **shown, **ids})
     emit(ctx, action, aggregate_type="channel_account", aggregate_id=account.pk, payload=ids)
 
 
