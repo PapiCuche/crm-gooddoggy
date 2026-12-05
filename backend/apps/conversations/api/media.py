@@ -7,8 +7,11 @@ puede servir (`selectors.SERVABLE`: `message-media`, antivirus `CLEAN`, tipo del
 Cualquier otra cosa es el mismo 404, sin decir cuál. Sin bloqueos: es una lectura (un bloqueo
 haría esperar a quien está fuera del alcance detrás de otro, y eso ya es una señal).
 
-La URL dura `EXPIRES` segundos, siempre `attachment` con un nombre generado, el tipo del mapa y
-`private, no-store` firmados; la respuesta no se guarda en caché y nunca se registra.
+La URL dura `EXPIRES` segundos, con un nombre generado, el tipo del mapa y `private, no-store`
+firmados; la respuesta no se guarda en caché y nunca se registra. `attachment` salvo que se pida
+`?disposition=inline` (MEDIA-01) para una imagen de `INLINE` (JPEG, PNG, WebP): el chat la pinta.
+Otro tipo sigue `attachment` sin avisar; un valor desconocido es 400 antes de mirar nada (no revela
+si existe).
 
 `POST …/conversations/{id}/media/` (F7-09b2, `multipart/form-data`): tope por persona, permiso,
 alcance (404), un canal sin medios (409, F7b-16) y `Content-Length` (411, 413) **antes** de analizar
@@ -32,7 +35,7 @@ from typing import Any
 from django.core.exceptions import SuspiciousOperation
 from django.http.multipartparser import MultiPartParser, MultiPartParserError
 from django.utils import timezone
-from drf_spectacular.utils import extend_schema, extend_schema_view
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound
 from rest_framework.request import Request
@@ -65,6 +68,8 @@ REFUSED = {
     "MEDIA_SCAN_UNAVAILABLE": (503, "El antivirus no respondió: no se envió nada. Reinténtalo."),
 }
 FORM = "Un formulario multipart/form-data con un solo archivo, en `file`."
+# MEDIA-01: lo único que el almacén sirve `inline` a un `<img>`; SVG, GIF, PDF y el resto, nunca.
+INLINE = frozenset({"image/jpeg", "image/png", "image/webp"}) & storage.INLINE_TYPES
 
 
 class MessageAttachmentUrlSerializer(serializers.Serializer[Any]):
@@ -74,13 +79,30 @@ class MessageAttachmentUrlSerializer(serializers.Serializer[Any]):
     expires_at = serializers.DateTimeField()
 
 
+class AttachmentUrlQuerySerializer(serializers.Serializer[Any]):
+    disposition = serializers.ChoiceField(
+        choices=["attachment", "inline"], default="attachment", required=False
+    )
+
+
 @extend_schema_view(
     get=extend_schema(
         operation_id="conversation_attachment_url",
         tags=["conversations"],
-        responses={200: MessageAttachmentUrlSerializer, **errors(401, 403, 404)},
-        description="Una URL firmada de corta vida (60 s) para descargar el medio de un mensaje: "
-        "siempre como adjunto (nunca en línea), con el tipo real del archivo y sin caché. Pide "
+        parameters=[
+            OpenApiParameter(
+                "disposition",
+                str,
+                enum=["attachment", "inline"],
+                default="attachment",
+                description="`inline` solo cambia algo para una imagen JPEG, PNG o WebP (el chat "
+                "la muestra); cualquier otro tipo sale como adjunto.",
+            ),
+        ],
+        responses={200: MessageAttachmentUrlSerializer, **errors(400, 401, 403, 404)},
+        description="Una URL firmada de corta vida (60 s) para el medio de un mensaje: como "
+        "adjunto, o en línea si se pide y es una imagen JPEG, PNG o WebP, con el tipo real del "
+        "archivo y sin caché. Pide "
         "`conversations.view` sobre la conversación y `contacts.view` sobre su contacto. Solo "
         "un adjunto `DONE` cuyo archivo pasó el antivirus. 404 en cualquier otro caso: no "
         "existe, es de otra organización o conversación, queda fuera del alcance o no se puede "
@@ -93,6 +115,8 @@ class AttachmentUrlView(APIView):
     def get(self, request: Request, **kwargs: Any) -> Response:
         ectx = request_context(request)
         assert ectx is not None  # noqa: S101 — `HasPermission` ya lo comprobó
+        query = AttachmentUrlQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)  # antes de buscar: un 400 no dice si existe
         mine = scoped(ectx, "conversations.view", Conversation.objects.all())
         found = mine.filter(pk=kwargs["conversation_id"]).first()
         served = None
@@ -101,10 +125,11 @@ class AttachmentUrlView(APIView):
         if served is None:  # desconocido, ajeno, fuera del alcance o sin servir: el mismo 404
             raise NotFound
         attachment, file = served
+        inline = query.validated_data["disposition"] == "inline" and file.mime_type in INLINE
         url = storage.storage().presign_get(
             file.storage_key, expires_in=EXPIRES, content_type=file.mime_type,
             filename=f"{attachment.kind.lower()}.{EXTENSIONS[file.mime_type]}",
-            disposition="attachment",
+            disposition="inline" if inline else "attachment",
         )  # fmt: skip
         expires_at = timezone.now() + dt.timedelta(seconds=EXPIRES)
         response = Response(

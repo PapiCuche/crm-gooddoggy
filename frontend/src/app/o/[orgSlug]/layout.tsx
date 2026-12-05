@@ -4,6 +4,8 @@ import { getTranslations } from "next-intl/server";
 import type { ReactNode } from "react";
 
 import { TenantGate } from "@/components/app-shell/tenant-gate";
+import { MediaOriginProvider } from "@/components/inbox/media-origin";
+import { storageOrigin } from "@/lib/csp";
 
 const ORG_SLUG = /^[-a-zA-Z0-9_]{1,63}$/;
 
@@ -22,5 +24,11 @@ export default async function TenantLayout({
 }) {
   const { orgSlug } = await params;
   if (!ORG_SLUG.test(orgSlug)) notFound(); // mismo patrón que el backend (TenantResolutionMiddleware)
-  return <TenantGate orgSlug={orgSlug}>{children}</TenantGate>;
+  // MEDIA-01: el mismo origen que `src/proxy.ts` pone en la CSP, leído al responder.
+  const images = storageOrigin(process.env.STORAGE_PUBLIC_ENDPOINT_URL);
+  return (
+    <MediaOriginProvider origin={images}>
+      <TenantGate orgSlug={orgSlug}>{children}</TenantGate>
+    </MediaOriginProvider>
+  );
 }
