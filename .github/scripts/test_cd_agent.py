@@ -33,7 +33,7 @@ spec.loader.exec_module(agent)
 REPO = agent.REPO
 NOW = dt.datetime(2026, 11, 27, 15, 0, 0, tzinfo=dt.timezone.utc)
 TOKEN = "canaryTOKEN_" + "q" * 30
-DEPLOYMENTS = "deployments?task=crm-release&environment=production&per_page=10"
+DEPLOYMENTS = "deployments?task=crm-release&environment=production&per_page=100&page=1"
 REAL_RUN = subprocess.run
 NOTIFY = "https://push.example.invalid/hook/canaryURL"
 FAKE = """#!{python}
@@ -55,9 +55,14 @@ if name == "observe":  # HALT: the watcher sets the mark; TAMPER: someone deploy
     if text in ("HALT", "TAMPER"):
         (D / ("deploy/cd-halted" if text == "HALT" else "etc/release.env.previous")).write_text("REVISION=" + "f" * 40)
     sys.exit(print("reinicios 0" if text == "HALT" else text) or int(rc))
+if name == "systemctl" and args[0] == "is-active":  # exit 0 only active or reloading; a collected unit is "inactive"
+    state = pop("is-active", "inactive")
+    sys.exit(print(state) or (0 if state in ("active", "reloading") else 3))
 if name == "systemd-run":
     unit = [a for a in args if a.startswith("--unit=")][0][7:]
-    rc, _, how = pop(unit, "0").partition(" ")  # "0 silent": exit 0 without deploying
+    rc, _, how = pop(unit, "0").partition(" ")  # "0 silent": exit 0 without deploying; "0 hang": systemd-run hangs
+    if how == "hang":
+        __import__("time").sleep(5)
     rc, cur, prev = int(rc), D / "etc/release.env", D / "etc/release.env.previous"
     if rc == 0 and unit == "crm-cd-deploy" and not how:
         prev.write_text(cur.read_text())
@@ -68,7 +73,8 @@ if name == "systemd-run":
         prev.write_text(old)
     sys.exit(rc)
 """
-ONESHOT = ["--property=Type=oneshot", "--property=TimeoutStartSec=3600", "--wait"]  # literal: a signal is a failure, bounded (#1175)
+# literal: a signal is a failure (#1175), bounded, then TERM and KILL 90 s later (review of #1254)
+ONESHOT = ["--property=Type=oneshot", "--property=TimeoutStartSec=2700", "--property=TimeoutStopSec=90", "--wait"]
 REMOTE_RE = agent.REMOTE_RE  # the real one; setUp swaps it for local paths
 
 
@@ -103,7 +109,7 @@ class Opener:
         if isinstance(value, Exception):
             raise value
         resp = io.BytesIO(value if isinstance(value, bytes) else json.dumps(value).encode())
-        resp.headers = {"ETag": '"v1"'}
+        resp.headers = {"ETag": '"v1"', "Link": '<https://evil.example.invalid/repos/x/deployments?page=2>; rel="next"'}
         return resp
 
 
@@ -161,7 +167,7 @@ class AgentTest(unittest.TestCase):
             f"actions/runs?head_sha={self.sha}&event=push&per_page=100": self.ci(self.sha),
         }
         self.opener = Opener(self.routes)
-        self.argv = []
+        self.argv, self.timeouts = [], []
         self.t = 1000.0
         fake = [str(d / "fake" / n) for n in ("systemd-run", "systemctl", "curl", "observe")]
         for name, value in (("DEPLOY_DIR", str(d / "deploy")), ("UNIT", [fake[0], "--quiet", "--collect"]),
@@ -215,12 +221,14 @@ class AgentTest(unittest.TestCase):
             path.unlink(missing_ok=True)
         self.repo.git("checkout", "-q", "main")
         self.argv.clear()
+        self.timeouts.clear()
 
     def script(self, name, *lines):
         (self.d / name).write_text("".join(f"{line}\n" for line in lines))
 
     def spy(self, argv, **kwargs):
         self.argv.append((list(argv), dict(kwargs.get("env") or {})))
+        self.timeouts.append((argv[0].rsplit("/", 1)[-1], kwargs.get("timeout")))
         return REAL_RUN(argv, **kwargs)
 
     def tearDown(self):
@@ -453,7 +461,8 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(watch[-1], agent.WATCH)
         release = self.state / f"release-{self.sha}.env"
         # oneshot: a signal is a failure, not a clean exit (#1175); bounded; nothing else reaches deploy.sh
-        self.assertEqual(deploy[-5:], [*ONESHOT, agent.DEPLOY, str(release)])
+        self.assertEqual(deploy[-6:], [*ONESHOT, agent.DEPLOY, str(release)])
+        self.assertIn("--property=TimeoutStopSec=30", watch)  # systemctl stop of the watcher ends inside its 60 s
         self.assertNotIn("--property=Type=oneshot", watch)  # it would block systemd-run until the watcher ends
         self.assertEqual(sorted(release.read_text().splitlines()), sorted(env_lines(self.sha)))
         self.assertEqual((os.stat(release).st_mode & 0o777, self.repo.git("rev-parse", "HEAD")), (0o600, self.sha))
@@ -465,7 +474,8 @@ class AgentTest(unittest.TestCase):
         for never in ("--allow-revision-mismatch", "--resume", "cd-halted"):
             self.assertNotIn(never, json.dumps(self.calls()))
         source = PATH.read_text()  # deploy.sh only ever gets the verified release or --rollback; the mark is never removed
-        self.assertEqual(set(re.findall(r'\*WAITED, DEPLOY, ([^\]]+)\]', source)), {"str(release)", '"--rollback"'})
+        self.assertEqual(set(re.findall(r'wait_unit\("crm-cd-\w+", \w+_MAX, DEPLOY, (str\(release\)|[^)]+)\)', source)),
+                         {"str(release)", '"--rollback"'})
         self.assertNotIn("allow-revision-mismatch", source)
         self.assertEqual(re.findall(r".*cd-halted.*(?:unlink|remove|rename|replace).*", source), [])
         # One approval, one deploy: the same run again (back on base, mark removed by the owner) is refused.
@@ -592,7 +602,7 @@ class AgentTest(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.assertEqual(self.observed(*probes), ["crm-cd-watch", "crm-cd-deploy", "crm-cd-rollback"])
                 self.assertIn(reason, self.out)
-                self.assertEqual(self.calls("systemd-run")[-1][1][-5:], [*ONESHOT, agent.DEPLOY, "--rollback"])
+                self.assertEqual(self.calls("systemd-run")[-1][1][-6:], [*ONESHOT, agent.DEPLOY, "--rollback"])
                 self.assertEqual(self.repo.git("rev-parse", "HEAD"), self.base)  # the procedure of the README
                 self.assertEqual((self.d / "etc/release.env").read_text(), f"REVISION={self.base}\n")
                 self.assertIsNotNone(self.mark())
@@ -683,6 +693,113 @@ class AgentTest(unittest.TestCase):
             self.refused("cd-preflight.sh is not green", fresh=False, now=NOW + dt.timedelta(minutes=11))
         self.assertEqual(len(self.notices()), 1)  # the same release and condition: one notice
         self.assertEqual(self.units(), [])
+
+    # --- F1-20e3 (#1241): time budget, units confirmed gone, paging of the records ---
+
+    def test_the_worst_run_fits_in_the_agent_unit_with_its_margin(self):
+        unit = (PATH.parent / "crm-cd-agent.service").read_text()
+        self.assertEqual(re.findall(r"^TimeoutStartSec=(.*)$", unit, re.M), ["3h"])
+        self.assertEqual(agent.AGENT_MAX, 3 * 3600)
+        # checkouts, systemctl, notices, deploy + rollback caps, 3 x (stop + slack), observation + last probe + pause
+        self.assertEqual(agent.EXECUTION_MAX, 600 + 240 + 480 + 2700 + 2700 + 3 * 150 + 1800 + 120 + 30)
+        self.assertEqual((agent.EXECUTION_MAX, agent.MARGIN), (9120, 600))
+        self.assertGreaterEqual(agent.AGENT_MAX - agent.EXECUTION_MAX - agent.MARGIN, 15 * 60)  # for the checks
+        self.assertIn("2 h 32 min", PATH.read_text())  # the comment says the real figure
+        code, text = self.executed()
+        self.assertEqual(code, 0, text)
+        self.assertIn(("systemd-run", 2700 + 90 + 60), self.timeouts)  # systemd-run --wait itself is bounded
+        first = next(i for i, (name, _) in enumerate(self.timeouts) if name == "systemd-run")
+        self.assertNotIn(None, [t for _, t in self.timeouts[first - 3:]])  # from the checkout on, all bounded
+        for slow, ran in ((agent.AGENT_MAX - agent.EXECUTION_MAX - agent.MARGIN + 1, False), (900, True)):
+            with self.subTest(slow=slow), mock.patch.object(agent.Agent, "range_checks", lambda *_: self.sleep(slow)):
+                self.fresh()
+                code, text = self.cycle(fresh=False)
+                self.assertEqual(("min left in this run" in text, self.units() != []), (not ran, ran), text)
+                self.assertEqual((self.state / "consumed").exists(), ran)  # refused before anything is consumed
+
+    def test_a_failed_wait_stops_the_unit_and_confirms_it_gone_before_marking(self):
+        for state, gone in (("inactive", True), ("active", False), ("deactivating", False)):
+            with self.subTest(state=state):
+                self.fresh()
+                self.script("crm-cd-deploy", 255)  # systemd-run --wait cut by its timeout
+                self.script("is-active", state)
+                self.cycle(fresh=False)
+                rows = [r[1][:2] if r[0] == "systemctl" else r[0] for r in self.calls()]
+                after = rows[rows.index("systemd-run") + 2:]  # the watcher, then deploy.sh
+                self.assertEqual(after[:2], [["stop", "crm-cd-deploy.service"], ["is-active", "crm-cd-deploy.service"]])
+                self.assertEqual(["stop", "crm-cd-watch.service"] in after, gone)  # still running: keeps its watcher
+                self.assertEqual(after[-2:], ["curl", "curl"])  # the notice only after the unit is stopped
+                self.assertEqual(("still running" in self.mark(), self.notices()[-1]["event"]), (not gone, "fallo"))
+                self.assertEqual(self.units(), ["crm-cd-watch", "crm-cd-deploy"])
+        with mock.patch.multiple(agent, STOP_MAX=0, WAIT_SLACK=1):  # a real timeout of systemd-run --wait
+            self.fresh()
+            self.script("crm-cd-deploy", "0 hang")
+            a = agent.Agent(self.settings, None, NOW)
+            self.assertEqual(a.wait_unit("crm-cd-deploy", 0, "x"), (255, True))
+            self.assertEqual([r[1] for r in self.calls("systemctl")],
+                             [["stop", "crm-cd-deploy.service"], ["is-active", "crm-cd-deploy.service"]])
+
+    def test_no_rollback_while_the_deploy_unit_runs_and_a_stuck_rollback_is_a_failure(self):
+        self.script("is-active", "active")
+        self.assertEqual(self.observed("0 reinicios 0", "0 reinicios 1"), ["crm-cd-watch", "crm-cd-deploy"])
+        self.assertIn("no automatic rollback: crm-cd-deploy still running", self.mark())
+        self.assertEqual(self.notices()[-1]["event"], "parada")
+        self.fresh()
+        self.script("is-active", "inactive", "active")  # the deploy unit gone; the rollback unit not
+        self.script("crm-cd-rollback", 255)
+        self.script("observe", "0 reinicios 0", "0 reinicios 1")
+        text = self.cycle(fresh=False)[1]
+        self.assertEqual([r[1] for r in self.calls("systemctl")][-2:],
+                         [["stop", "crm-cd-rollback.service"], ["is-active", "crm-cd-rollback.service"]])
+        self.assertIn("rollback FAILED; crm-cd-rollback still running", text)
+        self.assertEqual(self.notices()[-1]["event"], "fallo")
+
+    def forged(self, n, hours_ago=1):
+        return [{**self.record, "id": 1000 + i, "created_at": t(hours_ago),
+                 "payload": {**self.record["payload"], "run_id": "99"}} for i in range(n)]
+
+    def pages(self):
+        return [r.full_url.rsplit("&page=", 1)[1] for r in self.opener.requests if "/deployments?" in r.full_url]
+
+    def test_records_are_paged_to_24_h_and_a_flood_fails_closed(self):
+        page2 = DEPLOYMENTS[:-1] + "2"
+        self.routes.update({DEPLOYMENTS: self.forged(100), page2: [self.record]})
+        self.assertIn("DEPLOYABLE record 900", self.cycle()[1])  # 100 newer forged records no longer hide it
+        self.assertEqual(self.pages(), ["1", "2"])
+        self.assertFalse([r for r in self.opener.requests if "evil" in r.full_url])  # the Link header is never followed
+        self.opener.not_modified, self.opener.requests[:] = True, []  # 304 on page 1: the cached full list
+        self.assertIn("DEPLOYABLE record 900", self.cycle()[1])
+        self.assertEqual(self.pages(), ["1"])
+        self.opener.not_modified, self.opener.requests[:] = False, []
+        self.routes[DEPLOYMENTS] = self.forged(99) + self.forged(1, hours_ago=25)  # past the horizon: no page 2
+        self.refused("nothing deployable")
+        self.assertEqual(self.pages(), ["1"])
+        self.opener.requests[:] = []
+        for n in range(1, 6):
+            self.routes[DEPLOYMENTS[:-1] + str(n)] = self.forged(100)
+        self.routes[DEPLOYMENTS[:-1] + "6"] = [self.record]
+        self.refused("more than 500 records in 24 h", code=1)
+        self.assertEqual(self.pages(), ["1", "2", "3", "4", "5"])
+        self.routes[page2] = {"message": "x"}
+        self.refused("deployments: not a list", code=1)
+
+    def test_a_deep_or_large_payload_is_refused_without_breaking_the_pass(self):
+        for value in (b"[" * 100000 + b"]" * 100000, b'[{"payload": ' + b"[" * 5000 + b"]" * 5000 + b"}]"):
+            with self.subTest(size=len(value)), mock.patch.dict(self.routes, {DEPLOYMENTS: value}):
+                code, text = self.cycle()  # by Python version: refused whole (RecursionError) or record by record
+                self.assertIn((code, text.splitlines()[-1]), {(1, "not deployable: GitHub answered invalid JSON for "
+                                                                f"/repos/{REPO}/deployments"),
+                                                              (1, "not deployable: deployments: nested too deep"),
+                                                              (0, "nothing deployable")})
+        good, deep = self.record["payload"], {}
+        for _ in range(50):
+            deep = {"a": deep}
+        for bad in ({**good, "approved_by": [["owner"]]}, {**good, "extra": deep}, {**good, "pad": "x" * 4096}):
+            with self.subTest(keys=sorted(bad)):
+                self.routes[DEPLOYMENTS] = [{**self.record, "id": 901, "payload": bad}, self.record]
+                text = self.cycle()[1]
+                self.assertIn("record 901: not deployable: payload: not a flat object of at most 4096 bytes", text)
+                self.assertIn("DEPLOYABLE record 900", text)
 
 if __name__ == "__main__":
     unittest.main()

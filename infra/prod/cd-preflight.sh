@@ -239,18 +239,41 @@ check_neighbor() {
 
 # GitHub, sin credenciales: el repositorio es público. -q: sin ~/.curlrc, que podría añadir cabeceras.
 # Una etiqueta que no existe (o renombrada) hace que la consulta de issues devuelva [] (F1-20d2): antes
-# se pide la etiqueta, que tiene que responder 200 con ese nombre exacto. Deja el motivo en $why.
+# se pide la etiqueta, que tiene que responder 200 con ese nombre exacto y sin archivar. Su cuerpo lo lee
+# un parser JSON, no un glob (F1-20e3): un objeto de hasta 64 KiB y 4 niveles, sin claves repetidas, "name" exacto y
+# "archived_at": null. Sale con 0 si vale, 3 si es otro nombre, 4 si está archivada y 1 si no se entiende.
+label_parser='import json, sys
+def pairs(items):
+    if len({k for k, _ in items}) != len(items):
+        raise ValueError("clave repetida")
+    return dict(items)
+data = sys.stdin.buffer.read(65537)
+try:
+    body = json.loads(data, object_pairs_hook=pairs) if len(data) <= 65536 else None
+except (ValueError, RecursionError):
+    body = None
+nodes = [(body, 1)]
+while nodes:  # la de verdad tiene 2 niveles (archived_by); más de 4 no se entiende
+    value, depth = nodes.pop()
+    if depth > 4:
+        sys.exit(1)
+    nodes += [(v, depth + 1) for v in (value.values() if isinstance(value, dict) else value if isinstance(value, list) else ())]
+if not isinstance(body, dict) or not isinstance(body.get("name"), str):
+    sys.exit(1)
+sys.exit(3 if body["name"] != sys.argv[1] else 1 if "archived_at" not in body else 4 if body["archived_at"] is not None else 0)'
+# Deja el motivo en $why.
 label_exists() { # <etiqueta>
-  local out rc code body
+  local out rc code
   out=$(curl -q -fsS --proto =https --max-time 10 -H 'Accept: application/vnd.github+json' -w '\n%{http_code}' \
     "https://api.github.com/repos/$incident_repo/labels/$1" 2> /dev/null)
   rc=$?
   code=${out##*$'\n'}
-  body=$(printf '%s' "${out%$'\n'*}" | tr -d ' \t\r\n')
   if [ "$rc" = 0 ] && [ "$code" = 200 ]; then
-    case $body in
-      '{'*'"name":"'"$1"'"'*'}') return 0 ;;
-      '{'*'"name":"'*'}') why="falta la etiqueta $1 (GitHub devuelve otro nombre)" ;;
+    printf '%s' "${out%$'\n'*}" | python3 -I -c "$label_parser" "$1" > /dev/null 2>&1
+    case $? in
+      0) return 0 ;;
+      3) why="falta la etiqueta $1 (GitHub devuelve otro nombre)" ;;
+      4) why="la etiqueta $1 está archivada" ;;
       *) why="respuesta inesperada de GitHub (etiqueta $1)" ;;
     esac
   elif [ "$code" = 404 ]; then

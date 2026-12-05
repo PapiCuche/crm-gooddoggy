@@ -422,7 +422,7 @@ El run de imágenes tiene un segundo intento que empezó a las 16:02, y el artef
 En modo `approve`, cada ciclo hace esto, en orden. Si un paso falla, no despliega:
 
 1. **Comprobaciones de los archivos.** `/var/lib/crm-cd` y el checkout (`.git`, `.git/hooks`, `.git/config` e `infra/prod`) son de `root`, no son enlaces y no tienen escritura de grupo ni de otros.
-2. **Verificación de cada registro `crm-release`** de las últimas 24 h, con todas las comprobaciones de F1-20e1 (V1 a V11 de §5). Si hay varios que pasan, gana la aprobación más reciente.
+2. **Verificación de cada registro `crm-release`** de las últimas 24 h, con todas las comprobaciones de F1-20e1 (V1 a V11 de §5). Si hay varios que pasan, gana la aprobación más reciente. Los pide página a página (100 por página, `page=N` construido por el agente: nunca sigue un `Link`) hasta pasar de las 24 h. Con más de 500 registros en 24 h no despliega nada (¿una inundación?). Un payload que no es un objeto plano de hasta 4 KiB descarta solo ese registro (F1-20e3).
 3. **Un run aprobado se ejecuta una sola vez.** Si su id ya está en `/var/lib/crm-cd/consumed`, se rechaza.
 4. **Procedencia y `cd-preflight.sh`.** Un preflight en rojo espera 10 min antes de repetirse, porque gasta la cuota anónima de GitHub. Además, avisa una sola vez por release y condición.
 5. **Justo antes de ejecutar,** vuelve a comprobar:
@@ -430,11 +430,12 @@ En modo `approve`, cada ciclo hace esto, en orden. Si un paso falla, no desplieg
    - que el canal de avisos es válido;
    - que CI está en verde en el rango: para cada workflow que corrió por `push` en `(base, SHA]`, su última ejecución en el rango terminó en `success`;
    - que ningún commit posterior de `main` revierte uno del rango (V6 y V12);
-   - y, después de todo eso, que la aprobación no ha caducado y que la `REVISION` en marcha sigue siendo la base.
+   - y, después de todo eso, que la aprobación no ha caducado y que la `REVISION` en marcha sigue siendo la base;
+   - y que al ciclo le queda tiempo para el peor caso (abajo, «Tiempo de un ciclo»). Si no, no anota nada y lo intenta el ciclo siguiente.
 6. **Anota el run en `consumed`,** antes de lanzar nada. Si el agente se cae después, ese run no se vuelve a desplegar.
 7. **Prepara el despliegue.** `git checkout --detach <SHA>` y escribe `release-<SHA>.env` (`0600`) con las líneas verificadas.
 8. **Lanza el vigilante** (`neighbor-watch.sh`) en su propia unidad, `crm-cd-watch`, con un tope de 3 h. Lo lanza antes de que `deploy.sh` tome el lock común, y nunca como hijo suyo: así no hereda ese lock.
-9. **Lanza `deploy.sh <release>`** en su propia unidad, `crm-cd-deploy`, de tipo `oneshot` y con un tope de 1 h, y espera a que termine. Si sale con 0 pero `release.env` no queda en el SHA, lo cuenta como un fallo (abajo, «`systemd-run --wait` y las señales»). Nunca usa `--allow-revision-mismatch`, `--resume` ni `--rollback` salvo en el paso 11.
+9. **Lanza `deploy.sh <release>`** en su propia unidad, `crm-cd-deploy`, de tipo `oneshot` y con un tope de 45 min, y espera a que termine. Si sale con 0 pero `release.env` no queda en el SHA, lo cuenta como un fallo (abajo, «`systemd-run --wait` y las señales»). Nunca usa `--allow-revision-mismatch`, `--resume` ni `--rollback` salvo en el paso 11.
 10. **Observa 30 min** tras `DESPLIEGUE OK`. Cada 30 s lanza `cd-preflight.sh --observe`, que mira los contenedores, `/health/ready` y los reinicios. El umbral se supera con cualquiera de estas tres cosas:
     - un contenedor del CRM se reinicia (o el número de reinicios no se puede leer);
     - aparece la marca de parada (el vigilante la pone si la otra aplicación falla o falta memoria);
@@ -447,7 +448,7 @@ En modo `approve`, cada ciclo hace esto, en orden. Si un paso falla, no desplieg
 
     Entonces hace `git checkout --detach <BASE>` y `deploy.sh --rollback` en la unidad `crm-cd-rollback`, que es el procedimiento de [infra/prod/README.md](../../infra/prod/README.md), «Volver atrás». Si no se cumple, no vuelve atrás: deja la marca y avisa. Nunca restaura un volcado, nunca vuelve atrás un release de clase C y nunca va más atrás de `release.env.previous`.
 
-**`systemd-run --wait` y las señales** (medido con systemd real en el ensayo de F1-20i, [#1175](https://github.com/PapiCuche/crm-gooddoggy/issues/1175): systemd 255.4-1ubuntu8.19, Ubuntu 24.04, `infra/rehearsal/cd-phase-1/`). Con el tipo por omisión (`simple`), systemd cuenta como salida limpia una unidad que muere por `TERM` o `INT` (medido; según systemd.service, también `HUP` y `PIPE`), y `systemd-run --wait` devuelve 0. Por eso `crm-cd-deploy` y `crm-cd-rollback` son `oneshot`, con `TimeoutStartSec=3600` (sin tope, `oneshot` esperaría para siempre). Además, una vuelta atrás que sale con 0 sin dejar `release.env` en la base cuenta como fallida.
+**`systemd-run --wait` y las señales** (medido con systemd real en el ensayo de F1-20i, [#1175](https://github.com/PapiCuche/crm-gooddoggy/issues/1175): systemd 255.4-1ubuntu8.19, Ubuntu 24.04, `infra/rehearsal/cd-phase-1/`). Con el tipo por omisión (`simple`), systemd cuenta como salida limpia una unidad que muere por `TERM` o `INT` (medido; según systemd.service, también `HUP` y `PIPE`), y `systemd-run --wait` devuelve 0. Por eso `crm-cd-deploy` y `crm-cd-rollback` son `oneshot`, con `TimeoutStartSec=2700` y `TimeoutStopSec=90` (sin tope, `oneshot` esperaría para siempre). Además, una vuelta atrás que sale con 0 sin dejar `release.env` en la base cuenta como fallida.
 
 | La unidad | `simple` (antes) | `oneshot` (ahora) |
 | --- | --- | --- |
@@ -457,7 +458,9 @@ En modo `approve`, cada ciclo hace esto, en orden. Si un paso falla, no desplieg
 | `systemctl stop` de `deploy.sh` (su `trap` de `TERM`) | 143 | no medido (distinto de 0) |
 | Vence `TimeoutStartSec` | — | distinto de 0 |
 
-**Para el operador:** `deploy.sh` lanzado por el agente tiene un tope duro de 1 h. Un volcado previo o una migración más lentos reciben `TERM`: `deploy.sh` queda `INTERRUMPIDO` (deja el lock y la marca) y la línea se para.
+**Para el operador:** `deploy.sh` lanzado por el agente tiene un tope duro de 45 min, y su vuelta atrás otro igual: `deploy.sh --rollback` es un despliegue de `release.env.previous` (pull, volcado previo, migrate y puerta). Un volcado previo o una migración más lentos reciben `TERM` y, 90 s después, `KILL`: `deploy.sh` queda `INTERRUMPIDO` (deja el lock y la marca) y la línea se para. Si el volcado previo pasa de unos 15 min, hay que subir los dos topes y el del agente a la vez (la prueba `test_the_worst_run_fits_in_the_agent_unit_with_its_margin` lo exige).
+
+**Tiempo de un ciclo** (F1-20e3, revisión de #1254). `crm-cd-agent.service` mata al agente a las 3 h (`TimeoutStartSec=3h`); cortado ahí, no sale el aviso `fallo` y una vuelta atrás seguiría sin nadie que la mire. El peor caso desde el primer `git checkout` suma 9120 s (2 h 32 min): dos checkouts (300 s), cuatro llamadas a `systemctl` (60 s), cuatro avisos (4 URL × 30 s), los dos topes (45 min cada uno), tres veces `TimeoutStopSec` + 60 s (las dos esperas de `systemd-run` y la parada de la vuelta atrás) y la observación (30 min, más la última sonda de 120 s y su pausa de 30 s). El agente solo ejecuta si le quedan eso y 10 min de margen: las comprobaciones previas tienen como mucho 18 min. Si `systemd-run --wait` falla o vence su propio tope, el agente para la unidad (`systemctl stop`) y comprueba con `systemctl is-active` que ya no corre antes de poner la marca y avisar. Si sigue en marcha, lo dice en la marca, deja el vigilante y nunca lanza la vuelta atrás.
 
 Umbrales de la observación: §9 de ADR-048 no los fija, y la decisión 6 solo cubre §7 y §8. Estos son los más conservadores, propuestos para que el propietario los confirme. La tasa de 5xx del log del proxy queda pendiente en [#1241](https://github.com/PapiCuche/crm-gooddoggy/issues/1241) hasta que el propietario apruebe un umbral.
 

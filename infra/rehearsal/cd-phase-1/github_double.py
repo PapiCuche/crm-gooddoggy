@@ -33,7 +33,7 @@ import release_record as rr  # noqa: E402
 
 REPO = "PapiCuche/crm-gooddoggy"
 API = f"/repos/{REPO}/"
-DEPLOYMENTS = "deployments?task=crm-release&environment=production&per_page=10"
+DEPLOYMENTS = "deployments?task=crm-release&environment=production&per_page=100&page=1"
 GIT = pathlib.Path("/srv/git")
 
 
@@ -84,7 +84,7 @@ def scenario(d: pathlib.Path, case: str, run: int, base: str, sha: str, release:
             for i, n in ((1, "backend"), (2, "frontend"), (3, "images"))]},
     })
     for label in ("incident", "stop-the-line"):  # cd-preflight.sh, without credentials
-        routes[f"labels/{label}"] = {"name": label}
+        routes[f"labels/{label}"] = {"name": label, "archived_at": None}
         routes[f"issues?state=open&labels={label}&per_page=1"] = []
     routes[DEPLOYMENTS] = [routes[f"record {r}"] for r in [str(run), *older]]
     tmp = d / "routes.json.tmp"
