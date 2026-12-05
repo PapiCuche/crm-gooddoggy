@@ -124,6 +124,8 @@ function MediaImage({
   const holder = useRef<HTMLDivElement>(null);
   const thumb = useRef<HTMLButtonElement>(null);
   const viewer = useRef<HTMLDialogElement>(null);
+  const fallback = useRef<HTMLDivElement>(null);
+  const refocus = useRef(false); // el foco estaba en la miniatura o en el visor al rendirse
   const asked = useRef(0);
   const live = useRef<string | null>(null); // la URL vigente, al instante (dos errores a la vez)
   const [src, setSrc] = useState<string | null>(null);
@@ -131,8 +133,10 @@ function MediaImage({
   const [big, setBig] = useState(false);
   const giveUp = () => {
     GAVE_UP.add(attachment.id);
+    refocus.current = !!holder.current?.contains(document.activeElement);
     live.current = null;
     setSrc(null);
+    setBig(false);
     setFailed(true);
   };
   const sign = useMutation<void, ApiError>({
@@ -176,6 +180,10 @@ function MediaImage({
   useEffect(() => {
     if (big && viewer.current && !viewer.current.open) viewer.current.showModal();
   }, [big]);
+  // Al caer a «Descargar» con el foco dentro (p. ej. en el visor), el foco pasa a ese botón.
+  useEffect(() => {
+    if (failed && refocus.current) fallback.current?.querySelector("button")?.focus();
+  }, [failed]);
   // Solo el error de la URL vigente (el visor y la miniatura comparten la misma) pide otra.
   const broken = (event: SyntheticEvent<HTMLImageElement>) => {
     if (live.current === null || event.currentTarget.src !== live.current) return;
@@ -183,7 +191,12 @@ function MediaImage({
     setSrc(null);
     request();
   };
-  if (failed) return <MediaDownload conversationId={conversationId} attachment={attachment} />;
+  if (failed)
+    return (
+      <div ref={fallback}>
+        <MediaDownload conversationId={conversationId} attachment={attachment} />
+      </div>
+    );
   const picture = (className: string) =>
     src ? (
       // `next/image` pediría la URL firmada desde el servidor (`/_next/image`) y la guardaría.
@@ -211,9 +224,9 @@ function MediaImage({
           {picture("block max-h-60 w-auto max-w-[min(240px,100%)] object-contain")}
         </button>
       ) : (
-        <p role="status" className="bg-border/60 size-40 animate-pulse rounded-[10px]">
+        <div aria-busy="true" className="bg-border/60 size-40 animate-pulse rounded-[10px]">
           <span className="sr-only">{t("loadingImage")}</span>
-        </p>
+        </div>
       )}
       {big ? (
         <dialog

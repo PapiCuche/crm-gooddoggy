@@ -71,6 +71,7 @@ describe("storageOrigin (MEDIA-01)", () => {
     ["https://media.example.net:8443/bucket/x?y=1#z", "https://media.example.net:8443"],
     ["http://127.0.0.1:3900", "http://127.0.0.1:3900"],
     ["HTTPS://Media.Example.NET/", "https://media.example.net"],
+    ["https://[::1]:3900/x", "https://[::1]:3900"],
   ])("%s da solo su origen", (raw, origin) => {
     expect(storageOrigin(raw)).toBe(origin);
   });
@@ -88,12 +89,25 @@ describe("storageOrigin (MEDIA-01)", () => {
     "https://user:pw@media.example.net",
     "https://media.example.net; script-src *",
     "https://media.example.net 'unsafe-inline'",
+    "https://*",
+    "https://*.example.net",
+    "https://a,b",
+    "https://x;sandbox",
   ])("%j no es un origen: nada", (raw) => {
     expect(storageOrigin(raw)).toBeNull();
   });
 
   it("vacío o inválido: la política es byte a byte la de hoy", () => {
-    for (const raw of [undefined, "", "*", "ftp://x", "https://a b", "https://x; img-src *"]) {
+    const bad = ["https://*", "https://*.example.net", "https://a,b", "https://x;sandbox"];
+    for (const raw of [
+      undefined,
+      "",
+      "*",
+      "ftp://x",
+      "https://a b",
+      "https://x; img-src *",
+      ...bad,
+    ]) {
       expect(buildCsp("abc", false, storageOrigin(raw))).toBe(TODAY);
     }
     expect(buildCsp("abc")).toBe(TODAY);

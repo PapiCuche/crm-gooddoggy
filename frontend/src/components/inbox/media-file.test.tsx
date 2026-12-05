@@ -257,7 +257,8 @@ describe("MediaFile en línea (MEDIA-01)", () => {
     replies.push(reply(200, { url: signedFor(1), expires_at: "x" }));
     const { container, client } = inline(first, second);
     expect(fetchMock).not.toHaveBeenCalled(); // nada antes de verse
-    expect(screen.getAllByRole("status")).toHaveLength(2);
+    expect(container.querySelectorAll('[aria-busy="true"]')).toHaveLength(2);
+    expect(screen.queryByRole("status")).toBeNull(); // ninguna región viva por imagen
     expect(screen.queryByRole("button", { name: /Descargar/ })).toBeNull();
     appear(0);
     const picture = await screen.findByRole("img", { name: "Imagen del cliente" });
@@ -354,6 +355,24 @@ describe("MediaFile en línea (MEDIA-01)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("si el visor se rinde, el foco pasa a «Descargar» (no al documento)", async () => {
+    replies.push(reply(200, { url: signedFor(1), expires_at: "x" }));
+    replies.push(reply(200, { url: signedFor(2), expires_at: "x" }));
+    inline(image());
+    appear();
+    fireEvent.click(await screen.findByRole("button", { name: /en grande/ }));
+    const viewer = await screen.findByRole("dialog", { name: "Imagen del cliente" });
+    within(viewer).getByRole("button", { name: "Cerrar" }).focus();
+    fireEvent.error(within(viewer).getByRole("img"));
+    await waitFor(() =>
+      expect(within(viewer).getByRole("img")).toHaveAttribute("src", signedFor(2)),
+    );
+    fireEvent.error(within(viewer).getByRole("img"));
+    const download = await screen.findByRole("button", { name: /Descargar el archivo/ });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(download).toHaveFocus());
+  });
+
   it.each([
     ["un 404 de la API", reply(404, { code: "NOT_FOUND" })],
     ["una URL de otro origen", reply(200, { url: "https://evil.example/x.jpg", expires_at: "x" })],
@@ -362,7 +381,9 @@ describe("MediaFile en línea (MEDIA-01)", () => {
     replies.push(answer);
     inline(image());
     appear();
-    expect(await screen.findByRole("button", { name: /Descargar el archivo/ })).toBeVisible();
+    const download = await screen.findByRole("button", { name: /Descargar el archivo/ });
+    expect(download).toBeVisible();
+    expect(download).not.toHaveFocus(); // el foco no estaba aquí: no se lo roba
     expect(screen.queryByRole("img")).toBeNull();
     expect(fetchMock).toHaveBeenCalledOnce();
   });
