@@ -30,7 +30,7 @@
 
 | # | Frontera | Qué cruza | Controles |
 |---|---|---|---|
-| B1 | Navegador → proxy → API | Peticiones autenticadas | TLS, HSTS, cookie `__Host-` HttpOnly + SameSite=Lax, CSRF, verificación de Origin, rate limit, límite de body, CSP |
+| B1 | Navegador → proxy → API | Peticiones autenticadas | TLS, HSTS, cookie `__Host-` HttpOnly + SameSite=Lax, CSRF, verificación de Origin, rate limit, límite de body, CSP (estricta por nonce; una sola excepción por ruta: el alta en coexistencia de WhatsApp, `/o/{slug}/canales/whatsapp-business`, con `frame-src`/`connect-src` de dos orígenes exactos de Meta y `Cross-Origin-Opener-Policy: same-origin-allow-popups` solo con `META_SIGNUP_ALLOW_POPUPS`; `postMessage` aceptado solo de esos orígenes; F7-13e, ADR-032 §2, detalle en `frontend/README.md`) |
 | B2 | API → capa de dominio | Comandos | Autenticación → membresía → `ExecutionContext` → permiso + scope → validación de entrada → servicio |
 | B3 | Dominio → BD | Consultas | `tenant_scope` (SET LOCAL), `TenantManager`, RLS con FORCE (una sola política PERMISSIVE por comando; `organization_memberships` con política SELECT condicional), rol `crm_app` sin privilegios de propietario, FKs compuestas, funciones SECURITY DEFINER endurecidas (ADR-002 §3.3) |
 | B4 | Proveedor → `/webhooks/*` | Eventos | Firma HMAC sobre el body crudo, deduplicación, ACK rápido, tenant resuelto por cuenta de canal (SECURITY DEFINER) |

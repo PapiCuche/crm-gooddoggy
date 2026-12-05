@@ -1,0 +1,26 @@
+From: sender@example.com
+Content-Type: multipart/mixed; boundary=m
+
+--m
+Content-Type: multipart/alternative; boundary=a
+
+--a
+Content-Type: text/plain
+
+texto
+--a
+Content-Type: text/html
+
+<p onclick="x()">hola<script>alert(1)</script><img src="cid:logo@example.com"></p>
+--a--
+--m
+Content-Type: image/png
+Content-ID: <logo@example.com>
+
+PNGDATA!
+--m
+Content-Type: image/svg+xml; name="logo.png"
+Content-Disposition: attachment; filename="logo.png"
+
+<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>
+--m--

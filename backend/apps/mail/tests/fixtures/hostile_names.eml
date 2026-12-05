@@ -1,0 +1,24 @@
+From: sender@example.com
+Content-Type: multipart/mixed; boundary=m
+
+--m
+Content-Type: text/plain; name="../../etc/passwd"
+
+x
+--m
+Content-Type: application/pdf; name*=utf-8''factura%E2%80%AEfdp.exe
+
+MZ
+--m
+Content-Type: application/pdf; name*=utf-8''%E2%80%AEexe.pdf
+
+%PDF-1.4
+--m
+Content-Type: application/octet-stream; name="factura.pdf.exe"
+
+hello
+--m
+Content-Type: text/plain; name="=?utf-8?b?bm90YeKAiy5odG1sIA==?="
+
+hola
+--m--

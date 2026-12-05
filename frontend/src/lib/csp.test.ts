@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { buildCsp, newNonce, storageOrigin } from "./csp";
+import { buildCsp, newNonce, SIGNUP_PATH, storageOrigin } from "./csp";
 
 function directives(csp: string): Record<string, string[]> {
   return Object.fromEntries(
@@ -119,6 +119,26 @@ describe("storageOrigin (MEDIA-01)", () => {
     expect(policy["img-src"]).toEqual(["'self'", "blob:", "data:", "https://media.example.net"]);
     const others = Object.entries(policy).filter(([name]) => name !== "img-src");
     expect(others).toEqual(Object.entries(directives(TODAY)).filter(([n]) => n !== "img-src"));
+  });
+});
+
+describe("excepción del alta en coexistencia (F7-13e)", () => {
+  it("solo frame-src y connect-src ganan los dos orígenes exactos de Meta; script-src no cambia", () => {
+    const policy = directives(buildCsp("abc", false, null, true));
+    const meta = ["https://www.facebook.com", "https://web.facebook.com"];
+    expect(policy["frame-src"]).toEqual(meta);
+    expect(policy["connect-src"]).toEqual(["'self'", ...meta]);
+    const changed = new Set(["frame-src", "connect-src"]);
+    const rest = (csp: string) => Object.entries(directives(csp)).filter(([n]) => !changed.has(n));
+    expect(rest(buildCsp("abc", false, null, true))).toEqual(rest(buildCsp("abc")));
+  });
+
+  it("la ruta es exactamente la del alta de una organización", () => {
+    expect(SIGNUP_PATH.test("/o/a_b-1/canales/whatsapp-business/")).toBe(true);
+    const near = ["/o/acme/canales", "/o/acme/canales/whatsapp-businessx", "/o/a/b/canales/whatsapp-business",
+      "/o/acme/canales/whatsapp-business/x", "/x/o/acme/canales/whatsapp-business", "/o//canales/whatsapp-business",
+      "/o/acme/canales/WhatsApp-Business", "/o/acme/canales/whatsapp-business?x", "/demo/canales/whatsapp-business"]; // prettier-ignore
+    for (const path of near) expect(SIGNUP_PATH.test(path), path).toBe(false);
   });
 });
 

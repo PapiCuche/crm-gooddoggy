@@ -2842,6 +2842,52 @@
       "TIER_UNLIMITED": "Sin límite",
       "TIER_NOT_SET": "Sin definir"
     },
+    "coexistence": {
+      "entry": "Conectar con la app WhatsApp Business",
+      "intro": "El mismo número sigue en la app WhatsApp Business del teléfono y además se atiende desde el CRM.",
+      "loading": "Cargando…",
+      "off": "La conexión con la app WhatsApp Business no está disponible en este despliegue.",
+      "notice": {
+        "title": "Antes de empezar: lo que cambia en el teléfono",
+        "stays": "Los estados, las llamadas, el catálogo, el perfil y las demás herramientas de empresa se quedan en la app del teléfono y no pasan al CRM. Los chats individuales se ven en los dos lados. Después del alta:",
+        "limits": {
+          "disappearing": "Los mensajes temporales se desactivan en todos los chats individuales.",
+          "viewOnce": "«Ver una vez» y la ubicación en tiempo real se desactivan en los chats individuales.",
+          "broadcast": "Las listas de difusión existentes quedan de solo lectura y no se pueden crear nuevas.",
+          "groups": "Los grupos no se sincronizan con el CRM.",
+          "companions": "Todos los dispositivos vinculados se desvinculan; se pueden volver a vincular, salvo WhatsApp para Windows y WearOS.",
+          "inactive": "Si el teléfono principal pasa unos 14 días sin usarse, Meta desconecta el número."
+        },
+        "rules": {
+          "window": "Desde el CRM solo se responde dentro de las 24 horas desde el último mensaje del cliente; lo que se envía desde el teléfono no abre ni alarga esa ventana.",
+          "echoes": "Lo que se envíe desde el teléfono aparecerá en el CRM marcado «Enviado desde WhatsApp Business App».",
+          "consent": "Las bajas registradas en el CRM no se aplican en la app del teléfono.",
+          "syncs": "Esta versión no importa el historial ni los contactos del teléfono. Meta solo deja pedirlos una vez y dentro de las 24 horas del alta: si los vas a querer, espera a que estén disponibles."
+        },
+        "requirements": "Necesitas la app WhatsApp Business 2.24.17 o superior, abierta en el teléfono durante el alta, y confirmar tu identidad con el segundo factor.",
+        "accept": "Leí lo que cambia en el teléfono y lo acepto."
+      },
+      "name": "Nombre de la cuenta en el CRM",
+      "continue": "Continuar",
+      "preparing": "Preparando…",
+      "open": "Abrir el alta de Meta",
+      "waiting": "Esperando a Meta…",
+      "sending": "Conectando…",
+      "restart": "Volver a empezar",
+      "readyNote": "Se abre una ventana de Meta: elige el número de la app WhatsApp Business y termina allí.",
+      "waitingNote": "Termina el alta en la ventana de Meta. El CRM no ve ni guarda nada de esa ventana salvo el resultado.",
+      "done": "«<n>{name}</n>» quedó conectada en coexistencia y pendiente de su primer mensaje de Meta.",
+      "back": "Volver a los canales",
+      "errors": {
+        "CANCEL": "Cerraste la ventana de Meta antes de terminar. No se conectó nada.",
+        "ERROR": "Meta no pudo completar el alta. No se conectó nada; vuelve a empezar.",
+        "CLOUD": "El alta de Meta no se hizo desde la app WhatsApp Business. No se conectó nada en el CRM.",
+        "SDK": "No se pudo cargar el alta de Meta. Revisa tu conexión y vuelve a probar.",
+        "CHANNEL_SIGNUP_RESTART": "El alta caducó o ya se usó. Vuelve a empezar desde el principio.",
+        "notOnApp": "Meta dice que ese número no está en la app WhatsApp Business. Revisa que la app esté actualizada y vuelve a empezar.",
+        "failed": "No se pudo conectar. Vuelve a empezar."
+      }
+    },
     "connect": {
       "open": "Conectar WhatsApp",
       "title": "Conectar una cuenta de WhatsApp",

@@ -106,6 +106,7 @@ class FakeGraph:
     on_biz_app: set[str] = field(default_factory=set)
     syncs: list[tuple[str, str]] = field(default_factory=list)  # (número, `sync_type`)
     sync_open: bool = True
+    app_secret: str = TEST_APP_SECRET  # el `client_secret` del intercambio del código
 
     def then(self, *outcomes: str) -> FakeGraph:
         unknown = set(outcomes) - set(OUTCOMES)
@@ -198,7 +199,7 @@ class FakeGraph:
     def _exchange(self, query: dict[str, list[str]]) -> Response:
         """`GET /oauth/access_token` [S4]: el código vale una vez y da el token de negocio."""
         got = {k: v[0] for k, v in query.items() if len(v) == 1}
-        if (got.get("client_id"), got.get("client_secret")) != (APP_ID, TEST_APP_SECRET):
+        if (got.get("client_id"), got.get("client_secret")) != (APP_ID, self.app_secret):
             return self._error("client")
         outcome = self._next()  # un corte o un error del guion no gastan el código
         if outcome in ERRORS:

@@ -1,4 +1,12 @@
-import { cleanup, configure, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  configure,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TenantProvider } from "@/components/app-shell/tenant-context";
@@ -613,4 +621,21 @@ describe("Canales (F7-07b)", () => {
     expect(screen.queryByRole("button", { name: "Rotar token" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Desconectar" })).toBeNull();
   });
+});
+
+// F7-13e: el botón del alta en coexistencia, solo si el backend la dice encendida; un `<a>` normal.
+it.each([
+  [true, 1],
+  [false, 0],
+  [null, 0],
+])("alta en coexistencia encendida: %s", async (on, n) => {
+  const reply = on === null ? { status: 403, body: {} } : { status: 200, body: { enabled: on } };
+  const api = mockApi({ [LIST]: page([wa]), [`GET ${BASE}/whatsapp/embedded-signup/`]: reply });
+  show();
+  await screen.findByText("Tienda Lima");
+  await act(() => Promise.all(api.mock.results.map((r) => r.value)).then(() => undefined));
+  const links = screen.queryAllByRole("link", { name: "Conectar con la app WhatsApp Business" });
+  expect(links.map((a) => a.getAttribute("href"))).toEqual(
+    Array(n).fill("/o/acme/canales/whatsapp-business"),
+  );
 });

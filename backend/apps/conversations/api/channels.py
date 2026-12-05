@@ -8,7 +8,7 @@ rotar o desconectar, también la Sandbox). Ninguna respuesta lleva el token ni s
 """
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any
 
 from django.db.models import QuerySet
@@ -382,7 +382,18 @@ class SignupStartView(APIView):
             return Response(coexistence.start(context.require(), request.session))
 
 
+class SignupAvailableSerializer(serializers.Serializer[Any]):
+    enabled = serializers.BooleanField(help_text="El alta en coexistencia está encendida.")
+
+
 @extend_schema_view(
+    get=extend_schema(
+        operation_id="channels_whatsapp_signup_available",
+        tags=["conversations"],
+        responses={200: SignupAvailableSerializer, **errors(401, 403)},
+        description="Si este despliegue tiene encendida y configurada el alta en coexistencia "
+        "(`channels.manage`; F7-13e). Solo un booleano: ni ids ni ajustes.",
+    ),
     post=extend_schema(
         operation_id="channels_whatsapp_signup",
         tags=["conversations"],
@@ -397,8 +408,14 @@ class SignupStartView(APIView):
     ),
 )
 class SignupView(APIView):
-    required_permissions = {"POST": "channels.manage"}
+    required_permissions = {"GET": "channels.manage", "POST": "channels.manage"}
     step_up_methods = {"POST"}  # D-F7-11
+
+    def get(self, request: Request, **kwargs: Any) -> Response:  # el permiso, como en la lista
+        with suppress(graph.ChannelNotEnabled):
+            coexistence.enabled()  # apagada o sin configurar, lanza
+            return Response({"enabled": True})
+        return Response({"enabled": False})
 
     def post(self, request: Request, **kwargs: Any) -> Response:
         body = inputs.EmbeddedSignupSerializer(data=request.data)  # el cuerpo, antes de lo demás

@@ -1,0 +1,16 @@
+Authentication-Results: mx.google.com; spf=pass smtp.mailfrom=example.com; dkim=fail header.i=@example.com header.s=dkim=pass; dmarc=fail (p=REJECT dkim=pass) header.from=example.com
+Authentication-Results: mx.google.com; spf=pass; dkim=pass; dmarc=pass
+From: "ceo@example.com" <Attacker@Evil.invalid>
+From: second@example.com
+To: a@example.com
+To: b@example.com, A@EXAMPLE.COM, not-an-address
+Subject: =?utf-8?q?hola=0D=0ABcc:_x@evil.invalid?=
+Subject: segundo
+Reply-To: =?utf-8?b?U29wb3J0ZSDigK5nbnAuZXhl4oCL?= <reply@example.com>
+Message-ID: <hostile.1@example.com>
+In-Reply-To: <prev.2@example.com> (comment)
+References: <a.1@example.com> <prev.2@example.com>
+ <bad id> <c.3@example.com>
+Date: not a date
+
+body

@@ -27,7 +27,19 @@ export function storageOrigin(raw: string | undefined): string | null {
   }
 }
 
-export function buildCsp(nonce: string, dev = false, images: string | null = null): string {
+// F7-13e (ADR-032 §2, B1): la única ruta con excepción, el alta en coexistencia. Solo ahí la ventana
+// de Meta y el SDK usan estos orígenes exactos (los de `postMessage`). `script-src` no cambia: el
+// SDK lo inserta un script con nonce y 'strict-dynamic' lo admite (una lista de dominios, no).
+export const SIGNUP_PATH = /^\/o\/[-a-zA-Z0-9_]{1,63}\/canales\/whatsapp-business\/?$/;
+export const META_ORIGINS = ["https://www.facebook.com", "https://web.facebook.com"] as const;
+
+export function buildCsp(
+  nonce: string,
+  dev = false,
+  images: string | null = null,
+  signup = false,
+): string {
+  const meta = signup ? META_ORIGINS : [];
   const directives: Record<string, string[]> = {
     "default-src": ["'self'"],
     // 'strict-dynamic': los scripts con nonce cargan sus chunks. 'unsafe-eval' solo en desarrollo
@@ -44,9 +56,9 @@ export function buildCsp(nonce: string, dev = false, images: string | null = nul
     "style-src-attr": ["'unsafe-inline'"],
     "img-src": ["'self'", "blob:", "data:", ...(images ? [images] : [])],
     "font-src": ["'self'"],
-    "connect-src": ["'self'"],
+    "connect-src": ["'self'", ...meta],
     "object-src": ["'none'"],
-    "frame-src": ["'none'"],
+    "frame-src": signup ? [...meta] : ["'none'"],
     "base-uri": ["'self'"],
     "form-action": ["'self'"],
     "frame-ancestors": ["'none'"],
