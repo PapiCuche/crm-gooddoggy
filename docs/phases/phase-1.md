@@ -135,6 +135,27 @@ La parte del propietario (identidades, entorno `production`, token, avisos y la 
   - **Falla cerrado:** otro workflow, rama, SHA, repositorio o digest, un runner propio, una atestación ausente, un error de red (también un 403 o 429), otra versión de `gh`, un hash del registro que no cuadra o la etiqueta `org.opencontainers.image.revision` distinta del SHA. Basta una atestación que cumpla todo, en cualquier orden.
   - **No se usa todavía en producción:** lo usará el agente (F1-20e1), una vez por release, cuando el propietario habilite la fase 1.
 
+### Fase 2a (propuesta)
+
+- **Hecho en F1-21 ([#1326](https://github.com/PapiCuche/crm-gooddoggy/issues/1326)):** publicada [ADR-053](../adr/ADR-053-continuous-delivery-phase-2a.md), la enmienda de ADR-048 para la fase 2a, en estado **`Proposed`**. Solo documentación. Parte de la decisión del propietario del 2026-12-05 ([#1166](https://github.com/PapiCuche/crm-gooddoggy/issues/1166)), citada literalmente: preautorización permanente de los releases A1 y A2 cuando la fase 2a esté habilitada; A3 en la fase 2b; B con clic; C en fase 0. Fija la identidad propia del programa (nunca la cuenta ni el token del propietario), la evidencia que el agente recalcula, la ventana y el ritmo, la marca de habilitación del servidor, la suspensión, la revocación y la vuelta a la fase 1 tras una parada, la auditoría y rutas sensibles nuevas. ADR-052 queda reservado para el correo (#1298), así que toma el 053.
+  - **No habilita nada.** No relaja ninguna condición de entrada de ADR-048; nada entra en vigor hasta que la habilitación quede registrada por el procedimiento de ADR-048 §1. Un release de código nunca autoriza conectar números, proveedores nuevos, datos a terceros, la IA ni automatizaciones comerciales. Sigue rigiendo el GO exacto por SHA; producción está en `fa9175a7` (2026-12-05), sin F1-20e3.
+  - **Decisiones abiertas:** D-2A-01 a D-2A-10, que el propietario responde en F1-21-ACC ([#1327](https://github.com/PapiCuche/crm-gooddoggy/issues/1327)).
+
+| ID | Issue | Depende de |
+|---|---|---|
+| F1-20k | [#1325](https://github.com/PapiCuche/crm-gooddoggy/issues/1325) Habilitación de la fase 1, `cd_agent.py --self-test` y registro de los dos despliegues acompañados | #1175 |
+| F1-21 | [#1326](https://github.com/PapiCuche/crm-gooddoggy/issues/1326) Publicar la enmienda (ADR-053, `Proposed`) | — |
+| F1-21-ACC | [#1327](https://github.com/PapiCuche/crm-gooddoggy/issues/1327) Decisión del propietario sobre ADR-053 | #1326 |
+| F1-21a | [#1328](https://github.com/PapiCuche/crm-gooddoggy/issues/1328) `deploy class` bloqueante y «Clase de despliegue» obligatoria | #1326 |
+| F1-21b | [#1329](https://github.com/PapiCuche/crm-gooddoggy/issues/1329) Rutas sensibles nuevas como clase B | #1327, #1207 |
+| F1-21c | [#1330](https://github.com/PapiCuche/crm-gooddoggy/issues/1330) Compatibilidad de la imagen anterior con el esquema nuevo, en CI | #1326 |
+| F1-21d | [#1331](https://github.com/PapiCuche/crm-gooddoggy/issues/1331) `cd-preflight.sh --phase 2` | #1326 |
+| F1-21e | [#1332](https://github.com/PapiCuche/crm-gooddoggy/issues/1332) Agente en modo `auto`: elegir y verificar la cabeza de `main` | #1327, #1330, #1331 |
+| F1-21f | [#1333](https://github.com/PapiCuche/crm-gooddoggy/issues/1333) Agente en modo `auto`: ejecutar, parada, libro, registro, avisos y runbook | #1332, #1256 |
+| F1-21g | [#1334](https://github.com/PapiCuche/crm-gooddoggy/issues/1334) Ensayo de la fase 2a en un entorno seguro | #1333, #1253 |
+| F1-21h | [#1335](https://github.com/PapiCuche/crm-gooddoggy/issues/1335) Informe de los criterios de entrada (ADR-048 §3.1) | #1325, #1256 |
+| F1-21i | [#1336](https://github.com/PapiCuche/crm-gooddoggy/issues/1336) Checklist del propietario para habilitar la fase 2a | #1327, #1334, #1335, #760, #1198 |
+
 ## Definition of Done de la fase
 
 - ✅ `docker compose up` levanta todo en limpio siguiendo `docs/runbooks/local-stack.md` (F1-10).
