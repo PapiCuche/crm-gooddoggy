@@ -210,9 +210,12 @@ services:
   # que un clamd comprometido por un archivo no alcanza ningún listener HTTP ni la red de datos. Las
   # firmas las baja freshclam (su propia red con salida) al volumen, que clamd monta de SOLO lectura:
   # no puede dejar ahí lo que escanea ni un archivo para freshclam. La imagen trae firmas (arranca sin
-  # red y un volumen vacío se llena con ellas); cargarlas tarda ~1 min y ocupa ~1,3 GiB.
+  # red y un volumen vacío se llena con ellas); cargarlas tarda hasta ~1 min y ocupa ~1 GiB (965 MiB
+  # medidos en arm64).
   # Ningún servicio depende de ellos: sin antivirus, los medios fallan cerrados (F7-15) y el resto del
   # CRM sigue. deploy.sh los arranca aparte y no espera a que estén sanos para dar el release por bueno.
+  # La red `av-client` sí la necesita backend: si no se puede crear (p. ej., una subred que se solapa),
+  # falla el despliegue.
   clamd:
     image: clamav/clamav:1.5.4-debian@sha256:76a9c3b63764b78178dc68fa7efcceca0cde2c8c9d4f925a8e697cb4511f8fdc
     restart: unless-stopped
@@ -253,12 +256,14 @@ services:
       test: ["CMD-SHELL", "echo PING | socat -t 5 -T 5 - TCP:127.0.0.1:3310 | grep -qx PONG"] # el camino entero
 
   # Solo descarga firmas oficiales (no ve archivos de clientes). Comprueba cada descarga cargándola
-  # (TestDatabases, ~1,3 GiB un momento, una vez al día como mucho) antes de dejarla en el volumen.
+  # (TestDatabases, ~0,9 GiB un momento, 883 MiB medidos en arm64; una vez al día como mucho) antes de
+  # dejarla en el volumen. freshclam directo, sin el /init de la imagen (que lo deja en segundo plano
+  # detrás de `tail -f /dev/null`): si sale, el contenedor sale y se reinicia.
   freshclam:
     image: clamav/clamav:1.5.4-debian@sha256:76a9c3b63764b78178dc68fa7efcceca0cde2c8c9d4f925a8e697cb4511f8fdc
     restart: unless-stopped
     logging: *logging
-    environment: { CLAMAV_NO_CLAMD: "true" }
+    entrypoint: ["freshclam", "--daemon", "--foreground", "--stdout", "--checks=1"]
     networks: [av-egress]
     volumes: [clamavdata:/var/lib/clamav]
     security_opt: ["no-new-privileges:true"]

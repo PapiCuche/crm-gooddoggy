@@ -70,7 +70,17 @@ Para cualquier orden de Compose a mano, `sudo infra/prod/compose.sh …`. Ya añ
 
 ## 3.1 El antivirus (F7b-TT-D3)
 
-Igual que en `production-first-boot.md` §8.1, con dos diferencias: la **comprobación de memoria** de ese paso es obligatoria antes del primer despliegue que trae el antivirus (~1 GiB fijo y ~0,9 GiB más un momento al día, en un servidor que comparte con la otra aplicación), y la prueba de aislamiento incluye cada puerto que publique la otra aplicación. Sus redes llevan subred fija (§2) y ninguna toca las de la otra aplicación: `freshclam` sale por `av-egress`, no por `ingress`.
+Igual que en `production-first-boot.md` §8.1, con estas diferencias:
+
+- **Antes del GO**, en el servidor y junto con la comprobación de memoria de §8.1 (obligatoria aquí: ~1 GiB fijo y ~0,9 GiB más un momento al día, medido en arm64, en un servidor que comparte con la otra aplicación), comprobar que `172.31.254.0/24` no se solapa con ninguna red existente ni con la VPC del proveedor. Es la orden de §2:
+
+  ```bash
+  sudo docker network ls -q | xargs sudo docker network inspect -f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'
+  ip route
+  ```
+
+  Ninguna subred ni ruta puede caer dentro de `172.31.254.0/24`. **Si se solapa, no se despliega:** `backend` necesita la red `av-client`, y el despliegue fallaría al crearla.
+- La prueba de aislamiento incluye cada puerto que publique la otra aplicación. Sus redes llevan subred fija (§2) y ninguna toca las de la otra aplicación: `freshclam` sale por `av-egress`, no por `ingress`.
 
 ## 4. Comprobaciones propias del modo compartido
 

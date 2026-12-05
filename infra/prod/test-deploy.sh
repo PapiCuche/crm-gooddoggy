@@ -287,6 +287,12 @@ events=$(grep -oE '^a up -d --no-recreate --wait --wait-timeout 5 postgres redis
   fail "postgres y redis de a, volcado y migrate: $events"
 if grep -q '^b up -d --no-recreate --wait --wait-timeout 5 postgres redis' "$CALLS"; then fail "postgres y redis cambian antes de migrar"; fi
 state b a "rotación"
+# CRM_AV_TIMEOUT vacío (como sin definir): el veredicto del antivirus espera 300 s.
+CRM_AV_TIMEOUT="" deploy "$work/b.env"
+if [ "$rc" != 0 ] || ! grep -q '^b up -d --wait --wait-timeout 300 clamd clamd-relay freshclam$' "$CALLS"; then
+  fail "CRM_AV_TIMEOUT por omisión: exit $rc, $(grep 'clamd' "$CALLS" | tail -n 1)"
+fi
+state b a "mismo release"
 
 # postgres o redis no arrancan: sale sin volcar ni migrar ni tocar el runtime.
 FAIL_STORES=b deploy "$work/c.env"

@@ -324,9 +324,9 @@ Y el navegador no avisa de nada al abrir `https://crm.<DOMINIO>/`: el certificad
 
 ## 8.1 El antivirus (F7b-TT-D3)
 
-`deploy.sh` arranca también `clamd`, `clamd-relay` y `freshclam` ([infra/prod/README.md](../../infra/prod/README.md), «Antivirus»), aparte y sin esperarlos: la primera vez cargan firmas (alrededor de un minuto) y el despliegue no depende de ellos. Al final, `deploy.log` dice `antivirus sano` o `AVISO: el antivirus no está sano…`. Nada que añadir en `/etc/crm`.
+`deploy.sh` arranca también `clamd`, `clamd-relay` y `freshclam` ([infra/prod/README.md](../../infra/prod/README.md), «Antivirus»), aparte y sin esperarlos: la primera vez cargan firmas (alrededor de un minuto) y el despliegue no depende de sus contenedores. Sí depende de la red `av-client`, en la que están `backend` y `worker-media`: si no se puede crear, el despliegue falla. Al final, `deploy.log` dice `antivirus sano` o `AVISO: el antivirus no está sano…`. Nada que añadir en `/etc/crm`.
 
-**Memoria, antes del primer despliegue que los trae** (decisión del propietario en un servidor compartido, ADR-046). El antivirus usa ~1 GiB fijo y ~0,9 GiB más durante un momento cuando `freshclam` comprueba una descarga (una vez al día como mucho); sus límites suman 3,6 GiB. Con el CRM y la otra aplicación en marcha, en el momento de más uso:
+**Memoria, antes del primer despliegue que los trae** (decisión del propietario en un servidor compartido, ADR-046). El antivirus usa ~1 GiB fijo (clamd) y ~0,9 GiB más durante un momento cuando `freshclam` comprueba una descarga (una vez al día como mucho); medido en arm64 en local, en amd64 puede variar. Sus límites suman 3,6 GiB. Con el CRM y la otra aplicación en marcha, en el momento de más uso:
 
 ```bash
 free -m                                   # «available»: al menos 3072 MiB libres, o no se despliega
@@ -357,6 +357,7 @@ print(a.scan(io.BytesIO(b"archivo normal"), max_bytes=1 << 20, seconds=15).statu
 
 ```bash
 gw=$(sudo docker network inspect crm_av -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}')
+[ -n "$gw" ] || { echo "crm_av sin puerta de enlace: parar y avisar"; exit 1; }
 for t in backend:8000 postgres:5432 redis:6379 freshclam:3310 1.1.1.1:443 "$gw":22 "$gw":80 "$gw":443; do
   sudo infra/prod/compose.sh exec -T clamd bash -c "timeout 3 bash -c '</dev/tcp/${t%:*}/${t#*:}' 2>/dev/null && echo 'ALCANZABLE $t' || echo 'sin respuesta $t'"
 done
