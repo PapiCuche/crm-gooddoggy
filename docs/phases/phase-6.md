@@ -63,7 +63,7 @@ Cada work item es un issue con el alcance completo. Este documento solo los orde
 | UX-INBOX-05 | [#1116](https://github.com/PapiCuche/crm-gooddoggy/issues/1116) Respuestas rápidas en móvil: botón, hoja inferior y opciones táctiles | `feature/f6-inbox-quick-replies-mobile` | #1115 | feature |
 | UX-INBOX-05b | [#1152](https://github.com/PapiCuche/crm-gooddoggy/issues/1152) Respuestas rápidas: avisos, desplegable de escritorio y botón a 320 px | `fix/f6-inbox-quick-replies-polish` | #1116 | fix |
 | UX-INBOX-02b | [#1145](https://github.com/PapiCuche/crm-gooddoggy/issues/1145) Pista de más filtros en móvil y medición del filtro por red | `fix/f6-inbox-platform-filter-followups` | #1115 | fix |
-| F6-PERF-01 | [#1157](https://github.com/PapiCuche/crm-gooddoggy/issues/1157) Lista de conversaciones en organizaciones grandes: red poco usada y vista previa | `perf/f6-inbox-list-large-org` | #1145 | perf |
+| F6-PERF-01 | [#1157](https://github.com/PapiCuche/crm-gooddoggy/issues/1157) Lista de conversaciones en organizaciones grandes: red poco usada y vista previa | `fix/f6-inbox-list-large-org` | #1145 | perf |
 | UX-INBOX-02c | [#1159](https://github.com/PapiCuche/crm-gooddoggy/issues/1159) Pruebas del desvanecido de la fila de redes (dirección y RTL) | `fix/f6-inbox-network-fade-tests` | #1145 | fix |
 | UX-INBOX-03c | [#1130](https://github.com/PapiCuche/crm-gooddoggy/issues/1130) Pulido de la cabecera compacta: medidas del AppShell, «Más», carga y foco en Android | `fix/f6-inbox-compact-header-polish` | #1122 | fix |
 | UX-INBOX-02d | [#1165](https://github.com/PapiCuche/crm-gooddoggy/issues/1165) Filtro por cuenta para agentes, con alcance limitado y sin datos administrativos | `feature/f6-inbox-account-filter` | #1145 | feature |
