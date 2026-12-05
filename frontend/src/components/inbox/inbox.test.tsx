@@ -225,7 +225,11 @@ describe("Inbox, lista (F6-03)", () => {
   });
 
   it("lo enviado desde el teléfono lo dice, sin vendedor, y marca un cliente de baja (F7-13g)", async () => {
-    const phone = { direction: "OUTBOUND", sender_type: "BUSINESS_APP", origin: "PHONE_APP" } as const;
+    const phone = {
+      direction: "OUTBOUND",
+      sender_type: "BUSINESS_APP",
+      origin: "PHONE_APP",
+    } as const;
     serve({
       [LIST]: page([rosa]),
       [MESSAGES("1")]: page([
