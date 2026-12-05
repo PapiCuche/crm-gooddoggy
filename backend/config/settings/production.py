@@ -28,6 +28,7 @@ from config.settings.base import (
     EMAIL_USE_TLS,
     MAIL_BACKEND,
     META_APP_SECRETS,
+    META_COEXISTENCE_ENABLED,
     META_ENABLED,
     META_GRAPH_VERSION,
     META_WEBHOOK_VERIFY_TOKEN,
@@ -112,6 +113,9 @@ if not SECRETS_KEKS:
     raise ImproperlyConfigured("SECRETS_KEKS es obligatorio en production (ADR-022 §6)")
 # ADR-029: con el canal de WhatsApp encendido, sus ajustes son obligatorios y válidos. Apagado
 # (el valor por omisión) no se exige nada.
+# F7-13d (ADR-032 §1.6): solo la activación del propietario (F7-13k) cambia esta comprobación.
+if META_COEXISTENCE_ENABLED:
+    raise ImproperlyConfigured("La coexistencia de WhatsApp espera la activación (F7-13k)")
 if META_ENABLED:
     env.check_meta(
         META_APP_SECRETS,

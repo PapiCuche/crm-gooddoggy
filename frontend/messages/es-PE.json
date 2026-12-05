@@ -2770,6 +2770,7 @@
       "PROVIDER_ERROR": "Meta no respondió bien en la última comprobación.",
       "MESSAGES_ACCESS_OFF": "El acceso a los mensajes está apagado en Instagram: actívalo en «Herramientas conectadas».",
       "PAGE_NOT_SUBSCRIBED": "La página no tiene suscrita la app del CRM: los mensajes nuevos no llegan. Vuelve a suscribirla en Meta.",
+      "APP_DISCONNECTED": "Meta avisó de que el número se desconectó desde la app WhatsApp Business del teléfono.",
       "UNKNOWN": "La cuenta informa de un motivo que esta versión no conoce."
     },
     "checklist": {

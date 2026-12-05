@@ -19,7 +19,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.access.permissions import rbac_errors
-from apps.conversations import accounts, graph, selectors
+from apps.conversations import accounts, coexistence, graph, selectors
 from apps.conversations.api import inputs
 from apps.conversations.models import (
     LIMIT_TIERS,
@@ -41,6 +41,9 @@ DISABLED = "El canal de WhatsApp no está habilitado en este despliegue."
 SOCIAL_REFUSED = "Meta no aceptó ese token para esa página. Revisa el token, la página y la cuenta."
 SOCIAL_DISABLED = "Los canales de Messenger e Instagram no están habilitados en este despliegue."
 TOKEN_EXPIRY = ("UNKNOWN", "NEVER", "AT")  # F7b-12b, `selectors.channel_accounts`
+COEX_DISABLED = "El alta con la app WhatsApp Business no está habilitada en este despliegue."
+RESTART = "No se pudo completar el alta con Meta. Vuelve a iniciar el alta."
+NOT_ON_APP = "Ese número no está en la app WhatsApp Business del teléfono."
 FIELD = {"MESSENGER": "page_id", "INSTAGRAM": "instagram_account_id"}  # la cuenta que se registra
 PLATFORM = OpenApiParameter("platform", str, OpenApiParameter.PATH, enum=["messenger", "instagram"])
 
@@ -336,3 +339,74 @@ class ChannelView(generics.RetrieveAPIView):
 
     def get_queryset(self) -> QuerySet[ChannelAccount]:
         return selectors.channel_accounts()
+
+
+class SignupStartSerializer(serializers.Serializer[Any]):
+    app_id = serializers.CharField()
+    config_id = serializers.CharField()
+    state = serializers.CharField()  # vale una vez, en esta sesión y organización
+    expires_in = serializers.IntegerField()
+
+
+@contextmanager
+def signup_errors() -> Iterator[None]:
+    """Los del alta: un código gastado, un `state` usado o Meta sin contestar piden volver a
+    empezar (409), nunca repetir la misma petición."""
+    with channel_errors():  # lo demás (permiso, número, WABA), como al conectar con token
+        try:
+            yield
+        except graph.SignupLost, coexistence.StateRejected, graph.GraphUnavailable:
+            raise ApiError("CHANNEL_SIGNUP_RESTART", 409, RESTART) from None
+        except graph.NotOnBusinessApp:
+            raise ApiError("CHANNEL_NOT_ON_BUSINESS_APP", 400, NOT_ON_APP) from None
+        except graph.ChannelNotEnabled:
+            raise ApiError("CHANNEL_NOT_ENABLED", 409, COEX_DISABLED) from None
+
+
+@extend_schema_view(
+    post=extend_schema(
+        operation_id="channels_whatsapp_signup_start",
+        tags=["conversations"],
+        request=None,
+        responses={200: SignupStartSerializer, **errors(401, 403, 409, 429)},
+        description="Empieza un alta en coexistencia (ADR-032 §2; `channels.manage`, MFA "
+        "reciente): los ids de la app y de Embedded Signup y un `state` nuevo.",
+    ),
+)
+class SignupStartView(APIView):
+    required_permissions = {"POST": "channels.manage"}
+    step_up_methods = {"POST"}
+
+    def post(self, request: Request, **kwargs: Any) -> Response:
+        with signup_errors():
+            return Response(coexistence.start(context.require(), request.session))
+
+
+@extend_schema_view(
+    post=extend_schema(
+        operation_id="channels_whatsapp_signup",
+        tags=["conversations"],
+        request=inputs.EmbeddedSignupSerializer,
+        responses={201: WhatsAppAccountSerializer, **errors(400, 401, 403, 409, 429)},
+        description="Conecta un número en coexistencia (`channels.manage`, MFA reciente): el "
+        "servidor cambia el código por el token, comprueba el número, su WABA y la app del "
+        "teléfono, suscribe la app al WABA y guarda la cuenta `PENDING`. 400 en "
+        "`phone_number_id` sin oráculo, `CHANNEL_CREDENTIALS_REJECTED` o "
+        "`CHANNEL_NOT_ON_BUSINESS_APP`; 409 `CHANNEL_SIGNUP_RESTART` (se vuelve a iniciar el "
+        "alta) o `CHANNEL_NOT_ENABLED`.",
+    ),
+)
+class SignupView(APIView):
+    required_permissions = {"POST": "channels.manage"}
+    step_up_methods = {"POST"}  # D-F7-11
+
+    def post(self, request: Request, **kwargs: Any) -> Response:
+        body = inputs.EmbeddedSignupSerializer(data=request.data)  # el cuerpo, antes de lo demás
+        body.is_valid(raise_exception=True)
+        wanted = body.validated_data
+        ctx, state = context.require(), wanted.pop("state")
+        with signup_errors():
+            coexistence.enabled()  # apagada, el `state` no se gasta
+            coexistence.take_state(ctx, request.session, state)
+            made = coexistence.connect(ctx, **wanted)
+        return Response(shown(*made), status=201)

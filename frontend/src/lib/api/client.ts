@@ -77,6 +77,7 @@ import type {
   DiscountPoliciesListParams,
   DiscountPolicy,
   DiscountPolicySetRequest,
+  EmbeddedSignupRequest,
   Error,
   GrantScopeRequest,
   HumanRequestState,
@@ -242,6 +243,7 @@ import type {
   SendMediaFormRequest,
   SendMessageRequest,
   Session,
+  SignupStart,
   SocialAccount,
   SocialConnectRequest,
   StageOrderRequest,
@@ -6368,6 +6370,196 @@ export const useChannelsWhatsappRotateToken = <TError = ErrorType<Error>, TConte
   TContext
 > => {
   return useMutation(getChannelsWhatsappRotateTokenMutationOptions(options), queryClient);
+};
+
+export const getChannelsWhatsappSignupUrl = (orgSlug: string) => {
+  return `/api/v1/o/${orgSlug}/channels/whatsapp/embedded-signup/`;
+};
+
+/**
+ * Conecta un número en coexistencia (`channels.manage`, MFA reciente): el servidor cambia el código por el token, comprueba el número, su WABA y la app del teléfono, suscribe la app al WABA y guarda la cuenta `PENDING`. 400 en `phone_number_id` sin oráculo, `CHANNEL_CREDENTIALS_REJECTED` o `CHANNEL_NOT_ON_BUSINESS_APP`; 409 `CHANNEL_SIGNUP_RESTART` (se vuelve a iniciar el alta) o `CHANNEL_NOT_ENABLED`.
+ */
+export const channelsWhatsappSignup = async (
+  orgSlug: string,
+  embeddedSignupRequest: EmbeddedSignupRequest,
+  options?: Parameters<typeof apiFetch>[1],
+): Promise<WhatsAppAccount> => {
+  const getHeaders = (
+    h?: NonNullable<RequestInit["headers"]>,
+  ): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(
+          h as Iterable<Iterable<string>>,
+          (entry) => Array.from(entry) as [string, string],
+        ),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+  return apiFetch<WhatsAppAccount>(getChannelsWhatsappSignupUrl(orgSlug), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...getHeaders(options?.headers) },
+    body: JSON.stringify(embeddedSignupRequest),
+  });
+};
+
+export const getChannelsWhatsappSignupMutationKey = () => ["channelsWhatsappSignup"] as const;
+
+export const getChannelsWhatsappSignupMutationOptions = <
+  TError = ErrorType<Error>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof channelsWhatsappSignup>>,
+    TError,
+    ChannelsWhatsappSignupMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof apiFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof channelsWhatsappSignup>>,
+  TError,
+  ChannelsWhatsappSignupMutationVariables,
+  TContext
+> => {
+  const mutationKey = getChannelsWhatsappSignupMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation && "mutationKey" in options.mutation && options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof channelsWhatsappSignup>>,
+    ChannelsWhatsappSignupMutationVariables
+  > = (props) => {
+    const { orgSlug, data } = props ?? {};
+
+    return channelsWhatsappSignup(orgSlug, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ChannelsWhatsappSignupMutationResult = NonNullable<
+  Awaited<ReturnType<typeof channelsWhatsappSignup>>
+>;
+export type ChannelsWhatsappSignupMutationBody = EmbeddedSignupRequest;
+export type ChannelsWhatsappSignupMutationError = ErrorType<Error>;
+export type ChannelsWhatsappSignupMutationVariables = {
+  orgSlug: string;
+  data: EmbeddedSignupRequest;
+};
+
+export const useChannelsWhatsappSignup = <TError = ErrorType<Error>, TContext = unknown>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof channelsWhatsappSignup>>,
+      TError,
+      ChannelsWhatsappSignupMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof channelsWhatsappSignup>>,
+  TError,
+  ChannelsWhatsappSignupMutationVariables,
+  TContext
+> => {
+  return useMutation(getChannelsWhatsappSignupMutationOptions(options), queryClient);
+};
+
+export const getChannelsWhatsappSignupStartUrl = (orgSlug: string) => {
+  return `/api/v1/o/${orgSlug}/channels/whatsapp/embedded-signup/start/`;
+};
+
+/**
+ * Empieza un alta en coexistencia (ADR-032 §2; `channels.manage`, MFA reciente): los ids de la app y de Embedded Signup y un `state` nuevo.
+ */
+export const channelsWhatsappSignupStart = async (
+  orgSlug: string,
+  options?: Parameters<typeof apiFetch>[1],
+): Promise<SignupStart> => {
+  return apiFetch<SignupStart>(getChannelsWhatsappSignupStartUrl(orgSlug), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getChannelsWhatsappSignupStartMutationKey = () =>
+  ["channelsWhatsappSignupStart"] as const;
+
+export const getChannelsWhatsappSignupStartMutationOptions = <
+  TError = ErrorType<Error>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof channelsWhatsappSignupStart>>,
+    TError,
+    ChannelsWhatsappSignupStartMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof apiFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof channelsWhatsappSignupStart>>,
+  TError,
+  ChannelsWhatsappSignupStartMutationVariables,
+  TContext
+> => {
+  const mutationKey = getChannelsWhatsappSignupStartMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation && "mutationKey" in options.mutation && options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof channelsWhatsappSignupStart>>,
+    ChannelsWhatsappSignupStartMutationVariables
+  > = (props) => {
+    const { orgSlug } = props ?? {};
+
+    return channelsWhatsappSignupStart(orgSlug, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ChannelsWhatsappSignupStartMutationResult = NonNullable<
+  Awaited<ReturnType<typeof channelsWhatsappSignupStart>>
+>;
+
+export type ChannelsWhatsappSignupStartMutationError = ErrorType<Error>;
+export type ChannelsWhatsappSignupStartMutationVariables = { orgSlug: string };
+
+export const useChannelsWhatsappSignupStart = <TError = ErrorType<Error>, TContext = unknown>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof channelsWhatsappSignupStart>>,
+      TError,
+      ChannelsWhatsappSignupStartMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof channelsWhatsappSignupStart>>,
+  TError,
+  ChannelsWhatsappSignupStartMutationVariables,
+  TContext
+> => {
+  return useMutation(getChannelsWhatsappSignupStartMutationOptions(options), queryClient);
 };
 
 export const getContactsListUrl = (orgSlug: string, params?: ContactsListParams) => {
