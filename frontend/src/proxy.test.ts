@@ -32,6 +32,15 @@ describe("proxy", () => {
     );
   });
 
+  it("lee el origen del almacén en cada petición y solo lo añade a img-src (MEDIA-01)", () => {
+    vi.stubEnv("STORAGE_PUBLIC_ENDPOINT_URL", "https://media.example.net/crm");
+    const csp = proxy(new NextRequest("http://localhost/o/acme")).headers.get(CSP);
+    expect(csp).toBe(buildCsp(nonceOf(csp) ?? "", false, "https://media.example.net"));
+    vi.stubEnv("STORAGE_PUBLIC_ENDPOINT_URL", "javascript:alert(1)");
+    const bad = proxy(new NextRequest("http://localhost/o/acme")).headers.get(CSP);
+    expect(bad).toBe(buildCsp(nonceOf(bad) ?? ""));
+  });
+
   it("usa un nonce nuevo en cada petición", () => {
     const first = proxy(new NextRequest("http://localhost/"));
     const second = proxy(new NextRequest("http://localhost/"));

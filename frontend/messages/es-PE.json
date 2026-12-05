@@ -2403,7 +2403,11 @@
       "save": "Descargar",
       "opening": "Abriendo…",
       "download": "Descargar el archivo ({detail})",
-      "error": "No se pudo abrir el archivo ahora. Vuelve a intentarlo en unos segundos."
+      "error": "No se pudo abrir el archivo ahora. Vuelve a intentarlo en unos segundos.",
+      "image": "Imagen del cliente",
+      "enlarge": "Ver la imagen del cliente en grande",
+      "loadingImage": "Cargando la imagen…",
+      "close": "Cerrar"
     },
     "filters": {
       "landmark": "Filtros de conversaciones",

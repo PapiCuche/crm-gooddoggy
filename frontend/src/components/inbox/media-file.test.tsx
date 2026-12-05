@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TenantProvider } from "@/components/app-shell/tenant-context";
@@ -6,6 +6,7 @@ import type { MessageAttachment, SelfContext } from "@/lib/api/model";
 import { renderApp } from "@/test-utils";
 
 import { MediaFile } from "./media-file";
+import { MediaOriginProvider } from "./media-origin";
 
 const tenant: SelfContext = {
   user: { id: "u1", email: "ana@acme.pe", first_name: "Ana", last_name: "López" },
@@ -194,5 +195,196 @@ describe("MediaFile (F7-09a3)", () => {
     expect(
       screen.getByRole("button", { name: "Descargar el archivo (OGG · 20 kB)" }),
     ).toBeVisible();
+  });
+});
+
+// MEDIA-01: la imagen en línea. Cada caso usa su propio adjunto: uno que cae a «Descargar» no se
+// vuelve a pedir en línea en esta vista de la página (estado del módulo).
+const STORE = "http://localhost:3900";
+let watchers: Array<{ see: IntersectionObserverCallback; on: boolean }>;
+const appear = (index = 0) =>
+  act(() => {
+    const watcher = watchers.filter((one) => one.on)[index]!;
+    watcher.see([{ isIntersecting: true } as IntersectionObserverEntry], {} as never);
+  });
+let ids = 0;
+const image = (changes: Partial<MessageAttachment> = {}) => file({ id: `i${++ids}`, ...changes });
+const route = (attachment: MessageAttachment) =>
+  `/api/v1/o/acme/conversations/c9/attachments/${attachment.id}/url/?disposition=inline`;
+const signedFor = (n: number) => `${STORE}/crm-local/org/o1/message-media/x?X-Amz-Signature=s${n}`;
+const inline = (...attachments: MessageAttachment[]) =>
+  renderApp(
+    <TenantProvider value={tenant}>
+      <MediaOriginProvider origin={STORE}>
+        {attachments.map((one) => (
+          <MediaFile key={one.id} conversationId="c9" attachment={one} />
+        ))}
+      </MediaOriginProvider>
+    </TenantProvider>,
+  );
+
+describe("MediaFile en línea (MEDIA-01)", () => {
+  beforeEach(() => {
+    watchers = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        private watcher: { see: IntersectionObserverCallback; on: boolean };
+        constructor(see: IntersectionObserverCallback) {
+          this.watcher = { see, on: true };
+          watchers.push(this.watcher);
+        }
+        observe() {}
+        disconnect() {
+          this.watcher.on = false;
+        }
+      },
+    );
+    // jsdom no trae los métodos de `<dialog>`: se refleja `open`.
+    Object.assign(HTMLDialogElement.prototype, {
+      showModal(this: HTMLDialogElement) {
+        this.open = true;
+      },
+      close(this: HTMLDialogElement) {
+        this.open = false;
+        this.dispatchEvent(new Event("close"));
+      },
+    });
+  });
+
+  it("pide la URL inline solo al verse, una por imagen visible, y la usa sin Referer", async () => {
+    const [first, second] = [image(), image({ kind: "STICKER", mime_type: "image/webp" })];
+    replies.push(reply(200, { url: signedFor(1), expires_at: "x" }));
+    const { container, client } = inline(first, second);
+    expect(fetchMock).not.toHaveBeenCalled(); // nada antes de verse
+    expect(container.querySelectorAll('[aria-busy="true"]')).toHaveLength(2);
+    expect(screen.queryByRole("status")).toBeNull(); // ninguna región viva por imagen
+    expect(screen.queryByRole("button", { name: /Descargar/ })).toBeNull();
+    appear(0);
+    const picture = await screen.findByRole("img", { name: "Imagen del cliente" });
+    expect(fetchMock).toHaveBeenCalledOnce(); // la otra sigue sin verse
+    expect(String(fetchMock.mock.calls[0]![0])).toBe(route(first));
+    expect(picture).toHaveAttribute("src", signedFor(1));
+    expect(picture).toHaveAttribute("referrerpolicy", "no-referrer");
+    expect(picture).toHaveAttribute("decoding", "async");
+    expect(container.textContent).not.toContain("X-Amz");
+    expect(client.getQueryCache().getAll()).toHaveLength(0);
+    const states = client
+      .getMutationCache()
+      .getAll()
+      .map((m) => m.state);
+    expect(JSON.stringify(states)).not.toContain("X-Amz");
+  });
+
+  it.each([
+    ["sin el origen del almacén", null, {}],
+    ["un audio", STORE, { kind: "AUDIO", mime_type: "audio/ogg" }],
+    ["un video aunque diga imagen", STORE, { kind: "VIDEO", mime_type: "image/jpeg" }],
+    ["un GIF", STORE, { mime_type: "image/gif" }],
+    ["un SVG", STORE, { mime_type: "image/svg+xml" }],
+  ] as Array<[string, string | null, Partial<MessageAttachment>]>)(
+    "%s: «Descargar», como siempre, sin pedir nada",
+    (_, origin, changes) => {
+      renderApp(
+        <TenantProvider value={tenant}>
+          <MediaOriginProvider origin={origin}>
+            <MediaFile conversationId="c9" attachment={image(changes)} />
+          </MediaOriginProvider>
+        </TenantProvider>,
+      );
+      expect(screen.getByRole("button", { name: /Descargar el archivo/ })).toBeVisible();
+      expect(watchers).toHaveLength(0);
+      expect(screen.queryByRole("img")).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["PENDING", "INFECTED", "ERROR"])(
+    "antivirus %s: su texto, nunca una imagen ni una URL",
+    (scan) => {
+      const { container } = inline(image({ scan_status: scan as never, available: false }));
+      expect(container.querySelector(none)).toBeNull();
+      expect(container.textContent).not.toBe("");
+      expect(watchers).toHaveLength(0);
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("el visor: a pantalla completa con «Descargar» y «Cerrar»; el foco vuelve", async () => {
+    replies.push(reply(200, { url: signedFor(1), expires_at: "x" }));
+    inline(image());
+    appear();
+    const thumb = await screen.findByRole("button", {
+      name: "Ver la imagen del cliente en grande",
+    });
+    fireEvent.click(thumb);
+    const viewer = await screen.findByRole("dialog", { name: "Imagen del cliente" });
+    expect(viewer).toHaveProperty("open", true);
+    expect(within(viewer).getByRole("img", { name: "Imagen del cliente" })).toHaveAttribute(
+      "src",
+      signedFor(1),
+    );
+    expect(within(viewer).getByRole("button", { name: /Descargar el archivo/ })).toBeVisible();
+    fireEvent.click(within(viewer).getByRole("button", { name: "Cerrar" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(thumb).toHaveFocus();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("un error de carga pide otra URL una sola vez; otro, «Descargar» para toda la vista", async () => {
+    const one = image();
+    replies.push(reply(200, { url: signedFor(1), expires_at: "x" }));
+    replies.push(reply(200, { url: signedFor(2), expires_at: "x" }));
+    inline(one);
+    appear();
+    fireEvent.click(await screen.findByRole("button", { name: /en grande/ }));
+    const twins = await screen.findAllByRole("img", { name: "Imagen del cliente" });
+    expect(twins).toHaveLength(2);
+    // miniatura y visor fallan en el mismo turno (antes de pintar): un solo pedido
+    act(() => twins.forEach((twin) => twin.dispatchEvent(new Event("error"))));
+    await waitFor(() => expect(screen.getAllByRole("img")[0]).toHaveAttribute("src", signedFor(2)));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fireEvent.error(screen.getAllByRole("img")[0]!);
+    expect(await screen.findByRole("button", { name: /Descargar el archivo/ })).toBeVisible();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    cleanup();
+    inline(one); // montarla otra vez no vuelve a pedir: un 403 no repite peticiones
+    expect(screen.getByRole("button", { name: /Descargar el archivo/ })).toBeVisible();
+    expect(watchers.filter((one) => one.on)).toHaveLength(0);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("si el visor se rinde, el foco pasa a «Descargar» (no al documento)", async () => {
+    replies.push(reply(200, { url: signedFor(1), expires_at: "x" }));
+    replies.push(reply(200, { url: signedFor(2), expires_at: "x" }));
+    inline(image());
+    appear();
+    fireEvent.click(await screen.findByRole("button", { name: /en grande/ }));
+    const viewer = await screen.findByRole("dialog", { name: "Imagen del cliente" });
+    within(viewer).getByRole("button", { name: "Cerrar" }).focus();
+    fireEvent.error(within(viewer).getByRole("img"));
+    await waitFor(() =>
+      expect(within(viewer).getByRole("img")).toHaveAttribute("src", signedFor(2)),
+    );
+    fireEvent.error(within(viewer).getByRole("img"));
+    const download = await screen.findByRole("button", { name: /Descargar el archivo/ });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(download).toHaveFocus());
+  });
+
+  it.each([
+    ["un 404 de la API", reply(404, { code: "NOT_FOUND" })],
+    ["una URL de otro origen", reply(200, { url: "https://evil.example/x.jpg", expires_at: "x" })],
+    ["una URL javascript:", reply(200, { url: "javascript:alert(1)", expires_at: "x" })],
+  ])("%s: «Descargar» sin imagen ni reintento", async (_, answer) => {
+    replies.push(answer);
+    inline(image());
+    appear();
+    const download = await screen.findByRole("button", { name: /Descargar el archivo/ });
+    expect(download).toBeVisible();
+    expect(download).not.toHaveFocus(); // el foco no estaba aquí: no se lo roba
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 });
