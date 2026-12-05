@@ -9,7 +9,8 @@
 #   - `proxy` monta Caddyfile.shared (HTTP en :80, sin ACME, IP del cliente solo del borde público);
 #   - `proxy` entra en `ingress`, una red EXTERNA e interna (sin salida) que crea el operador una vez
 #     por servidor (runbook production-shared-host.md). Ningún `down` de ningún proyecto la borra;
-#   - las redes `data` y `egress` llevan subred fija, para no chocar con las del otro proyecto.
+#   - las redes `data`, `egress` y las del antivirus (`av`, `av-client`, `av-egress`) llevan subred
+#     fija, para no chocar con las del otro proyecto.
 # Todo lo demás (servicios, credenciales, roles, límites de memoria, volúmenes) es el de compose.yaml.
 services:
   proxy:
@@ -36,3 +37,16 @@ networks:
     ipam:
       config:
         - subnet: ${CRM_EGRESS_SUBNET:-172.31.253.0/24}
+  # F7b-TT-D3: las tres del antivirus, en un solo /24 (172.31.254.0/24) que el runbook comprueba.
+  av:
+    ipam:
+      config:
+        - subnet: ${CRM_AV_SUBNET:-172.31.254.0/26}
+  av-client:
+    ipam:
+      config:
+        - subnet: ${CRM_AV_CLIENT_SUBNET:-172.31.254.64/26}
+  av-egress:
+    ipam:
+      config:
+        - subnet: ${CRM_AV_EGRESS_SUBNET:-172.31.254.128/26}

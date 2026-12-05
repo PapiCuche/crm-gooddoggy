@@ -31,7 +31,7 @@ sudo docker network ls -q | xargs sudo docker network inspect -f '{{.Name}} {{ra
 ip route
 ```
 
-Direcciones fijas (no se cambian por entorno: `deploy.sh` solo admite digests y `REVISION` en `release.env`; cambiarlas es un PR que toca `compose.shared.yaml` y el override del borde público a la vez): `ingress` `172.31.250.0/29` con el borde público en `.2` y el `proxy` del CRM en `.3`, borde del CRM `172.31.251.0/24`, `data` `172.31.252.0/24`, `egress` `172.31.253.0/24`. Si alguna choca, parar aquí.
+Direcciones fijas (no se cambian por entorno: `deploy.sh` solo admite digests y `REVISION` en `release.env`; cambiarlas es un PR que toca `compose.shared.yaml` y el override del borde público a la vez): `ingress` `172.31.250.0/29` con el borde público en `.2` y el `proxy` del CRM en `.3`, borde del CRM `172.31.251.0/24`, `data` `172.31.252.0/24`, `egress` `172.31.253.0/24`, y las tres del antivirus en `172.31.254.0/24` (`av` `.0/26`, `av-client` `.64/26`, `av-egress` `.128/26`; F7b-TT-D3). Si alguna choca, parar aquí.
 
 Crear `ingress` una sola vez (interna: sin salida a Internet):
 
@@ -67,6 +67,20 @@ Orden:
 5. El borde público obtiene el certificado de `crm.<dominio>` por HTTP-01: `/.well-known/acme-challenge/` tiene que llegarle por HTTP a través de la CDN (sin reglas que lo bloqueen o lo desvíen).
 
 Para cualquier orden de Compose a mano, `sudo infra/prod/compose.sh …`. Ya añade `compose.shared.yaml`. Un `up` solo con `compose.yaml` vería la red `data` distinta y pararía PostgreSQL sin poder recrearla.
+
+## 3.1 El antivirus (F7b-TT-D3)
+
+Igual que en `production-first-boot.md` §8.1, con estas diferencias:
+
+- **Antes del GO**, en el servidor y junto con la comprobación de memoria de §8.1 (obligatoria aquí: ~1 GiB fijo y ~0,9 GiB más un momento al día, medido en arm64, en un servidor que comparte con la otra aplicación), comprobar que `172.31.254.0/24` no se solapa con ninguna red existente ni con la VPC del proveedor. Es la orden de §2:
+
+  ```bash
+  sudo docker network ls -q | xargs sudo docker network inspect -f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'
+  ip route
+  ```
+
+  Ninguna subred ni ruta puede caer dentro de `172.31.254.0/24`. **Si se solapa, no se despliega:** `backend` necesita la red `av-client`, y el despliegue fallaría al crearla.
+- La prueba de aislamiento incluye cada puerto que publique la otra aplicación. Sus redes llevan subred fija (§2) y ninguna toca las de la otra aplicación: `freshclam` sale por `av-egress`, no por `ingress`.
 
 ## 4. Comprobaciones propias del modo compartido
 

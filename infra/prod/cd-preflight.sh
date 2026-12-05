@@ -34,7 +34,12 @@ lima_offset=$((-5 * 3600))
 peru_holidays="01-01 05-01 06-07 06-29 07-23 07-28 07-29 08-06 08-30 10-08 11-01 12-08 12-09 12-25"
 # El stack de compose.yaml (name: crm). migrate es un job: no tiene que estar en marcha.
 project=crm
-services_healthy="backend ws frontend postgres redis" # con healthcheck en compose.yaml
+services_healthy="backend ws frontend postgres redis clamd clamd-relay freshclam" # con healthcheck en compose.yaml
+# El antivirus (F7b-TT-D3): antes de desplegar cuenta como el resto (sano, o bloquea: un despliegue automático
+# no lo trae ni lo arregla). En --observe solo avisa («AVISO antivirus») y no suma reinicios: sin él los medios
+# fallan cerrados, y volver atrás el CRM no lo arreglaría.
+services_av="clamd clamd-relay freshclam"
+observing=""
 services_running="worker worker-media beat proxy"     # sin healthcheck: basta con que estén en marcha
 incident_repo=PapiCuche/crm-gooddoggy
 incident_labels="incident stop-the-line"
@@ -153,22 +158,36 @@ check_production() {
   rows=$(timeout "$docker_timeout" docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.ID}} {{.RestartCount}}' $ids 2> /dev/null) ||
     { block produccion "docker inspect falla o no responde en $docker_timeout s"; return; }
   restarts=0
+  local av
   while read -r svc status health id count; do
-    if num "$count" && [ "$restarts" != x ]; then restarts=$((restarts + count)); else restarts=x; fi
+    av=""
+    if [ -n "$observing" ] && [[ " $services_av " == *" $svc "* ]]; then
+      av=1 # ni bloquea ni suma reinicios
+    elif num "$count" && [ "$restarts" != x ]; then restarts=$((restarts + count)); else restarts=x; fi
     if [ "$svc" = migrate ]; then
       [ "$status" != running ] || bad="$bad migrate(en marcha)"
       continue
     fi
     case " $services_healthy " in *" $svc "*) want=healthy ;; *) want="none healthy" ;; esac
     if [ "$status" != running ] || [[ " $want " != *" $health "* ]]; then
-      bad="$bad $svc($status/$health)"
+      if [ -n "$av" ]; then
+        echo "AVISO antivirus: $svc($status/$health)"
+        seen="$seen$svc "
+      else
+        bad="$bad $svc($status/$health)"
+      fi
       continue
     fi
     seen="$seen$svc "
     if [ "$svc" = backend ] && [[ $id =~ ^[0-9a-f]{64}$ ]]; then backend=$id; fi
   done <<< "$rows"
   for svc in $services_healthy $services_running; do
-    case $seen in *" $svc "*) ;; *) missing="$missing $svc" ;; esac
+    case $seen in *" $svc "*) continue ;; esac
+    if [ -n "$observing" ] && [[ " $services_av " == *" $svc "* ]]; then
+      echo "AVISO antivirus: falta $svc"
+    else
+      missing="$missing $svc"
+    fi
   done
   if [ -n "$bad$missing" ]; then
     block produccion "no está sano:${bad}${missing:+ falta:$missing} (es un incidente, no un despliegue)"
@@ -373,6 +392,7 @@ check_freeze() {
 }
 
 if [ "$*" = --observe ]; then
+  observing=1
   check_production
   check_halt
   echo "reinicios $restarts"

@@ -187,6 +187,7 @@ baseline() {
     service backend running healthy a; service ws running healthy b; service worker running none c
     service worker-media running none d; service beat running none e; service frontend running healthy f
     service proxy running none 1; service postgres running healthy 2; service redis running healthy 3
+    service clamd running healthy 5; service clamd-relay running healthy 6; service freshclam running healthy 7
     service migrate exited none 4
   } > "$CONTAINERS"
   echo "[]" > "$GH/incident"
@@ -332,6 +333,11 @@ blocks produccion "migrate(en marcha)"
 : > "$CONTAINERS"
 blocks produccion "no hay contenedores"
 FAIL_PROBE=1 blocks produccion "/health/ready no responde 200"
+# F7b-TT-D3: antes de desplegar, el antivirus cuenta como el resto (no lo trae ni lo arregla un despliegue).
+sed -i.bak 's/^clamd running healthy/clamd running unhealthy/' "$CONTAINERS" && rm "$CONTAINERS.bak"
+blocks produccion "clamd(running/unhealthy)"
+sed -i.bak '/^freshclam /d' "$CONTAINERS" && rm "$CONTAINERS.bak"
+blocks produccion "falta: freshclam"
 FAIL_PS=1 blocks produccion "docker ps falla"
 FAIL_INSPECT=1 blocks produccion "docker inspect falla"
 FAKE_HANG="info" blocks disco "no responde en 30 s"
@@ -354,6 +360,12 @@ RESTARTS=x observe 0 "reinicios x" # ilegible: el agente lo trata como un reinic
 sed -i.bak 's/^backend running healthy/backend running unhealthy/' "$CONTAINERS" && rm "$CONTAINERS.bak"
 observe 1 "BLOQUEA produccion: no está sano: backend(running/unhealthy)"
 FAIL_PROBE=1 observe 1 "/health/ready no responde 200"
+# F7b-TT-D3: en la observación, el antivirus solo avisa (volver atrás el CRM no lo arregla) y no suma reinicios
+# (RESTARTS=2 arriba: 20 de los 10 contenedores del CRM, sin los 3 del antivirus).
+sed -i.bak 's/^clamd running healthy/clamd restarting unhealthy/' "$CONTAINERS" && rm "$CONTAINERS.bak"
+sed -i.bak '/^freshclam /d' "$CONTAINERS" && rm "$CONTAINERS.bak"
+RESTARTS=3 observe 0 "AVISO antivirus: clamd(restarting/unhealthy)"
+if ! grep -qx "AVISO antivirus: falta freshclam" "$out" || ! grep -qx "reinicios 30" "$out"; then fail "--observe con el antivirus roto: $(cat "$out")"; fi
 echo "vigilante" > "$srv/state/cd-halted"
 observe 1 "BLOQUEA parada: existe $srv/state/cd-halted"
 run --observe x
