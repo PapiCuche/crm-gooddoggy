@@ -281,12 +281,9 @@ def receive(ctx: TenantContext, account: ChannelAccount, message: dict[str, Any]
 def receive_echo(
     ctx: TenantContext, account: ChannelAccount, echo: dict[str, Any], *, race: bool
 ) -> str | None:
-    """Registra un eco de la app del teléfono (ADR-032 §4, F7-13g): lo que el negocio envió desde
-    ahí, ya enrutado a una cuenta en coexistencia. `None` si quedó registrado (o ya estaba), o
-    `BAD_PHONE`. `Deferred` si espera: un tipo de F7-13h (`ECHO_LATER`), un cliente sin teléfono
-    (solo el BSUID: espera la identidad por BSUID, ADR-037) o, con `race`, un envío del CRM a ese
-    teléfono en esta cuenta que sigue `SENDING` (su id aún no está guardado: el eco esperaría su
-    índice único). Nunca pasa por la política, ni cambia la ventana, ni lee palabras de baja."""
+    """Un eco de la app del teléfono ya enrutado (ADR-032 §4, F7-13g): `None` si quedó registrado
+    (o ya estaba) o `BAD_PHONE`. `Deferred` si espera: F7-13h (`ECHO_LATER`), sin teléfono (#1344)
+    o, con `race`, un envío del CRM a ese teléfono en esta cuenta que sigue `SENDING`."""
     alias = require_scope(ctx)
     kind, external, to = echo.get("type"), echo["id"], echo.get("to")
     if kind in ECHO_LATER:

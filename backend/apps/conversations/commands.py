@@ -418,14 +418,10 @@ def record_echo(
     ctx: TenantContext, *, contact_id: UUID, channel_account_id: UUID, external_message_id: str,
     body: str, message_type: str, provider_at: dt.datetime | None, alert: str | None,
 ) -> tuple[Message, bool]:  # fmt: skip
-    """Registra lo que el negocio envió desde la app WhatsApp Business del teléfono (un eco,
-    ADR-032 §4, F7-13g), idempotente por `(cuenta, external_message_id)`: si ya existe (un eco
-    repetido, o el de un envío del propio CRM) no escribe nada. Saliente `SENT`, de `BUSINESS_APP`
-    (sin usuario: no se atribuye a nadie, D-COEX-04) y `origin = PHONE_APP`, con la hora del canal
-    acotada a «ahora». Sin política, sin ventana (`last_inbound_at` no cambia: el teléfono no la
-    abre), sin `message.received` (ni IA ni aviso de mensaje del cliente). Lo llama el canal.
-    Una conversación `PENDING` u `OPEN` pasa a `WAITING_CUSTOMER` sin tocar la asignación; las
-    demás conservan su estado. `alert` (`PHONE_ALERTS`): el cliente estaba bloqueado o de baja."""
+    """Un eco de la app del teléfono (ADR-032 §4, F7-13g), idempotente por `external_message_id`:
+    saliente `SENT` de `BUSINESS_APP` (sin vendedor, D-COEX-04) y `PHONE_APP`. Sin política, sin
+    ventana (`last_inbound_at` no cambia), sin `message.received` (ni IA ni aviso). `PENDING` u
+    `OPEN` pasan a `WAITING_CUSTOMER` sin tocar la asignación. `alert`: bloqueado o de baja."""
     alias = require_scope(ctx)
     if message_type not in (MessageType.TEXT, MessageType.UNSUPPORTED):
         raise ValueError("tipo: TEXT o UNSUPPORTED")

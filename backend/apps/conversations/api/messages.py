@@ -72,10 +72,7 @@ class MessageAttachmentSerializer(serializers.Serializer[Any]):
 class MessageSerializer(serializers.Serializer[Any]):
     id = serializers.UUIDField()
     direction = serializers.ChoiceField(choices=Direction.choices)
-    sender_type = serializers.CharField(
-        help_text="`CONTACT`, `USER`, `AI_AGENT`, `SYSTEM` o `BUSINESS_APP` (alguien del negocio "
-        "desde la app WhatsApp Business del teléfono: sin usuario del CRM)."
-    )
+    sender_type = serializers.CharField()  # `BUSINESS_APP`: la app del teléfono (F7-13g)
     origin = serializers.ChoiceField(
         choices=Origin.choices, help_text="`PHONE_APP`: enviado desde la app del teléfono."
     )

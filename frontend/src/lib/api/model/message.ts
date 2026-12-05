@@ -15,7 +15,6 @@ import type { ProviderErrorCodeEnum } from "./providerErrorCodeEnum";
 export interface Message {
   id: string;
   direction: DirectionEnum;
-  /** `CONTACT`, `USER`, `AI_AGENT`, `SYSTEM` o `BUSINESS_APP` (alguien del negocio desde la app WhatsApp Business del teléfono: sin usuario del CRM). */
   sender_type: string;
   /**
    * `PHONE_APP`: enviado desde la app del teléfono.

@@ -264,7 +264,11 @@ def test_an_echo_to_a_blocked_or_opted_out_customer_is_kept_marked_and_audited(
 def test_an_echo_writes_only_in_the_routed_org_even_with_the_same_phone_and_id_elsewhere(
     crm: SimpleNamespace, migrator: DB
 ) -> None:
-    coex(crm.a)
+    mine = coex(crm.a)
+    elsewhere = contact(crm.a, "Otra", "+51900000009").pk  # en A, un envío a otro teléfono
+    with tenant_scope(ctx(crm.a)) as scope:
+        busy, _ = commands.open_conversation(scope, contact_id=elsewhere, channel_account_id=mine)
+    sending(crm.a, busy)
     theirs = contact(crm.b, "De B", PHONE)
     other = coex(crm.b, "100000000000008", "100000000000007")
     with tenant_scope(ctx(crm.b)) as scope:
@@ -272,8 +276,8 @@ def test_an_echo_writes_only_in_the_routed_org_even_with_the_same_phone_and_id_e
     sending(crm.b, convo, WAMID)  # el mismo id y un envío en curso, pero en B
     before_b = chat(crm.b)
     assert run(echo()) == {"PROCESSED": 1}  # nada de B lo retrasa ni lo deduplica
-    [mine] = chat(crm.a).contacts
-    assert mine.pk != theirs.pk and len(chat(crm.a).messages) == 1
+    [ours] = [c for c in chat(crm.a).contacts if c.pk != elsewhere]
+    assert ours.pk != theirs.pk and len(chat(crm.a).messages) == 2
     after_b = chat(crm.b)
     assert [m.pk for m in after_b.messages] == [m.pk for m in before_b.messages]
     assert [c.status for c in after_b.conversations] == [c.status for c in before_b.conversations]
@@ -308,16 +312,6 @@ def test_an_echo_waits_for_a_crm_send_to_that_phone_and_then_reconciles_or_regis
         force(migrator, key, f"next_attempt_at = now(), attempts = {attempts}")
         assert ingress.process() == {outcome: 1}
     assert [m.external_message_id for m in chat(org).messages][-1] == "wamid.SIMECHO000002"
-
-
-def test_a_send_to_another_phone_does_not_delay_the_echo(talk: SimpleNamespace) -> None:
-    org, elsewhere = talk.crm.a, contact(talk.crm.a, "Otra", "+51900000009")
-    with tenant_scope(ctx(org)) as scope:
-        found = commands.open_conversation(
-            scope, contact_id=elsewhere.pk, channel_account_id=talk.account
-        )
-    sending(org, found[0])
-    assert run(echo()) == {"PROCESSED": 1}
 
 
 def test_an_echo_racing_the_crm_commit_of_the_same_id_never_duplicates(

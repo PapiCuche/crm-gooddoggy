@@ -16103,9 +16103,6 @@ components:
           $ref: '#/components/schemas/DirectionEnum'
         sender_type:
           type: string
-          description: '`CONTACT`, `USER`, `AI_AGENT`, `SYSTEM` o `BUSINESS_APP` (alguien
-            del negocio desde la app WhatsApp Business del teléfono: sin usuario del
-            CRM).'
         origin:
           allOf:
           - $ref: '#/components/schemas/OriginEnum'
