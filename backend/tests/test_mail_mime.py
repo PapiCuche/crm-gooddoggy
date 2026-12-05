@@ -1,14 +1,11 @@
 """F12-02 (#1301; ADR-052 §5 y §7, Proposed): el analizador MIME puro ante un corpus hostil. Cada
-fixture de `apps/mail/tests/fixtures/` tiene su prueba; las bombas, las cabeceras gigantes y los zip
-(EICAR incluido: el repositorio no guarda la cadena entera) se arman aquí. Sin base de datos."""
+fixture de `apps/mail/tests/fixtures/` tiene su prueba; las bombas y las cabeceras gigantes se arman
+aquí. El clasificador de adjuntos y sus pruebas van en F12-06 (#1307). Sin base de datos."""
 
 import ast
-import io
 import random
-import struct
 import time
 import tracemalloc
-import zipfile
 from email.parser import BytesParser
 from pathlib import Path
 
@@ -16,8 +13,7 @@ import pytest
 from django.conf import settings
 
 from apps.mail import mime
-from apps.mail.mime import Scan, classify_attachment, is_auto_generated, parse, safe_filename
-from tests.test_antivirus import EICAR
+from apps.mail.mime import is_auto_generated, parse, safe_filename
 
 FIXTURES = Path(mime.__file__).parent / "tests" / "fixtures"
 CORPUS = {
@@ -28,18 +24,6 @@ CORPUS = {
 
 def load(name: str) -> mime.ParsedMessage:
     return parse((FIXTURES / name).read_bytes())
-
-
-def zipped(*members: tuple[str, bytes]) -> bytes:
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
-        for name, data in members:
-            z.writestr(name, data)
-    return buf.getvalue()
-
-
-def encrypted(data: bytes) -> bytes:  # el bit 0 de la primera cabecera local: cifrada
-    return data[:6] + struct.pack("<H", 1) + data[8:]
 
 
 def multipart(*leaves: bytes) -> bytes:
@@ -86,7 +70,7 @@ def test_broken_base64_and_quoted_printable_decode_with_replacement() -> None:
 def test_malformed_boundaries_hide_nothing_and_keep_what_they_have() -> None:
     msg = load("bad_boundaries.eml")  # una frontera que no aparece y otra sin cerrar
     assert (msg.text, msg.malformed) == ("visible", True)
-    assert [(a.filename, a.verdict.status) for a in msg.attachments] == [("a.pdf", Scan.ALLOWED)]
+    assert [(a.filename, a.content_type) for a in msg.attachments] == [("a.pdf", "application/pdf")]
 
 
 def test_nested_parts_keep_html_unsanitized_and_inline_metadata() -> None:
@@ -95,14 +79,14 @@ def test_nested_parts_keep_html_unsanitized_and_inline_metadata() -> None:
     assert "<script>alert(1)</script>" in msg.html  # sin sanear: eso es F12-05
     inline, svg = msg.attachments
     assert (inline.content_id, inline.inline, inline.size) == ("logo@example.com", True, 8)
-    assert (svg.filename, svg.inline, svg.verdict.reason) == ("logo.png", False, "active_content")
+    assert (svg.filename, svg.content_type, svg.inline) == ("logo.png", "image/svg+xml", False)
 
 
 def test_hostile_filenames_are_sanitized_and_classified() -> None:
-    got = [(a.filename, a.verdict.reason) for a in load("hostile_names.eml").attachments]
+    got = [(a.filename, a.size) for a in load("hostile_names.eml").attachments]
     assert got == [
-        ("passwd", ""), ("facturafdp.exe", "executable"), ("exe.pdf", ""),  # sin el RTL override
-        ("factura.pdf.exe", "executable"), ("nota.html", "active_content"),  # ancho cero
+        ("passwd", 1), ("facturafdp.exe", 2), ("exe.pdf", 8),  # sin el RTL override
+        ("factura.pdf.exe", 5), ("nota.html", 4),  # encoded-word con ancho cero
     ]  # fmt: skip
 
 
@@ -128,6 +112,13 @@ AR = "Authentication-Results: "
         (f"{AR}relay.example.com; dkim=fail\n{AR}mx.google.com; dkim=pass\n", {"dkim": "pass"}),
         (f"{AR}mx.google.com; spf=softfail; dmarc=temperror\n", {"spf": "fail"}),
         (f"{AR}mx.google.com;dkim=pass;dkim=fail;spf=permerror\n", {"dkim": "pass", "spf": "fail"}),
+        (f"{AR}mx.google.com 1; spf=fail; spf=pass; dmarc=none; dmarc=pass\n", {"spf": "fail"}),
+        (f'{AR}mx.google.com; spf=fail smtp.mailfrom="a dmarc=pass"@x.invalid\n', {"spf": "fail"}),
+        (f'{AR}mx.google.com; spf=fail smtp.mailfrom="a; dmarc=pass"@x.invalid\n', {"spf": "fail"}),
+        (f"{AR}mx.google.com; dkim=none (x (y); dmarc=pass z); dmarc=fail\n", {"dmarc": "fail"}),
+        (f"{AR}mx.google.com; spf=pass (x; dmarc=pass\n", {}),  # sin cerrar: no se adivina
+        (f"{AR}mx.google.com; =?utf-8?q?dmarc=3Dpass?=\n", {}),  # sin RFC 2047
+        (f"{AR}mx.google.com; x=y dmarc=pass\n", {}),  # solo al principio de la cláusula
     ],
 )  # fmt: skip
 def test_authentication_results_summary(headers: str, expected: dict[str, str]) -> None:
@@ -171,47 +162,6 @@ def test_safe_filename(name: str, expected: str) -> None:
     assert safe_filename(name) == expected
 
 
-PE, PDF, OLE = b"MZ\x90\x00", b"%PDF-1.7\n", b"\xd0\xcf\x11\xe0"
-BIN, Z = "application/octet-stream", "application/zip"
-OK, NO, UN = Scan.ALLOWED, Scan.BLOCKED, Scan.UNSCANNABLE
-
-
-@pytest.mark.parametrize(
-    ("name", "declared", "head", "status", "why"),
-    [
-        ("a.pdf", "application/pdf", PDF, OK, ""),
-        ("photo.jpg", "image/jpeg", b"\x89PNG\r\n\x1a\n", OK, ""),  # no coincide; inofensivo
-        ("a.doc", BIN, OLE + b"\x00" * mime.HEAD_BYTES + b"V\x00B\x00A\x00", OK, ""),  # tras HEAD
-        ("a.ISO", BIN, b"", NO, "disk_image"),
-        ("a.xlsm", BIN, b"", NO, "macro"),
-        ("a.bin", "application/x-msdownload", b"", NO, "content_type"),
-        ("a.bin", "Text/HTML", b"", NO, "content_type"),
-        ("a.bin", "application/vnd.ms-excel.sheet.macroEnabled.12", b"", NO, "content_type"),
-        ("report.pdf", "application/pdf", PE, NO, "executable"),  # nombre y tipo de PDF
-        ("a.pdf", "application/pdf", b"\x7fELF", NO, "executable"),
-        ("a.pdf", "application/pdf", b"\xcf\xfa\xed\xfe", NO, "executable"),
-        ("a.txt", "text/plain", b"#!/bin/sh\n", NO, "executable"),
-        ("a.dat", BIN, b"\x00" * 32769 + b"CD001", NO, "disk_image"),
-        ("a.dat", BIN, b"vhdxfile", NO, "disk_image"),
-        ("a.txt", "text/plain", b"\n <!DOCTYPE html><p>", NO, "active_content"),
-        ("a.xml", "text/xml", b'<?xml version="1.0"?><svg>', NO, "active_content"),
-        ("a.doc", "application/msword", OLE + b"V\x00B\x00A\x00", NO, "macro"),
-        ("a.doc", "application/msword", OLE + b"\x00" * 9, OK, ""),
-        ("a.zip", Z, zipped(("a.txt", b"x")), OK, ""),
-        ("a.docx", Z, zipped(("word/vbaProject.bin", b"")), NO, "macro"),
-        ("a.zip", Z, encrypted(zipped(("a.txt", b"x"))), UN, "encrypted_archive"),
-        ("a.zip", Z, zipped(("in.zip", zipped(("a.txt", b"x")))), UN, "nested_archive"),
-        ("a.zip", Z, zipped(("in.zip", zipped(("a.exe", PE)))), NO, "archive_member"),  # se ve
-        ("a.zip", Z, encrypted(zipped(("a.txt", b""), ("b.exe", b""))), NO, "archive_member"),
-        ("a.zip", Z, zipped(("in.zip", b""), ("b.scr", b"")), NO, "archive_member"),
-        *[("a.zip", Z, zipped((member, EICAR)), NO, "archive_member") for member in (
-            "eicar.com", "x.exe.", "x.exe  ", "x\u202efdp.exe", "x.pdf.exe", "../x/y.lnk")],
-    ],
-)  # fmt: skip
-def test_classify_attachment(name: str, declared: str, head: bytes, status: Scan, why: str) -> None:
-    assert classify_attachment(name, declared, head) == mime.Verdict(status, why)
-
-
 @pytest.mark.parametrize(
     "charset", ["punycode", "idna", "rot13", "unicode-escape", "zlib", "x" * 99]
 )
@@ -240,7 +190,7 @@ def test_body_caps_in_utf8_bytes(ctype: str, cap: int) -> None:
 def test_giant_and_repeated_headers_are_capped() -> None:
     to = b", ".join(b"u%d@example.com" % i for i in range(3000))
     refs = b" ".join(b"<r%d@example.com>" % i for i in range(500))
-    msg = parse(b"Subject: " + b"s" * 2**20 + b"\nTo: " + to + b"\nReferences: " + refs + b"\n\nx")
+    msg = parse(b"Subject: " + b"s" * 2**19 + b"\nTo: " + to + b"\nReferences: " + refs + b"\n\nx")
     assert len(parse(b"Cc: a@example.com\n" * 50_000 + b"\nx").cc) == 1  # solo las 100 primeras
     assert len(msg.subject) == mime.HEADER_MAX and len(msg.to) == mime.ADDRESSES_MAX
     assert msg.references[0] == "<r400@example.com>" and len(msg.references) == 100
@@ -253,8 +203,47 @@ def test_raw_over_the_cap_is_cut(monkeypatch: pytest.MonkeyPatch) -> None:
     assert msg.subject == "corto" and msg.text == "y" * 48 and msg.truncated
 
 
+@pytest.mark.parametrize(
+    ("raw", "token", "kept"),
+    [
+        (b"--m\r" * 1500, b"--m", 1000),  # líneas de frontera, también con CR solo
+        (b"boundary" * 100, b"boundary", 20),
+        (b"\r" * (2**20 + 9), b"\r", 2**20),  # líneas
+        (b"a:b\n" * 300_000 + b"\nx", b"a:b", 2**18),  # bloque de cabeceras de 1 MiB
+        (b"a:b\n\n" + b"x" * (2**20 + 9), b"x", 2**20 + 9),  # un cuerpo grande no es cabecera
+    ],
+    ids=["boundary-lines", "boundary-params", "lines", "header-block", "big-body"],
+)
+def test_the_pre_parse_cut(raw: bytes, token: bytes, kept: int) -> None:
+    assert mime._bounded(raw).count(token) == kept
+
+
+def test_header_count_value_and_8bit_caps() -> None:
+    full, many = (parse(b"X: y\n" * n + b"Subject: s\n\nx") for n in (999, 1000))
+    assert (full.subject, full.truncated, many.subject, many.truncated) == ("s", False, "", True)
+    assert parse(b"To: " + b"x" * 60_000 + b", a@example.com\n\nx").to
+    assert not parse(b"To: " + b"x" * 70_000 + b", a@example.com\n\nx").to
+    assert parse(b"Subject: " + "\u00e9".encode() * 300_000 + b"\n\nx").subject == "\u00e9" * 8192
+    assert parse("Subject: José =?utf-8?q?y?=\n\nx".encode()).subject == "José y"
+    ct = b"Content-Type: multipart/mixed;"
+    params = [ct + b" a=b;" * n + b" boundary=m\n\n--m\n\nhi\n--m--" for n in (10_000, 14_000)]
+    assert [parse(raw).text for raw in params] == ["hi", ""]  # el valor se corta antes de leerlo
+
+
+def test_raw_utf8_addresses_rfc_6532() -> None:
+    msg = parse("From: José Pérez <jö@example.com>\nTo: Ana <ana@x.y>, jü@x.y\n\nx".encode())
+    assert msg.sender == mime.Address("jö@example.com", "José Pérez")
+    assert [a.email for a in msg.to] == ["ana@x.y", "jü@x.y"]
+    assert [a.email for a in parse(b"To: \xff@x.y, b@x.y, a\xfe@x.y\n\nx").to] == ["b@x.y"]
+
+
 def test_part_and_nesting_bombs_stay_bounded_in_time_and_memory() -> None:
-    bombs = (multipart(*[b"\nx"] * 200_000), nested(2000), b"boundary=" * 10**6)
+    bombs = (
+        multipart(*[b"\nx"] * 200_000), nested(2000), b"boundary=" * 10**6,
+        b"Content-Type: multipart/mixed; boundary=m\r\r" + b"--m\r\rx\r" * 200_000,
+        b"a:b\n" * 500_000 + b"\nx", b"Content-Type: x/y" + b"; a=b" * 400_000 + b"\n\nx",
+        nested(19) + b"\n" * 2 * 10**6, b"Subject: " + b"\xe9" * 2 * 10**6 + b"\n\nx",
+    )  # fmt: skip
     tracemalloc.start()
     started = time.monotonic()
     try:
@@ -300,8 +289,8 @@ def test_fuzzed_corpus_never_raises_and_respects_caps() -> None:
 
 def test_the_package_is_pure_stdlib_without_models_routes_or_settings() -> None:
     allowed = {
-        "codecs", "collections", "dataclasses", "datetime", "email", "enum", "itertools", "re",
-        "struct", "typing", "unicodedata",
+        "codecs", "collections", "dataclasses", "datetime", "email", "itertools", "re",
+        "typing", "unicodedata",
     }  # fmt: skip
     tree = ast.parse(Path(mime.__file__).read_text())
     imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}

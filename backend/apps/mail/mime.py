@@ -5,19 +5,17 @@ corta y marca `truncated`. El HTML sale **sin sanear** (eso es F12-05) y nunca s
 
 import codecs
 import re
-import struct
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from email import policy
 from email.header import decode_header
 from email.message import Message
 from email.parser import BytesParser
+from email.policy import Compat32
 from email.utils import getaddresses, parsedate_to_datetime
-from enum import StrEnum
 from itertools import islice
-from typing import Any, cast
+from typing import Any, cast, override
 
 RAW_MAX = 50 * 1024 * 1024  # el mayor mensaje que Gmail recibe
 DEPTH_MAX = 10
@@ -29,32 +27,26 @@ HEADER_IN_MAX = 64 * 1024  # lo que se lee de una cabecera antes de decodificar
 ADDRESSES_MAX = 100
 REFERENCES_MAX = 100
 NAME_MAX = 255
-HEAD_BYTES = 64 * 1024  # lo que mira `classify_attachment`
-# Antes de llamar al parser: más líneas de frontera o parámetros `boundary` que estos y el resto no
-# se lee. Así una bomba de partes o de anidación no crea millones de objetos ni agota la pila.
+HEADERS_MAX = 1000  # cabeceras que se guardan por parte
+# Antes de llamar al parser, lo que pase de estos topes no se lee (y se marca): así ni una bomba de
+# partes, de anidación, de líneas o de cabeceras crea millones de objetos ni agota la pila. Una
+# línea termina en CRLF, CR o LF, como para el parser.
+LINES_MAX = 2**20
+HEADER_BLOCK_MAX = 2**20  # las cabeceras del mensaje, hasta la primera línea en blanco
 _BOUNDARY_LINES = 10 * PARTS_MAX
-_BOUNDARY_PARAMS = 5 * DEPTH_MAX
+_BOUNDARY_PARAMS = 2 * DEPTH_MAX
+_LIMITS = ((rb"\r\n|\r|\n", LINES_MAX), (rb"(?:^|[\r\n])--", _BOUNDARY_LINES),
+           (rb"(?i)boundary", _BOUNDARY_PARAMS))  # fmt: skip
 AUTHSERV_ID = "mx.google.com"  # Gmail antepone el suyo; los de debajo los puede escribir cualquiera
 
 _BAD_CODECS = {"idna", "punycode", "unicode-escape", "raw-unicode-escape"}
 _INVISIBLE = set("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200b\u2060\ufeff")
 _RESERVED = {"con", "prn", "aux", "nul"} | {f"{p}{n}" for p in ("com", "lpt") for n in range(10)}
+_EMAIL = re.compile(r"[^\s@\ufffd]+@[^\s@\ufffd]+")
 _MSG_ID = re.compile(r"<[^<>\s]{1,998}>")
 _NO_REPLY = {"mailer-daemon", "no-reply", "noreply", "do-not-reply", "donotreply"}
 _AUTH = ("spf", "dkim", "dmarc")
 _FAILS = {"fail", "softfail", "hardfail", "permerror"}
-
-
-class Scan(StrEnum):
-    ALLOWED = "ALLOWED"
-    BLOCKED = "BLOCKED"
-    UNSCANNABLE = "UNSCANNABLE"
-
-
-@dataclass(frozen=True)
-class Verdict:
-    status: Scan
-    reason: str = ""  # código corto: "executable", "macro", "archive_member"…
 
 
 @dataclass(frozen=True)
@@ -64,13 +56,12 @@ class Address:
 
 
 @dataclass(frozen=True)
-class Attachment:
+class Attachment:  # solo metadatos: nada aquí dice si es seguro (lo decide F12-06, #1307)
     filename: str
     content_type: str
     size: int
     content_id: str
     inline: bool
-    verdict: Verdict
 
 
 @dataclass
@@ -120,7 +111,10 @@ def _decoded(value: Any, cap: int = HEADER_MAX) -> str:
         value = re.sub(r"\r?\n(?=[ \t])", "", value[:HEADER_IN_MAX])
     try:
         chunks = decode_header(value)
-        text = "".join(c if isinstance(c, str) else _to_text(c, cs) for c, cs in chunks)
+        text = "".join(
+            c if isinstance(c, str) else _to_text(c, cs) if cs else c.decode("raw-unicode-escape")
+            for c, cs in chunks
+        )
     except Exception:  # noqa: BLE001 — cabecera hostil, se queda en su forma visible
         text = str(value)[:HEADER_IN_MAX]
     return _line(text, cap)
@@ -130,8 +124,8 @@ def _addresses(msg: Message, name: str, out: ParsedMessage) -> tuple[Address, ..
     values = [str(v)[:HEADER_IN_MAX] for v in msg.get_all(name, [])[:ADDRESSES_MAX]]
     seen: dict[str, Address] = {}
     for raw_name, addr in getaddresses(values):
-        email = _line(addr, HEADER_MAX).lower()
-        if "@" not in email or " " in email or len(email) > 320 or email in seen:
+        email = _line(addr, HEADER_MAX).lower()  # sin U+FFFD: dos direcciones ilegibles chocarían
+        if len(email) > 320 or email in seen or not _EMAIL.fullmatch(email):
             continue
         if len(seen) == ADDRESSES_MAX:
             out.truncated = True
@@ -141,19 +135,33 @@ def _addresses(msg: Message, name: str, out: ParsedMessage) -> tuple[Address, ..
 
 
 def _auth(msg: Message) -> dict[str, str]:
-    """El resumen del Authentication-Results de Gmail: el más alto de `AUTHSERV_ID` (Gmail lo
-    antepone; uno más abajo con el mismo id lo pudo escribir el remitente). Sin él, todo `none`."""
+    """El Authentication-Results más alto de `AUTHSERV_ID` (Gmail lo antepone; otro más abajo lo
+    pudo escribir el remitente), sin RFC 2047, comillas ni comentarios; un método solo al principio
+    de su cláusula. SPF y DMARC: el primero; DKIM: basta una firma válida. Ante la duda, `none`."""
     found = dict.fromkeys(_AUTH, "none")
     for raw in msg.get_all("Authentication-Results", [])[:PARTS_MAX]:
-        value = re.sub(r"\([^()]*\)", " ", _decoded(raw).lower())
-        if value.split(";", 1)[0].strip() == AUTHSERV_ID:
+        value = str(raw)[:HEADER_MAX].lower()
+        for _ in range(32):  # comillas y comentarios (anidados), hasta que no quede ninguno
+            value, done = re.sub(r'"(?:[^"\\]|\\.)*"|\([^()"]*\)', " ", value), value
+            if value == done:
+                break
+        if re.fullmatch(rf"\s*{re.escape(AUTHSERV_ID)}(\s+\d+)?\s*", value.split(";", 1)[0]):
             break
     else:
         return found
-    for method, result in re.findall(r"(?:^|[;\s])(spf|dkim|dmarc)\s*=\s*([a-z]+)", value):
+    if any(c in value for c in '"()\\'):  # comillas o paréntesis sin cerrar: no se adivina
+        return found
+    seen: set[str] = set()
+    for clause in value.split(";")[1:]:
+        if not (hit := re.match(r"\s*(spf|dkim|dmarc)\s*=\s*([a-z]+)", clause)):
+            continue
+        method, result = hit.groups()
         verdict = "pass" if result == "pass" else "fail" if result in _FAILS else "none"
-        if found[method] != "pass" and verdict != "none":  # una firma DKIM válida basta
+        if method == "dkim" and found["dkim"] != "pass" and verdict != "none":
+            found["dkim"] = verdict
+        elif method != "dkim" and method not in seen:
             found[method] = verdict
+            seen.add(method)
     return found
 
 
@@ -189,81 +197,6 @@ def safe_filename(name: str) -> str:
     return name
 
 
-_BLOCKED_EXT = {
-    **dict.fromkeys(
-        "exe com scr pif bat cmd msi msp msc dll cpl jar class js jse vbs vbe wsf wsh ps1 psm1 "
-        "hta lnk reg sh app apk scf inf chm gadget application appref-ms url iqy".split(),
-        "executable",
-    ),
-    **dict.fromkeys("iso img vhd vhdx dmg".split(), "disk_image"),
-    **dict.fromkeys("docm dotm xlsm xltm xlam pptm potm ppsm ppam sldm".split(), "macro"),
-    **dict.fromkeys("html htm xhtml shtml mht mhtml svg svgz xht".split(), "active_content"),
-}
-_BLOCKED_TYPES = re.compile(
-    r"application/(x-ms(download|-installer|dos-program|-shortcut)|x-dosexec|x-executable|x-sh"
-    r"|x-bat|javascript|ecmascript|hta|java-archive|x-iso9660-image|x-apple-diskimage"
-    r"|xhtml\+xml|vnd\.ms-[a-z.]*macroenabled[a-z.0-9]*)|text/(html|javascript|x-sh)"
-    r"|image/svg\+xml"
-)
-_MAGIC = {  # PE, ELF, Mach-O (y clases Java), scripts con shebang; VHD y VHDX
-    **dict.fromkeys(
-        (b"MZ", b"\x7fELF", b"\xca\xfe\xba\xbe", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"#!"),
-        "executable",
-    ),
-    **dict.fromkeys((b"conectix", b"vhdxfile"), "disk_image"),
-}
-_ACTIVE = (b"<!doctype html", b"<html", b"<head", b"<body", b"<script", b"<svg", b"<iframe")
-_ARCHIVES = {"zip", "rar", "7z", "gz", "tgz", "tar", "bz2", "xz", "cab", "arj", "lz", "zst"}
-
-
-def _extension(name: str) -> str:
-    return name.rsplit(".", 1)[-1].lower() if "." in (name := safe_filename(name)) else ""
-
-
-def _zip(head: bytes) -> Verdict | None:
-    """Los nombres que dejan ver las cabeceras locales del zip dentro de `head`, sin descomprimir:
-    se buscan una a una, así que sirve aunque los tamaños vayan en el descriptor de datos y ve
-    también las de un zip guardado sin comprimir dentro de otro."""
-    pending = cast(Verdict | None, None)
-    for hit in islice(re.finditer(rb"PK\x03\x04", head), PARTS_MAX * 10):
-        if len(head) < hit.start() + 30:
-            break
-        flags, size = struct.unpack_from("<H18xH", head, hit.start() + 6)
-        member = head[hit.start() + 30 : hit.start() + 30 + size].decode("utf-8", "replace")
-        if member.lower().endswith("vbaproject.bin"):
-            return Verdict(Scan.BLOCKED, "macro")
-        if (ext := _extension(member)) in _BLOCKED_EXT:
-            return Verdict(Scan.BLOCKED, "archive_member")
-        if flags & 1:
-            pending = Verdict(Scan.UNSCANNABLE, "encrypted_archive")
-        elif ext in _ARCHIVES:
-            pending = pending or Verdict(Scan.UNSCANNABLE, "nested_archive")
-    return pending
-
-
-def classify_attachment(name: str, declared: str, head_bytes: bytes) -> Verdict:
-    """`BLOCKED` si la extensión, el tipo declarado **o** los bytes mágicos lo delatan; solo mira
-    `head_bytes` (los primeros `HEAD_BYTES`): el antivirus de F12-06 hace el resto."""
-    head = head_bytes[:HEAD_BYTES]
-    for magic, reason in _MAGIC.items():
-        if head.startswith(magic):
-            return Verdict(Scan.BLOCKED, reason)
-    if head[32769:32774] == b"CD001":
-        return Verdict(Scan.BLOCKED, "disk_image")
-    start = head[:1024].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
-    if start.startswith(_ACTIVE):
-        return Verdict(Scan.BLOCKED, "active_content")
-    if start.startswith(b"<?xml") and b"<svg" in start:
-        return Verdict(Scan.BLOCKED, "active_content")
-    if head.startswith(b"\xd0\xcf\x11\xe0") and b"V\x00B\x00A\x00" in head:
-        return Verdict(Scan.BLOCKED, "macro")
-    if why := _BLOCKED_EXT.get(_extension(name)):
-        return Verdict(Scan.BLOCKED, why)
-    if _BLOCKED_TYPES.fullmatch(declared.strip().lower()):
-        return Verdict(Scan.BLOCKED, "content_type")
-    return (_zip(head) if head.startswith(b"PK\x03\x04") else None) or Verdict(Scan.ALLOWED)
-
-
 def _body(payload: bytes, charset: str | None, cap: int, out: ParsedMessage) -> str:
     data = _scrub(_to_text(payload[:cap], charset)).replace("\r\n", "\n").encode("utf-8")
     out.truncated |= len(payload) > cap or len(data) > cap  # latin-1 o cp1252 crecen en UTF-8
@@ -284,8 +217,7 @@ def _part(part: Message, out: ParsedMessage) -> None:
         cid = _decoded(part.get("Content-ID"), 998).strip("<> ")
         name = safe_filename(filename or "")
         inline = disposition == "inline" or (disposition is None and bool(cid))
-        verdict = classify_attachment(name, ctype, data[:HEAD_BYTES])
-        out.attachments.append(Attachment(name, ctype, len(data), cid, inline, verdict))
+        out.attachments.append(Attachment(name, ctype, len(data), cid, inline))
 
 
 def _parts(msg: Message, out: ParsedMessage) -> None:
@@ -294,6 +226,7 @@ def _parts(msg: Message, out: ParsedMessage) -> None:
     while stack:
         part, depth = stack.pop()
         count += 1
+        out.truncated |= getattr(part, "stored", 0) > HEADERS_MAX
         if count > PARTS_MAX or depth > DEPTH_MAX:
             out.truncated = True
             if count > PARTS_MAX:
@@ -332,16 +265,51 @@ def _headers(msg: Message, out: ParsedMessage) -> None:
         out.date = None
 
 
+class _Policy(Compat32):
+    """compat32 con dos cambios: cada cabecera se guarda cortada a `HEADER_IN_MAX` (los parámetros
+    los vuelve a leer el parser) y se lee con sus bytes de 8 bits como UTF-8 (RFC 6532)."""
+
+    @override
+    def header_source_parse(self, sourcelines: list[str]) -> tuple[str, str]:
+        name, value = super().header_source_parse(sourcelines[:HEADERS_MAX])
+        return name[:NAME_MAX], value[:HEADER_IN_MAX]
+
+    @override
+    def header_fetch_parse(self, name: str, value: str) -> str:
+        return value.encode("ascii", "surrogateescape").decode("utf-8", "replace")
+
+
+class _Capped(Message):
+    stored = 0  # guarda como mucho `HEADERS_MAX` cabeceras; esto las cuenta todas
+
+    @override
+    def set_raw(self, name: str, value: Any) -> None:
+        self.stored += 1
+        if self.stored <= HEADERS_MAX:
+            super().set_raw(name, value)
+
+
+_POLICY = _Policy()
+
+
+def _bounded(raw: bytes) -> bytes:
+    """El prefijo de `raw` que se analiza, dentro de los topes de antes del parser."""
+    view = memoryview(raw)[:RAW_MAX]
+    blank = re.search(rb"(?:\r\n|\r|\n){2}", view[: HEADER_BLOCK_MAX + 4])
+    view = view if blank or len(view) <= HEADER_BLOCK_MAX else view[:HEADER_BLOCK_MAX]
+    for pattern, limit in _LIMITS:
+        extra = next(islice(re.finditer(pattern, view), limit, None), None)
+        view = view[: extra.start()] if extra else view
+    return bytes(view)
+
+
 def parse(raw: bytes) -> ParsedMessage:
     """El mensaje normalizado; nunca lanza ante una entrada hostil."""
     out = ParsedMessage()
-    cut = raw[:RAW_MAX]
-    for pattern, limit in ((rb"(?m)^--", _BOUNDARY_LINES), (rb"(?i)boundary", _BOUNDARY_PARAMS)):
-        extra = next(islice(re.finditer(pattern, cut), limit, None), None)
-        cut = cut[: extra.start()] if extra else cut
+    cut = _bounded(raw)
     out.truncated = len(cut) < len(raw)
     try:
-        msg = BytesParser(policy=policy.compat32).parsebytes(cut)
+        msg = BytesParser(_Capped, policy=_POLICY).parsebytes(cut)
     except Exception:  # noqa: BLE001 — ni cabeceras se pudieron leer
         out.malformed = True
         return out
