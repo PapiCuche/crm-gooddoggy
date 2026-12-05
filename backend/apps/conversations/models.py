@@ -111,6 +111,17 @@ class SenderType(models.TextChoices):
     USER = "USER"
     AI_AGENT = "AI_AGENT"
     SYSTEM = "SYSTEM"
+    BUSINESS_APP = "BUSINESS_APP"  # alguien del negocio, desde la app del teléfono (ADR-032 §4)
+
+
+class Origin(models.TextChoices):  # de dónde entró el mensaje al CRM (ADR-032 §4)
+    CRM = "CRM"  # escrito en el CRM o recibido en vivo por `messages`
+    PHONE_APP = "PHONE_APP"  # un eco de la app WhatsApp Business del teléfono
+    HISTORY = "HISTORY"  # la importación del historial (F7-13j)
+
+
+PHONE_ALERTS = ("CONTACT_BLOCKED", "CONSENT_REVOKED")  # un eco a un cliente bloqueado o de baja
+OUTSIDE = ("PHONE_APP", "HISTORY")  # lo que no escribió el CRM: puede no entenderse (UNSUPPORTED)
 
 
 class MessageType(models.TextChoices):
@@ -709,7 +720,10 @@ class Message(TenantModel):
         ChannelAccount, models.PROTECT, related_name="+", db_constraint=False, db_index=False
     )
     direction = models.CharField(max_length=8, choices=Direction.choices)
-    sender_type = models.CharField(max_length=8, choices=SenderType.choices)
+    sender_type = models.CharField(max_length=16, choices=SenderType.choices)
+    origin = models.CharField(max_length=16, choices=Origin.choices, db_default=Origin.CRM)
+    # F7-13g: un eco del teléfono a un cliente bloqueado o dado de baja (se guarda y se marca).
+    phone_alert = models.CharField(max_length=16, null=True, blank=True)  # noqa: DJ001
     sender_user_id = models.UUIDField(null=True, blank=True)
     message_type = models.CharField(max_length=16, choices=MessageType.choices, default="TEXT")
     body = models.TextField()
@@ -786,9 +800,25 @@ class Message(TenantModel):
             one_of("direction", Direction, "messages_direction_ck"),
             one_of("sender_type", SenderType, "messages_sender_ck"),
             one_of("message_type", MessageType, "messages_type_ck"),
-            models.CheckConstraint(  # «no soportado» y los medios solo los escribe un cliente
-                condition=~models.Q(message_type__in=INBOUND_ONLY) | models.Q(direction="INBOUND"),
+            models.CheckConstraint(  # «no soportado» y los medios solo los escribe un cliente;
+                condition=~models.Q(message_type__in=INBOUND_ONLY)  # lo del teléfono o del
+                | models.Q(direction="INBOUND")  # historial, «no soportado» también saliente
+                | models.Q(message_type="UNSUPPORTED", origin__in=OUTSIDE),
                 name="messages_unsupported_ck",
+            ),
+            models.CheckConstraint(  # la app del teléfono nunca es el CRM; un eco es suyo y sale
+                condition=models.Q(origin__in=Origin.values)
+                & (~models.Q(sender_type="BUSINESS_APP") | ~models.Q(origin="CRM"))
+                & (
+                    ~models.Q(origin="PHONE_APP")
+                    | models.Q(sender_type="BUSINESS_APP", direction="OUTBOUND")
+                ),
+                name="messages_origin_ck",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(phone_alert__isnull=True)
+                | models.Q(origin="PHONE_APP", phone_alert__in=PHONE_ALERTS),
+                name="messages_phone_alert_ck",
             ),
             models.CheckConstraint(  # sin id externo ni remitente cliente: no sale por ningún canal
                 condition=~models.Q(direction="INTERNAL")

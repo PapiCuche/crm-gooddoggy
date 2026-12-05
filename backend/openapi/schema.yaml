@@ -16103,6 +16103,25 @@ components:
           $ref: '#/components/schemas/DirectionEnum'
         sender_type:
           type: string
+        origin:
+          allOf:
+          - $ref: '#/components/schemas/OriginEnum'
+          description: |-
+            `PHONE_APP`: enviado desde la app del teléfono.
+
+            * `CRM` - Crm
+            * `PHONE_APP` - Phone App
+            * `HISTORY` - History
+        phone_alert:
+          nullable: true
+          description: |-
+            Solo en lo enviado desde el teléfono: el cliente estaba bloqueado (`CONTACT_BLOCKED`) o dado de baja (`CONSENT_REVOKED`).
+
+            * `CONTACT_BLOCKED` - CONTACT_BLOCKED
+            * `CONSENT_REVOKED` - CONSENT_REVOKED
+          oneOf:
+          - $ref: '#/components/schemas/PhoneAlertEnum'
+          - $ref: '#/components/schemas/NullEnum'
         sender_user_id:
           type: string
           format: uuid
@@ -16203,6 +16222,8 @@ components:
       - failed_at
       - id
       - message_type
+      - origin
+      - phone_alert
       - provider_error_code
       - provider_error_detail
       - read_at
@@ -17179,6 +17200,16 @@ components:
       - id
       - name
       - slug
+    OriginEnum:
+      enum:
+      - CRM
+      - PHONE_APP
+      - HISTORY
+      type: string
+      description: |-
+        * `CRM` - Crm
+        * `PHONE_APP` - Phone App
+        * `HISTORY` - History
     PageSubscriptionEnum:
       enum:
       - SUBSCRIBED
@@ -18310,6 +18341,14 @@ components:
             $ref: '#/components/schemas/Permission'
       required:
       - results
+    PhoneAlertEnum:
+      enum:
+      - CONTACT_BLOCKED
+      - CONSENT_REVOKED
+      type: string
+      description: |-
+        * `CONTACT_BLOCKED` - CONTACT_BLOCKED
+        * `CONSENT_REVOKED` - CONSENT_REVOKED
     Pipeline:
       type: object
       properties:

@@ -25,9 +25,11 @@ from apps.conversations.models import (
     FAILURE_CODES,
     MEDIA_KINDS,
     MEDIA_STATUSES,
+    PHONE_ALERTS,
     Conversation,
     Direction,
     Message,
+    Origin,
 )
 from apps.files.models import File
 from core.api.errors import ApiError
@@ -70,7 +72,15 @@ class MessageAttachmentSerializer(serializers.Serializer[Any]):
 class MessageSerializer(serializers.Serializer[Any]):
     id = serializers.UUIDField()
     direction = serializers.ChoiceField(choices=Direction.choices)
-    sender_type = serializers.CharField()
+    sender_type = serializers.CharField()  # `BUSINESS_APP`: la app del teléfono (F7-13g)
+    origin = serializers.ChoiceField(
+        choices=Origin.choices, help_text="`PHONE_APP`: enviado desde la app del teléfono."
+    )
+    phone_alert = serializers.ChoiceField(
+        choices=[(a, a) for a in PHONE_ALERTS], allow_null=True,
+        help_text="Solo en lo enviado desde el teléfono: el cliente estaba bloqueado "
+        "(`CONTACT_BLOCKED`) o dado de baja (`CONSENT_REVOKED`).",
+    )  # fmt: skip
     sender_user_id = serializers.UUIDField(allow_null=True)
     message_type = serializers.CharField(
         help_text="`TEXT`, `NOTE`, `UNSUPPORTED` (un tipo que el canal aún no admite) o un medio "

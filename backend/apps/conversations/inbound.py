@@ -42,6 +42,7 @@ from apps.contacts import keywords
 from apps.contacts.commands import create_contact
 from apps.contacts.consents import keyword_stop, lift_keyword_stop
 from apps.contacts.models import Contact
+from apps.contacts.selectors import is_revoked
 from apps.conversations import commands, ingest_alerts, media, policy
 from apps.conversations.models import (
     BODY_MAX,
@@ -69,6 +70,7 @@ LABELS = {  # lo que ve el chat de lo que aún no se entiende: una frase fija, n
     "interactive": "Respuesta interactiva recibida", "button": "Respuesta interactiva recibida",
 }  # fmt: skip
 GENERIC = "Mensaje no soportado"
+ECHO_LATER = frozenset(("image", "video", "document", "edit", "revoke"))  # F7-13h (#745)
 SOCIAL_LABELS = {  # `attachments[].type` de Instagram y Messenger [S7] [S18]
     "image": "Imagen recibida", "audio": "Audio recibido", "video": "Video recibido",
     "file": "Archivo recibido", "share": "Publicación compartida",
@@ -86,6 +88,12 @@ CONFIRMATIONS = {  # D-F7-05: texto fijo en español (a confirmar por el propiet
         ("WHATSAPP", "WhatsApp"), ("MESSENGER", "Messenger"), ("INSTAGRAM", "Instagram")
     )
 }  # fmt: skip
+
+
+class Deferred(Exception):  # noqa: N818 — un eco que espera (`reason`: el motivo de la ingesta)
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class Throttled(Exception):  # noqa: N818 — el tope de contactos nuevos por minuto
@@ -207,6 +215,27 @@ def _capped(alias: str, account_id: Any) -> bool:
     return born.count() >= settings.INBOUND_NEW_CONTACTS_PER_MINUTE
 
 
+def _contact(
+    ctx: TenantContext, alias: str, account: ChannelAccount, phone: str, name: str
+) -> Contact:
+    """El contacto de ese teléfono o uno nuevo (con el bloqueo del teléfono ya tomado)."""
+    if (contact := _find(alias, account.pk, variants(phone))) is not None:
+        return contact
+    _lock(alias, f"wa-cap:{account.pk}")  # contar y crear, uno a uno: orden teléfono, cuenta
+    if _capped(alias, account.pk):
+        raise Throttled
+    try:
+        return create_contact(
+            ctx, display_name=name or phone, primary_phone_e164=phone,
+            source=Contact.Source.INBOUND_MESSAGE,
+        )  # fmt: skip
+    except ValueError:  # un nombre que el comando no acepta: el teléfono es el nombre
+        return create_contact(
+            ctx, display_name=phone, primary_phone_e164=phone,
+            source=Contact.Source.INBOUND_MESSAGE,
+        )  # fmt: skip
+
+
 def receive(ctx: TenantContext, account: ChannelAccount, message: dict[str, Any]) -> str | None:
     """Registra un mensaje entrante de la cuenta. Devuelve `None` si quedó registrado (o ya lo
     estaba), o el motivo por el que se ignora: `REACTION`, `NO_PHONE` (sin `from`: solo el BSUID) o
@@ -236,22 +265,7 @@ def receive(ctx: TenantContext, account: ChannelAccount, message: dict[str, Any]
         if attachment is not None:
             message_type = MessageType(media.TYPES[attachment[0]])
     _lock(alias, f"wa:{ctx.organization_id}:{phone}")
-    contact = _find(alias, account.pk, variants(phone))
-    if contact is None:
-        _lock(alias, f"wa-cap:{account.pk}")  # contar y crear, uno a uno: orden teléfono, cuenta
-        if _capped(alias, account.pk):
-            raise Throttled
-        name = profile_name(message.get("profile_name")) or phone
-        try:
-            contact = create_contact(
-                ctx, display_name=name, primary_phone_e164=phone,
-                source=Contact.Source.INBOUND_MESSAGE,
-            )  # fmt: skip
-        except ValueError:  # un nombre que el comando no acepta: el teléfono es el nombre
-            contact = create_contact(
-                ctx, display_name=phone, primary_phone_e164=phone,
-                source=Contact.Source.INBOUND_MESSAGE,
-            )  # fmt: skip
+    contact = _contact(ctx, alias, account, phone, profile_name(message.get("profile_name")))
     at = instant(message.get("timestamp"))
     saved, created = commands.record_inbound(
         ctx, contact_id=contact.pk, channel_account_id=account.pk, external_message_id=external,
@@ -261,6 +275,53 @@ def receive(ctx: TenantContext, account: ChannelAccount, message: dict[str, Any]
         ingest_alerts.provider_time(at)  # el desfase de nuestro reloj (F7b-05g): solo cifras
     if created and message_type == MessageType.TEXT:
         _keyword(ctx, contact.pk, saved, account.platform, saved.body, at)
+    return None
+
+
+def receive_echo(
+    ctx: TenantContext, account: ChannelAccount, echo: dict[str, Any], *, race: bool
+) -> str | None:
+    """Un eco de la app del teléfono ya enrutado (ADR-032 §4, F7-13g): `None` si quedó registrado
+    (o ya estaba) o `BAD_PHONE`. `Deferred` si espera: F7-13h (`ECHO_LATER`), sin teléfono (#1344)
+    o, con `race`, un envío del CRM a ese teléfono en esta cuenta que sigue `SENDING`."""
+    alias = require_scope(ctx)
+    kind, external, to = echo.get("type"), echo["id"], echo.get("to")
+    if kind in ECHO_LATER:
+        raise Deferred("NO_PROCESSOR")
+    if to in (None, ""):  # se cuenta, sin quién ni qué; el ítem no se pierde
+        logger.info("meta.webhook.echo_no_phone", channel_account_id=str(account.pk))
+        raise Deferred("NO_PROCESSOR")
+    if (phone := normalize_phone(to)) is None:
+        return "BAD_PHONE"
+    text = echo.get("text") if kind == "text" else None
+    raw = text.get("body") if isinstance(text, dict) else None
+    body = clean_text(raw) if isinstance(raw, str) else ""
+    shown = visible(body) and shows_all(body)
+    mine = Message.objects.using(alias).filter(channel_account_id=account.pk)
+    if mine.filter(external_message_id=external).exists():
+        return None  # repetido, o el eco de un envío del propio CRM: nada que escribir
+    _lock(alias, f"wa:{ctx.organization_id}:{phone}")
+    phones = variants(phone)
+    sending = mine.filter(
+        direction="OUTBOUND", delivery_status="SENDING",
+        conversation__contact__primary_phone_e164__in=phones,
+    )  # fmt: skip
+    if race and sending.exists():  # antes de crear nada
+        raise Deferred("SENDING_RACE")
+    contact = _contact(ctx, alias, account, phone, "")
+    alert = "CONTACT_BLOCKED" if contact.is_blocked else None
+    channel = policy.CONSENT_CHANNELS[account.platform]
+    if alert is None and is_revoked(contact.pk, channel, "ALL_PROACTIVE", alias=alias):
+        alert = "CONSENT_REVOKED"
+    stamp = echo.get("timestamp")  # texto en los ejemplos de Meta, entero en sus tablas
+    stamp = str(stamp) if isinstance(stamp, int) and not isinstance(stamp, bool) else stamp
+    _, created = commands.record_echo(
+        ctx, contact_id=contact.pk, channel_account_id=account.pk, external_message_id=external,
+        body=body if shown else GENERIC, message_type=MessageType.TEXT if shown else
+        MessageType.UNSUPPORTED, provider_at=instant(stamp), alert=alert,
+    )  # fmt: skip
+    if created:  # la métrica: solo la cuenta y el aviso
+        logger.info("meta.webhook.echo", channel_account_id=str(account.pk), alert=alert)
     return None
 
 
