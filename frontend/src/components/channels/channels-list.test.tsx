@@ -623,26 +623,19 @@ describe("Canales (F7-07b)", () => {
   });
 });
 
-describe("Coexistencia en la pantalla de canales (F7-13e)", () => {
-  const AVAILABLE = `GET ${BASE}/whatsapp/embedded-signup/`;
-  const ENTRY = "Conectar con la app WhatsApp Business";
-
-  it("el botón solo aparece si el backend dice que el alta está encendida, con una carga completa", async () => {
-    mockApi({ [LIST]: page([wa]), [AVAILABLE]: { status: 200, body: { enabled: true } } });
-    show();
-    const link = await screen.findByRole("link", { name: ENTRY });
-    expect(link).toHaveAttribute("href", "/o/acme/canales/whatsapp-business");
-    cleanup();
-    for (const reply of [
-      { status: 200, body: { enabled: false } },
-      { status: 403, body: {} },
-    ]) {
-      const api = mockApi({ [LIST]: page([wa]), [AVAILABLE]: reply });
-      show();
-      await screen.findByText("Tienda Lima");
-      await act(() => Promise.all(api.mock.results.map((r) => r.value)).then(() => undefined));
-      expect(screen.queryByRole("link", { name: ENTRY })).toBeNull();
-      cleanup();
-    }
-  });
+// F7-13e: el botón del alta en coexistencia, solo si el backend la dice encendida; un `<a>` normal.
+it.each([
+  [true, 1],
+  [false, 0],
+  [null, 0],
+])("alta en coexistencia encendida: %s", async (on, n) => {
+  const reply = on === null ? { status: 403, body: {} } : { status: 200, body: { enabled: on } };
+  const api = mockApi({ [LIST]: page([wa]), [`GET ${BASE}/whatsapp/embedded-signup/`]: reply });
+  show();
+  await screen.findByText("Tienda Lima");
+  await act(() => Promise.all(api.mock.results.map((r) => r.value)).then(() => undefined));
+  const links = screen.queryAllByRole("link", { name: "Conectar con la app WhatsApp Business" });
+  expect(links.map((a) => a.getAttribute("href"))).toEqual(
+    Array(n).fill("/o/acme/canales/whatsapp-business"),
+  );
 });

@@ -7,11 +7,8 @@ import { META_ORIGINS } from "@/lib/csp";
 const ORIGINS: ReadonlySet<string> = new Set(META_ORIGINS);
 const ID = /^[0-9]{5,30}$/; // `META_ID` del backend
 const SDK = "https://connect.facebook.net/en_US/sdk.js";
-const KINDS: Record<string, "cancel" | "error" | "cloud"> = {
-  CANCEL: "cancel",
-  ERROR: "error",
-  FINISH: "cloud", // un alta de la Cloud API, no de la app del teléfono
-};
+// `FINISH` es un alta de la Cloud API, no de la app del teléfono.
+const KINDS: Record<string, string> = { CANCEL: "cancel", ERROR: "error", FINISH: "cloud" };
 
 export type SignupEvent =
   | { kind: "finish"; waba_id: string; phone_number_id: string }
