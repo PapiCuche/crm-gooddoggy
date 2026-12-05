@@ -1,8 +1,8 @@
 # ADR-032: Coexistencia de la app WhatsApp Business con la Cloud API (un solo número en el teléfono y en Good Doggy)
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-05, decisión del propietario registrada en [#739](https://github.com/PapiCuche/crm-gooddoggy/issues/739): acepta este ADR tal como está en `main` 0324329, con D-COEX-01 a D-COEX-10 según el paquete del 2026-12-04 y dos enmiendas, E1 en D-COEX-01 y E2 en D-COEX-02. Autoriza construir #740 a #747 contra el simulador. **No autoriza conectar el número de la tienda:** eso necesita la firma del propietario en [#748](https://github.com/PapiCuche/crm-gooddoggy/issues/748). No es un GO de despliegue. Registro y enmiendas en «Registro de decisiones del propietario (2026-12-05)»)
 - **Date:** 2026-11-13
-- **Deciders:** propuesto por el programa autónomo (ADR-015 §5) para la decisión del propietario. Mientras esté `Proposed` no obliga al código y ningún work item de coexistencia empieza (todos dependen del issue de aceptación, F7-13b, #739). Las preguntas que necesitan respuesta del propietario están en §13.
+- **Deciders:** propuesto por el programa autónomo (ADR-015 §5) para la decisión del propietario. Mientras esté `Proposed` no obliga al código y ningún work item de coexistencia empieza (todos dependen del issue de aceptación, F7-13b, #739). Las preguntas que necesitan respuesta del propietario están en §13. **Aceptado por el propietario el 2026-12-05** ([#739](https://github.com/PapiCuche/crm-gooddoggy/issues/739)): ya no está `Proposed` y los work items F7-13c a F7-13j pueden empezar contra el simulador; el número de la tienda sigue sin conectarse hasta la firma del propietario en [#748](https://github.com/PapiCuche/crm-gooddoggy/issues/748).
 - **Work items:** F7-13a #738 (archiva este ADR), F7-13b #739 (aceptación), F7-13c #740, F7-13d #741, F7-13e #742, F7-13f #743, F7-13g #744, F7-13h #745, F7-13i #746, F7-13j #747, F7-13k #748.
 - **Related:** ADR-001, ADR-002 §3.3, ADR-003, ADR-008, ADR-010, ADR-011, ADR-012 §6–7, ADR-015, ADR-022, ADR-029 (todo el canal; responde a su D-F7-02 y mantiene D-F7-01), `docs/architecture/tenancy-context.md` §5, `docs/architecture/security-boundaries.md` B1, [phase-7.md](../phases/phase-7.md)
 
@@ -238,6 +238,8 @@ El simulador construye y firma los cuatro campos nuevos (con los casos sin telé
 
 ### 13. Decisiones que necesitan al propietario
 
+**Respondidas por el propietario el 2026-12-05** ([#739](https://github.com/PapiCuche/crm-gooddoggy/issues/739)): lo que decidió está en «Registro de decisiones del propietario (2026-12-05)», justo debajo. La tabla queda como se propuso.
+
 | ID | Pregunta | Recomendación | Bloquea |
 | --- | --- | --- | --- |
 | D-COEX-01 | ¿La app del despliegue se convierte en **Tech Provider** (verificación del negocio, App Review con dos videos, acceso avanzado a `whatsapp_business_management` y `whatsapp_business_messaging`) o se usa un Solution Partner? | Tech Provider con la app propia: mantiene D-CH-1 (sin intermediario) y D-F7-01. Empezar ya la verificación del negocio; mientras, todo se construye contra el simulador | F7-13k (y probar con una app real) |
@@ -251,6 +253,30 @@ El simulador construye y firma los cuatro campos nuevos (con los casos sin telé
 | D-COEX-09 | Precios: lo enviado desde el teléfono es gratis; lo del CRM sigue el precio por mensaje vigente (1.000 de servicio gratis al mes por número) | Revisar el coste con el volumen real antes de activar | F7-13k |
 | D-COEX-10 | ¿Bajar los medios del historial de los últimos 14 días? | No en el primer corte | F7-13j |
 | — | ADR-029 sigue `Proposed` | Aceptar ADR-029 (o decidir sobre él) a la vez o antes que este | F7-13b |
+
+## Registro de decisiones del propietario (2026-12-05)
+
+El propietario aceptó este ADR el 2026-12-05 en el chat de la sesión del programa autónomo, el mismo día que [ADR-029](ADR-029-whatsapp-cloud-api-channel.md); el texto literal está en [#739](https://github.com/PapiCuche/crm-gooddoggy/issues/739), junto con los valores del paquete del 2026-12-04. **Esta aceptación no es un GO de despliegue.**
+
+| ID | Decisión del propietario |
+| --- | --- |
+| D-COEX-01 | Tech Provider propio. Un BSP solo como plan B, con un ADR propio y si de verdad acorta la activación (enmienda E1). |
+| D-COEX-02 | Historial de hasta 6 meses (180 días), solo con cobertura legal y autorización específica del propietario el día del alta (enmienda E2). |
+| D-COEX-03 | Solo los contactos relacionados con conversaciones, minimizados. |
+| D-COEX-04 | Los mensajes enviados desde el teléfono no se atribuyen a ningún vendedor. |
+| D-COEX-05 | Se respeta la última preferencia válida de consentimiento u oposición, sin mensajes automáticos. |
+| D-COEX-06 | Los vendedores trabajan en el CRM; el teléfono queda para estados, llamadas y excepciones. |
+| D-COEX-07 | Ensayo con un número aparte antes de conectar el número comercial. |
+| D-COEX-08 | Se muestran las limitaciones de la app y se obtiene su aceptación. |
+| D-COEX-09 | Presupuesto y precios vigentes confirmados antes de la conexión real. |
+| D-COEX-10 | Sin medios históricos en el primer corte. |
+
+**Alcance autorizado ahora:** construir y probar F7-13c a F7-13j ([#740](https://github.com/PapiCuche/crm-gooddoggy/issues/740) a [#747](https://github.com/PapiCuche/crm-gooddoggy/issues/747)) **solo contra el simulador**; nada llama a Meta. **No autoriza conectar el número de la tienda:** eso necesita la firma del propietario en F7-13k ([#748](https://github.com/PapiCuche/crm-gooddoggy/issues/748)).
+
+### Enmiendas al texto propuesto
+
+- **E1 (D-COEX-01; «Alternatives considered», fila del Solution Partner).** Un BSP no es una salida por defecto si Meta no aprueba la app como Tech Provider: solo entra como plan B, con un ADR propio y si de verdad acorta la activación.
+- **E2 (D-COEX-02; §8).** Además de que el aviso de privacidad lo cubra, pedir el historial exige cobertura legal y la autorización específica del propietario el mismo día del alta. Sin esa autorización, el historial no se pide (y no se puede pedir después).
 
 ## Alternatives considered
 
