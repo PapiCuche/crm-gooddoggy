@@ -402,6 +402,8 @@ def test_the_migrations_backfill_in_batches_and_go_back_and_forth(
 def test_a_lock_timeout_leaves_no_half_state_and_the_migration_runs_again(
     world: SimpleNamespace, migrator: DB
 ) -> None:
+    for number in ("CONV-00008", "CONV-00009"):  # dos filas: el índice único de abajo falla
+        tables.fresh(world.a, world.account_a, number)  # con el modelo de hoy (F6-PERF-01)
     with as_migrator():
         call_command("migrate", "conversations", "0065", verbosity=0)
     column = (
@@ -417,8 +419,6 @@ def test_a_lock_timeout_leaves_no_half_state_and_the_migration_runs_again(
         assert migrator.execute(gone).fetchone() == (0,)
     with as_migrator():
         call_command("migrate", "conversations", "0066", verbosity=0)
-    for number in ("CONV-00008", "CONV-00009"):  # dos filas: el índice único de abajo falla
-        tables.fresh(world.a, world.account_a, number)
     with pytest.raises(  # un `CONCURRENTLY` fallido de antes: `INVALID`, se borra y se rehace
         psycopg.errors.UniqueViolation
     ):

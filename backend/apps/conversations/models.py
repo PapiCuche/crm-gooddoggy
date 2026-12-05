@@ -528,6 +528,12 @@ class Conversation(TenantModel):
     # F8-13: excluida de la IA (cuándo y quién): el copiloto no la lee ni la manda a un proveedor.
     ai_excluded_at = models.DateTimeField(null=True, blank=True)
     ai_excluded_by_user_id = models.UUIDField(null=True, blank=True)
+    # F6-PERF-01: la red de la cuenta, copiada para filtrar la lista por su índice. Solo la escribe
+    # la base (disparador `conversations_platform`, migración 0069; lo de aquí se ignora); la FK
+    # compuesta la ata a la de `channel_account` y un CHECK impide `NULL` (validado en la 0070).
+    platform = models.CharField(  # noqa: DJ001
+        max_length=16, choices=Platform.choices, null=True, blank=True, editable=False
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     version = models.PositiveIntegerField(default=1)
@@ -553,6 +559,10 @@ class Conversation(TenantModel):
             models.Index(  # la lista del Inbox: lo más reciente primero (F6-02)
                 fields=["organization_id", "-last_message_at", "-id"],
                 name="conversations_org_recent_idx",
+            ),
+            models.Index(  # la lista de una red (F6-PERF-01): CONCURRENTLY en la migración 0071
+                fields=["organization_id", "platform", "-last_message_at", "-id"],
+                name="conversations_platform_idx",
             ),
             models.Index(  # «Sin responder» (F6-09): CONCURRENTLY en la migración 0037
                 fields=["organization_id", "-last_message_at", "-id"],

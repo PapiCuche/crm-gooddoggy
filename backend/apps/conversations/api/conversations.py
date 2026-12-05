@@ -160,8 +160,8 @@ class AccountOptionSerializer(serializers.Serializer[Any]):
 class ConversationFilters(BaseFilterBackend):
     """`?box=`, `?status=`, `?unanswered=`, `?platform=` y `?account=`, detrás de `ScopeFilter`:
     recortan lo que el alcance ya dejó. Cada uno, una sola vez; vacío es lo mismo que no pedirlo.
-    La red sale de la cuenta de canal, con un JOIN dentro del mismo `tenant_scope` (RLS en las dos
-    tablas)."""
+    La red es `conversations.platform`, la de la cuenta de canal que la base copia y ata con una FK
+    (F6-PERF-01), en la misma consulta y bajo RLS."""
 
     def filter_queryset(self, request: Any, queryset: Any, view: Any) -> QuerySet[Conversation]:
         params, names = request.query_params, getattr(view, "filters", FILTERS)
@@ -174,7 +174,7 @@ class ConversationFilters(BaseFilterBackend):
         if (status := wanted.validated_data.get("status")) is not None:
             found = found.filter(status=status)
         if (platform := wanted.validated_data.get("platform")) is not None:
-            found = found.filter(channel_account__platform=platform)
+            found = found.filter(platform=platform)  # la copia de la red: su índice (F6-PERF-01)
         if (account := wanted.validated_data.get("account")) is not None:
             found = found.filter(channel_account_id=account)
         if wanted.validated_data.get("unanswered"):
@@ -191,13 +191,15 @@ def with_contact_content(found: QuerySet[Conversation], request: Any) -> QuerySe
     """`contact_name` y `preview`, el contenido que identifica al cliente: el nombre del contacto
     y el comienzo de su último mensaje salen solo si `contacts.view` y su alcance dejan ver ese
     contacto (la misma regla en la lista y en el detalle, en la misma consulta); si no, `NULL`
-    (sin el permiso, `scoped()` no deja ninguna fila)."""
+    (sin el permiso, `scoped()` no deja ninguna fila). F6-PERF-01: la vista previa mira el nombre
+    (`display_name` es `NOT NULL`: hay nombre si y solo si se ve el contacto), no un `Exists`, que
+    PostgreSQL resolvía con una tabla hash de todos los contactos de la organización."""
     ectx = request_context(request)
     assert ectx is not None  # noqa: S101 — `HasPermission` ya lo comprobó
     visible = scoped(ectx, "contacts.view", contacts().filter(pk=OuterRef("contact_id")))
-    return found.annotate(
-        contact_name=Subquery(visible.values("display_name")[:1]),
-        preview=Case(When(Exists(visible), then=F("last_message_preview"))),
+    named = found.annotate(contact_name=Subquery(visible.values("display_name")[:1]))
+    return named.annotate(
+        preview=Case(When(contact_name__isnull=False, then=F("last_message_preview")))
     )
 
 
