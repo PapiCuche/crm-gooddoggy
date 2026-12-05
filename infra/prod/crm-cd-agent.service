@@ -1,6 +1,7 @@
 # Agente de entrega continua (F1-20e, ADR-048 §11): un ciclo por ejecución, en modo approve (fase 1).
 # Instalarlo o habilitarlo es decisión del propietario (enmienda E1): docs/runbooks/continuous-delivery.md.
-# Un ciclo que despliega dura el despliegue más 30 min de observación: por eso TimeoutStartSec es largo.
+# Un ciclo que despliega dura el despliegue más 30 min de observación: por eso TimeoutStartSec es largo. El peor
+# caso cabe con margen (EXECUTION_MAX en cd_agent.py, F1-20e3); la prueba test_cd_agent lo fija con este 3h.
 [Unit]
 Description=Good Doggy CRM: agente de entrega continua (un ciclo)
 Requires=docker.service
