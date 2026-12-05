@@ -1,0 +1,16 @@
+From: sender@example.com
+Content-Type: multipart/mixed; boundary="b"
+
+--b
+Content-Type: text/plain
+
+visible
+--b
+Content-Type: multipart/alternative; boundary="never"
+
+--other
+hidden
+--b
+Content-Type: application/pdf; name="a.pdf"
+
+%PDF-1.4
