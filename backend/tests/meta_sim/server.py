@@ -31,8 +31,12 @@ class Simulator:
     Una ruta cuyo primer id es un número o un WABA de `FakeGraph` va a WhatsApp; el resto, a la
     página."""
 
-    def __init__(self, token: str = TEST_TOKEN) -> None:
+    def __init__(self, token: str = TEST_TOKEN, on_biz_app: bool = False) -> None:
         self.page, self.whatsapp = FakePageGraph(token=token), FakeGraph(token=token)
+        # F7-13e: el secreto de docs/runbooks/local-stack.md; `--on-biz-app`, número en la app.
+        self.whatsapp.app_secret = "metasimdevappsecretnotreal0000"  # noqa: S105 — ficticio
+        if on_biz_app:
+            self.whatsapp.on_biz_app |= set(self.whatsapp.numbers)
         self.lock = threading.Lock()
 
     def handle(
@@ -44,7 +48,7 @@ class Simulator:
                 return self._admin(method, path, body)
             first = path.strip("/").split("/")[1:2]
             numbers = self.whatsapp.numbers
-            whatsapp = bool(first) and (first[0] in numbers or first[0] in numbers.values())
+            whatsapp = bool(first) and (first[0] in {"oauth", *numbers, *numbers.values()})
             try:
                 return (self.whatsapp if whatsapp else self.page).handle(
                     method, target, headers, body
@@ -130,6 +134,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Simulador local de la Graph API de Meta")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8090)
+    parser.add_argument("--on-biz-app", action="store_true", help="el número, en coexistencia")
     args = parser.parse_args()
     print(f"meta-sim en http://{args.host}:{args.port}", flush=True)  # noqa: T201
-    serve(args.host, args.port).serve_forever()
+    serve(args.host, args.port, Simulator(on_biz_app=args.on_biz_app)).serve_forever()

@@ -244,6 +244,7 @@ import type {
   SendMediaFormRequest,
   SendMessageRequest,
   Session,
+  SignupAvailable,
   SignupStart,
   SocialAccount,
   SocialConnectRequest,
@@ -6372,6 +6373,142 @@ export const useChannelsWhatsappRotateToken = <TError = ErrorType<Error>, TConte
 > => {
   return useMutation(getChannelsWhatsappRotateTokenMutationOptions(options), queryClient);
 };
+
+export const getChannelsWhatsappSignupAvailableUrl = (orgSlug: string) => {
+  return `/api/v1/o/${orgSlug}/channels/whatsapp/embedded-signup/`;
+};
+
+/**
+ * Si este despliegue tiene encendida y configurada el alta en coexistencia (`channels.manage`; F7-13e). Solo un booleano: ni ids ni ajustes.
+ */
+export const channelsWhatsappSignupAvailable = async (
+  orgSlug: string,
+  options?: Parameters<typeof apiFetch>[1],
+): Promise<SignupAvailable> => {
+  return apiFetch<SignupAvailable>(getChannelsWhatsappSignupAvailableUrl(orgSlug), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getChannelsWhatsappSignupAvailableQueryKey = (orgSlug: string) => {
+  return [`/api/v1/o/${orgSlug}/channels/whatsapp/embedded-signup/`] as const;
+};
+
+export const getChannelsWhatsappSignupAvailableQueryOptions = <
+  TData = Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getChannelsWhatsappSignupAvailableQueryKey(orgSlug);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>> = ({
+    signal,
+  }) => channelsWhatsappSignupAvailable(orgSlug, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: orgSlug !== null && orgSlug !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ChannelsWhatsappSignupAvailableQueryResult = NonNullable<
+  Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>
+>;
+export type ChannelsWhatsappSignupAvailableQueryError = ErrorType<Error>;
+
+export function useChannelsWhatsappSignupAvailable<
+  TData = Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>,
+          TError,
+          Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+export function useChannelsWhatsappSignupAvailable<
+  TData = Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>,
+          TError,
+          Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+export function useChannelsWhatsappSignupAvailable<
+  TData = Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+export function useChannelsWhatsappSignupAvailable<
+  TData = Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof channelsWhatsappSignupAvailable>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+  const queryOptions = getChannelsWhatsappSignupAvailableQueryOptions(orgSlug, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<TData, TError> & {
+    queryKey: DataTag<QueryKey, TData, TError>;
+  };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
 
 export const getChannelsWhatsappSignupUrl = (orgSlug: string) => {
   return `/api/v1/o/${orgSlug}/channels/whatsapp/embedded-signup/`;

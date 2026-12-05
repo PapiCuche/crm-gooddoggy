@@ -6,7 +6,12 @@ import { useEffect, useRef, useState } from "react";
 
 import { useTenant } from "@/components/app-shell/tenant-context";
 import { CursorList, type CursorListHandle } from "@/components/lists/cursor-list";
-import { channelsList, getChannelsListQueryKey } from "@/lib/api/client";
+import { Button } from "@/components/ui/button";
+import {
+  channelsList,
+  getChannelsListQueryKey,
+  useChannelsWhatsappSignupAvailable,
+} from "@/lib/api/client";
 import type { ChannelAccount } from "@/lib/api/model";
 import { cn } from "@/lib/utils";
 
@@ -56,6 +61,7 @@ export function ChannelsList() {
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-start gap-3">
             {(["whatsapp", "messenger", "instagram"] as const).map(connect)}
+            <CoexistenceEntry slug={slug} />
           </div>
           <p role="status" className={notice ? "text-sm wrap-anywhere" : "sr-only"}>
             {notice === "missing"
@@ -70,6 +76,19 @@ export function ChannelsList() {
     >
       {(account) => <Account {...{ slug, account, refresh, missing }} notify={setNotice} />}
     </CursorList>
+  );
+}
+
+// F7-13e: el alta en coexistencia, si el backend la dice encendida. Un `<a>`, no el router: su ruta
+// (la única con excepción de CSP y COOP) se pide entera, con sus cabeceras.
+function CoexistenceEntry({ slug }: { slug: string }) {
+  const t = useTranslations("channels.coexistence");
+  const available = useChannelsWhatsappSignupAvailable(slug, { query: { retry: false } });
+  if (!available.data?.enabled) return null;
+  return (
+    <Button asChild variant="accent" className="min-h-11 sm:min-h-9">
+      <a href={`/o/${slug}/canales/whatsapp-business`}>{t("entry")}</a>
+    </Button>
   );
 }
 

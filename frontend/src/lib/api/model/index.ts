@@ -368,6 +368,7 @@ export * from "./selfContext";
 export * from "./sendMediaFormRequest";
 export * from "./sendMessageRequest";
 export * from "./session";
+export * from "./signupAvailable";
 export * from "./signupStart";
 export * from "./socialAccount";
 export * from "./socialConnectRequest";

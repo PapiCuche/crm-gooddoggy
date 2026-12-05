@@ -1,4 +1,12 @@
-import { cleanup, configure, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  configure,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TenantProvider } from "@/components/app-shell/tenant-context";
@@ -612,5 +620,29 @@ describe("Canales (F7-07b)", () => {
     );
     expect(screen.queryByRole("button", { name: "Rotar token" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Desconectar" })).toBeNull();
+  });
+});
+
+describe("Coexistencia en la pantalla de canales (F7-13e)", () => {
+  const AVAILABLE = `GET ${BASE}/whatsapp/embedded-signup/`;
+  const ENTRY = "Conectar con la app WhatsApp Business";
+
+  it("el botón solo aparece si el backend dice que el alta está encendida, con una carga completa", async () => {
+    mockApi({ [LIST]: page([wa]), [AVAILABLE]: { status: 200, body: { enabled: true } } });
+    show();
+    const link = await screen.findByRole("link", { name: ENTRY });
+    expect(link).toHaveAttribute("href", "/o/acme/canales/whatsapp-business");
+    cleanup();
+    for (const reply of [
+      { status: 200, body: { enabled: false } },
+      { status: 403, body: {} },
+    ]) {
+      const api = mockApi({ [LIST]: page([wa]), [AVAILABLE]: reply });
+      show();
+      await screen.findByText("Tienda Lima");
+      await act(() => Promise.all(api.mock.results.map((r) => r.value)).then(() => undefined));
+      expect(screen.queryByRole("link", { name: ENTRY })).toBeNull();
+      cleanup();
+    }
   });
 });

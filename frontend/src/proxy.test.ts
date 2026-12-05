@@ -41,6 +41,26 @@ describe("proxy", () => {
     expect(bad).toBe(buildCsp(nonceOf(bad) ?? ""));
   });
 
+  it("F7-13e: la excepción de Embedded Signup solo en su ruta; el COOP, solo con su ajuste", () => {
+    const COOP = "cross-origin-opener-policy";
+    const signup = "http://localhost/o/acme/canales/whatsapp-business";
+    const at = (url: string) => proxy(new NextRequest(url)).headers;
+    const there = at(signup);
+    expect(there.get(CSP)).toBe(buildCsp(nonceOf(there.get(CSP)) ?? "", false, null, true));
+    expect(there.get(COOP)).toBeNull(); // sin el ajuste queda el de next.config.ts
+    const others = ["/", "/o/acme", "/o/acme/canales", "/o/acme/canales/whatsapp-business/x",
+      "/o/acme/canales/whatsapp-businessx", "/demo/canales/whatsapp-business"]; // prettier-ignore
+    vi.stubEnv("META_SIGNUP_ALLOW_POPUPS", "true");
+    for (const path of others) {
+      const headers = at(`http://localhost${path}`);
+      expect(headers.get(CSP), path).toBe(buildCsp(nonceOf(headers.get(CSP)) ?? "")); // byte a byte
+      expect(headers.get(COOP), path).toBeNull();
+    }
+    expect(at(signup).get(COOP)).toBe("same-origin-allow-popups");
+    vi.stubEnv("META_SIGNUP_ALLOW_POPUPS", "1"); // solo `true` lo enciende
+    expect(at(signup).get(COOP)).toBeNull();
+  });
+
   it("usa un nonce nuevo en cada petición", () => {
     const first = proxy(new NextRequest("http://localhost/"));
     const second = proxy(new NextRequest("http://localhost/"));
