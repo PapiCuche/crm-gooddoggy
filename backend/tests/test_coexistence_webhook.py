@@ -346,7 +346,11 @@ def test_a_stale_confirmation_is_a_no_op(world: SimpleNamespace, migrator: DB) -
         assert not accounts.app_gone(tenant, channel_account_id=mine, credential_id=mine)
         ChannelAccount.objects.filter(pk=mine).update(status_detail="QUALITY_LOW")
         assert not accounts.app_gone(tenant, channel_account_id=mine, credential_id=other)
-    assert state(world.a, mine) == ("DEGRADED", "QUALITY_LOW")
+        ChannelAccount.objects.filter(pk=mine).update(status_detail="APP_DISCONNECTED")
+        assert other is not None  # una comprobación leída antes del evento no la devuelve
+        assert accounts.apply_health(tenant, channel_account_id=mine, credential_id=other,
+                                     quality="GREEN", tier="TIER_1K")  # fmt: skip
+    assert state(world.a, mine) == ("DEGRADED", "APP_DISCONNECTED")
 
 
 def test_the_outbox_event_enqueues_the_confirmation_in_its_organization(
