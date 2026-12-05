@@ -1,6 +1,6 @@
 # Fase 7 — Canales reales: WhatsApp primero
 
-- **Estado:** diseño propuesto el 2026-11-06 (F7-00). Ningún work item está empezado. [ADR-029](../adr/ADR-029-whatsapp-cloud-api-channel.md) está `Proposed`: hasta que el propietario lo acepte (o lo cambie), este documento es un plan y no un compromiso.
+- **Estado:** diseño propuesto el 2026-11-06 (F7-00). [ADR-029](../adr/ADR-029-whatsapp-cloud-api-channel.md) `Accepted` por el propietario el 2026-12-05 (F7-13b, [#739](https://github.com/PapiCuche/crm-gooddoggy/issues/739)), con D-F7-01 a D-F7-11 respondidas (ver «Decisiones abiertas para el propietario»). No es un GO de despliegue.
 - **Objetivo:** que el Inbox hable con clientes reales por **WhatsApp Business Cloud API** (la API oficial de Meta), y después por Instagram, Messenger, correo, chat web y TikTok según lo que cada plataforma permita de forma oficial. Se construye y se prueba todo contra simulaciones; conectar un número real exige credenciales que solo el propietario puede conseguir.
 - **Origen:** [roadmap §S.1](../fase-0/05-backlog-y-roadmap.md) (fila «Fase 7»), historias E07 del [backlog §R](../fase-0/05-backlog-y-roadmap.md), [modelo de datos §E.6 y §E.12](../fase-0/02-modelo-de-datos.md), [04 §Q](../fase-0/04-precios-pipeline-seguridad-infra.md), [phase-6.md](phase-6.md), ADR-002 §3.3, ADR-007, ADR-008, ADR-010, ADR-012, ADR-022 y ADR-029.
 
@@ -308,9 +308,10 @@ Orden de entrega recomendado: F7-01 → F7-02 → F7-03 → F7-04 → F7-05 → 
 
 ### F7-13 · Coexistencia con la app WhatsApp Business
 
-- **Propuesta:** [ADR-032](../adr/ADR-032-whatsapp-coexistence.md) (`Proposed`): un solo número para la tienda, en la app WhatsApp Business del teléfono y en Good Doggy a la vez, conectado por el Embedded Signup de Meta en modo coexistencia. Responde a D-F7-02 sin cambiar la recomendación de ADR-029. Kommo no se integra.
-- **Orden de ejecución:** no cambia. Todos los work items de la serie dependen de la aceptación del propietario (F7-13b) y nacen en `status:blocked`. Todo se construye y se prueba contra el simulador; ninguno llama a Meta. **El número de la tienda solo se conecta con la autorización escrita del propietario** (F7-13k).
+- **Decisión:** [ADR-032](../adr/ADR-032-whatsapp-coexistence.md) (`Accepted` el 2026-12-05, [#739](https://github.com/PapiCuche/crm-gooddoggy/issues/739)): un solo número para la tienda, en la app WhatsApp Business del teléfono y en Good Doggy a la vez, conectado por el Embedded Signup de Meta en modo coexistencia. Responde a D-F7-02 sin cambiar la recomendación de ADR-029. Kommo no se integra.
+- **Orden de ejecución:** no cambia. Todos los work items de la serie dependen de la aceptación del propietario (F7-13b, hecha el 2026-12-05) y nacen en `status:blocked`. Todo se construye y se prueba contra el simulador; ninguno llama a Meta. **El número de la tienda solo se conecta con la autorización escrita del propietario** (F7-13k).
 - **Hecho en F7-13a ([#738](https://github.com/PapiCuche/crm-gooddoggy/issues/738)):** ADR-032 archivado como `Proposed`, su fila en el índice de los ADR, esta serie, sus decisiones y lo que añade a la tabla del propietario.
+- **Hecho en F7-13b ([#739](https://github.com/PapiCuche/crm-gooddoggy/issues/739)):** el propietario aceptó ADR-029 y ADR-032 el 2026-12-05 (texto literal en el issue). ADR-029 con D-F7-01 a D-F7-11 y ADR-032 con D-COEX-01 a D-COEX-10, con dos enmiendas: E1 (D-COEX-01, un BSP solo como plan B, con un ADR propio y si de verdad acorta la activación) y E2 (D-COEX-02, historial solo con cobertura legal y la autorización específica del propietario el día del alta). Registro en «Registro de decisiones del propietario (2026-12-05)» de cada ADR y filas del índice. Autoriza construir F7-13c a F7-13j (#740 a #747) contra el simulador; **no** autoriza conectar el número de la tienda, que necesita la firma del propietario en F7-13k ([#748](https://github.com/PapiCuche/crm-gooddoggy/issues/748)). No es un GO de despliegue.
 
 | ID | Issue y título | Rama | Depende de | Tipo |
 | --- | --- | --- | --- | --- |
@@ -326,7 +327,7 @@ Orden de entrega recomendado: F7-01 → F7-02 → F7-03 → F7-04 → F7-05 → 
 | F7-13j | [#747](https://github.com/PapiCuche/crm-gooddoggy/issues/747) Importar el historial de 6 meses sin duplicados ni ventanas | `feature/f7-coexistence-history` | F7-13f, F7-13g | backend |
 | F7-13k | [#748](https://github.com/PapiCuche/crm-gooddoggy/issues/748) Runbook, número de prueba y autorización del propietario para el número de la tienda (cierra la serie) | `docs/f7-coexistence-go-live` | F7-13e, F7-13g, F7-13h, F7-13i, F7-13j | docs / operaciones |
 
-Decisiones del propietario de la serie (detalle y recomendaciones en ADR-032 §13):
+Decisiones del propietario de la serie (detalle y recomendaciones en ADR-032 §13). **Respondidas el 2026-12-05** (F7-13b, #739): lo decidido, con las enmiendas E1 y E2, está en el «Registro de decisiones del propietario (2026-12-05)» de ADR-032; la tabla queda como se propuso.
 
 | ID | Pregunta | Recomendación | Bloquea |
 | --- | --- | --- | --- |
@@ -398,10 +399,12 @@ Cada fila dice **dónde se guarda**, nunca el valor. Los valores (tokens, secret
 
 Cada una trae una recomendación; no se programa nada que dependa de ella antes de la respuesta.
 
+**Respondidas por el propietario el 2026-12-05** (F7-13b, [#739](https://github.com/PapiCuche/crm-gooddoggy/issues/739)): D-F7-01, 03, 04, 05, 06, 07, 08, 10 y 11 según las recomendaciones del 2026-11-22 en [#763](https://github.com/PapiCuche/crm-gooddoggy/issues/763), que para D-F7-03 dan la decisión por resuelta con ADR-033 y ADR-046; D-F7-02 como dice su fila; D-F7-09 el 2026-11-16 (#775). Lo decidido está en el «Registro de decisiones del propietario (2026-12-05)» de ADR-029. La tabla queda como se propuso.
+
 | ID      | Pregunta                                                                                                                                        | Recomendación                                                                                                                                          | Bloquea      |
 | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------ |
 | D-F7-01 | ¿Una app de Meta por despliegue (la del propietario) o apps propias por organización (proveedor de tecnología)?                                 | Una app por despliegue: el app secret va en el entorno y la firma se verifica antes de conocer la organización                                         | F7-02, F7-03 |
-| D-F7-02 | Número del piloto (D-CH-3): ¿uno nuevo, migrar el actual, o coexistir con la app de WhatsApp Business si Meta lo permite para ese número?       | Un número nuevo para el piloto; decidir la migración con calma                                                                                         | F7-12        |
+| D-F7-02 | Número del piloto (D-CH-3): ¿uno nuevo, migrar el actual, o coexistir con la app de WhatsApp Business si Meta lo permite para ese número?       | Un número nuevo para el piloto; decidir la migración con calma — **decidido el 2026-12-05 (#739):** primero el número de prueba de Meta y después el de la tienda en coexistencia (ADR-032) | F7-12        |
 | D-F7-03 | Hosting y URL pública HTTPS (D10-H)                                                                                                             | Decidir antes de F7-12; mientras, un túnel solo para pruebas                                                                                           | F7-12        |
 | D-F7-04 | ¿Se muestran medios cuyo antivirus sigue `PENDING`?                                                                                             | No: solo `CLEAN`, salvo decisión expresa; el antivirus (ClamAV) se hace antes de abrir medios a clientes reales                                        | F7-09        |
 | D-F7-05 | Palabras de baja y de alta, y qué se confirma al cliente                                                                                        | `STOP`, `BAJA`, `CANCELAR` y `ALTA`; confirmación fija en español                                                                                      | F7-08        |
@@ -412,7 +415,7 @@ Cada una trae una recomendación; no se programa nada que dependa de ella antes 
 | D-F7-10 | ¿Varios números por organización desde el primer corte (D-CH-2)?                                                                                | El modelo lo admite; la pantalla maneja uno                                                                                                            | F7-07        |
 | D-F7-11 | ¿Conectar o rotar el token de una cuenta pide MFA reciente (`step_up`)?                                                                         | Sí: es una credencial que da acceso al canal; pedirlo en el Owner y el Administrador                                                                   | F7-02c       |
 
-**Nota a D-F7-02:** la opción de coexistir con la app WhatsApp Business está estudiada en [ADR-032](../adr/ADR-032-whatsapp-coexistence.md) (`Proposed`, serie F7-13, decisiones D-COEX-01 a D-COEX-10). La recomendación de ADR-029 para D-F7-02 no cambia hasta que el propietario decida (F7-13b, #739).
+**Nota a D-F7-02:** la opción de coexistir con la app WhatsApp Business está estudiada en [ADR-032](../adr/ADR-032-whatsapp-coexistence.md) (`Accepted` el 2026-12-05, serie F7-13, decisiones D-COEX-01 a D-COEX-10). El propietario la eligió el 2026-12-05 (F7-13b, #739), después de la prueba con el número de prueba de Meta.
 
 ## Las demás redes (Fase 7b en adelante)
 

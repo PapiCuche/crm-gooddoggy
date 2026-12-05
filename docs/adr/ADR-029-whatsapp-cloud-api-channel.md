@@ -1,8 +1,8 @@
 # ADR-029: Canal de WhatsApp con la API oficial de Meta (WhatsApp Business Cloud API)
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-05, decisión del propietario registrada en [#739](https://github.com/PapiCuche/crm-gooddoggy/issues/739): acepta este ADR tal como está en `main` 0324329, con D-F7-01, 03, 04, 05, 06, 07, 08, 10 y 11 según las recomendaciones del 2026-11-22 y D-F7-02 primero con el número de prueba de Meta y después con el número de la tienda en coexistencia, ADR-032. **No es un GO de despliegue.** Registro en «Registro de decisiones del propietario (2026-12-05)»)
 - **Date:** 2026-11-06
-- **Deciders:** propuesto por el programa autónomo (ADR-015 §5) para la decisión del propietario. Mientras esté `Proposed` no obliga al código; las preguntas que necesitan respuesta del propietario están en §14 y, con su número, en [phase-7.md](../phases/phase-7.md).
+- **Deciders:** propuesto por el programa autónomo (ADR-015 §5) para la decisión del propietario. Mientras esté `Proposed` no obliga al código; las preguntas que necesitan respuesta del propietario están en §14 y, con su número, en [phase-7.md](../phases/phase-7.md). **Aceptado por el propietario el 2026-12-05** ([#739](https://github.com/PapiCuche/crm-gooddoggy/issues/739)): ya no está `Proposed`; la aceptación no autoriza ningún despliegue ni conectar un número.
 - **Related:** ADR-001, ADR-002 §3.3, ADR-003 §3, ADR-007, ADR-008, ADR-010, ADR-011, ADR-012, ADR-016, ADR-022, `docs/architecture/tenancy-context.md` §5, `docs/architecture/outbox-audit.md`, `docs/architecture/storage-http.md`, `docs/fase-0/02-modelo-de-datos.md` §E.5, §E.6 y §E.12, `docs/fase-0/03-tenancy-rbac-inbox-ia.md` §I y §J, `docs/fase-0/04-precios-pipeline-seguridad-infra.md` §Q, `docs/fase-0/06-riesgos-y-decisiones.md` (D-CH-1 a D-CH-4, D10-H), [phase-6.md](../phases/phase-6.md)
 
 ## Context
@@ -235,6 +235,28 @@ El detalle, con el paso en el que se necesita cada cosa, está en `phase-7.md` (
 ### 14. Preguntas abiertas para el propietario
 
 D-F7-01 a D-F7-10, con su recomendación, en `phase-7.md`.
+
+**Respondidas por el propietario el 2026-12-05** ([#739](https://github.com/PapiCuche/crm-gooddoggy/issues/739)): lo que decidió está en «Registro de decisiones del propietario (2026-12-05)», justo debajo. Las recomendaciones de `phase-7.md` quedan como se propusieron.
+
+## Registro de decisiones del propietario (2026-12-05)
+
+El propietario aceptó este ADR el 2026-12-05 en el chat de la sesión del programa autónomo; el texto literal está en [#739](https://github.com/PapiCuche/crm-gooddoggy/issues/739). Las recomendaciones del 2026-11-22 a las que se remite son las del paquete de decisión de [#763](https://github.com/PapiCuche/crm-gooddoggy/issues/763). **Esta aceptación no es un GO de despliegue.**
+
+| ID | Decisión del propietario |
+| --- | --- |
+| D-F7-01 | Una app de Meta por despliegue, la misma para WhatsApp, Instagram y Messenger (D-F7b-03). |
+| D-F7-02 | Primero el número de prueba de Meta ([#763](https://github.com/PapiCuche/crm-gooddoggy/issues/763)); después el número de la tienda en coexistencia con la app WhatsApp Business ([ADR-032](ADR-032-whatsapp-coexistence.md)). Conectar el número de la tienda necesita la firma del propietario en [#748](https://github.com/PapiCuche/crm-gooddoggy/issues/748) (ADR-032). |
+| D-F7-03 | Hosting y URL pública resueltos por [ADR-033](ADR-033-production-hosting.md) y [ADR-046](ADR-046-shared-host-variant.md) (aceptados): confirmado. |
+| D-F7-04 | Los medios solo se muestran con veredicto `CLEAN` del antivirus (ClamAV, F7-15). |
+| D-F7-05 | Baja con `STOP`, `BAJA` y `CANCELAR`; alta con `ALTA`; confirmación fija. Vale también en Instagram y Messenger. |
+| D-F7-06 | Ingesta retenida 90 días; la media, según la política del negocio. |
+| D-F7-07 | Un número desconocido crea un contacto nuevo con el nombre del perfil (dato no confiable) y origen `INBOUND_MESSAGE`. |
+| D-F7-08 | Versión de la Graph API fijada en el código, con revisión trimestral; hoy `v23.0`. |
+| D-F7-09 | No forma parte de esta respuesta: la decidió el propietario el 2026-11-16 en [#775](https://github.com/PapiCuche/crm-gooddoggy/issues/775) ([ADR-035](ADR-035-instagram-messenger-channels.md)). |
+| D-F7-10 | El modelo admite varios números por organización; la pantalla maneja uno. |
+| D-F7-11 | Conectar o rotar el token pide MFA reciente (`step_up`), en los tres canales. |
+
+**Precio de los mensajes de servicio.** El propietario asume que las respuestas de servicio se cobran desde la 1.001 del mes. El paquete de [#763](https://github.com/PapiCuche/crm-gooddoggy/issues/763) lo explica: desde el 2026-10-01 Meta cobra también los mensajes de servicio, con 1.000 gratis al mes por número; §13 de este ADR pide un método de pago en el WABA solo si se usan plantillas. No cambia el diseño ni el texto de §13; el coste se revisa en F7-12.
 
 ## Alternatives considered
 
