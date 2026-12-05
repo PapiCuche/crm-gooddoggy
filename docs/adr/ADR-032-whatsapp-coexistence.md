@@ -278,6 +278,20 @@ El propietario aceptó este ADR el 2026-12-05 en el chat de la sesión del progr
 - **E1 (D-COEX-01; «Alternatives considered», fila del Solution Partner).** Un BSP no es una salida por defecto si Meta no aprueba la app como Tech Provider: solo entra como plan B, con un ADR propio y si de verdad acorta la activación.
 - **E2 (D-COEX-02; §8).** Además de que el aviso de privacidad lo cubra, pedir el historial exige cobertura legal y la autorización específica del propietario el mismo día del alta. Sin esa autorización, el historial no se pide (y no se puede pedir después).
 
+## Notas de verificación de F7-13c (2026-12-05)
+
+Al construir el simulador ([#740](https://github.com/PapiCuche/crm-gooddoggy/issues/740)) se releyeron [S1], [S4]–[S9] el 2026-12-05. Esta nota **no cambia ninguna decisión**: registra dónde la documentación actual difiere del Context o resuelve un SIN VERIFICAR, para que lo tengan en cuenta los work items que la citan. Cambiar una decisión por esto exige una revisión de este ADR.
+
+| Tema | Lo que dicen hoy las fuentes | Afecta a |
+| --- | --- | --- |
+| Vida del código de Embedded Signup | 5 minutos, no 30 s [S5] | F7-13d (§2.1) |
+| SIN VERIFICAR 8 (`smb_app_data`) | El cuerpo es `{"messaging_product": "whatsapp", "sync_type": …}` y la respuesta trae `messaging_product` y `request_id`; la página no da el error de una segunda petición ni el de pasadas 24 h [S1] | F7-13d |
+| SIN VERIFICAR 6 (token) | La respuesta del intercambio es `access_token` y `token_type`, sin `expires_in`; no hay error documentado para un código caducado o usado [S4] | F7-13d |
+| `account_update` | Sin `phone_number` ni `metadata` en los eventos de socio: `phone_number` solo aparece en eventos de un número (llamadas). `PARTNER_*` traen `waba_info` (`waba_id`, `owner_business_id`) y su `entry.id` es una cartera del socio, no el WABA; `ACCOUNT_OFFBOARDED` y `ACCOUNT_RECONNECTED` traen solo `event`, sin `waba_info`. `disconnection_info.reason`: `ACCOUNT_DISCONNECTED`, `BUSINESS_DOWNGRADE`, `CHANGE_NUMBER`, `COMPANION_INACTIVITY`, `PRIMARY_INACTIVITY`, `USER_RE_REGISTERED`; `initiated_by`: `USER`, `SYSTEM` [S9] | F7-13f (§3: el filtro por número visible y el cruce con `entry.id` no aplican tal cual) |
+| `history` | `history_context.status` va en mayúsculas (`DELIVERED`, `ERROR`, `PENDING`, `PLAYED`, `READ`, `SENT`); un medio llega como `type: "media_placeholder"` sin objeto ni id, y su contenido (solo de los últimos 14 días) en otro webhook `history` con `value.messages[]`; el rechazo `2593109` es `history[0].errors[]` sin `metadata` y la página no muestra su sobre [S7] | F7-13f, F7-13j |
+| `smb_message_echoes` | Sin ejemplo propio de `image`, `video` ni `document`; el único objeto de medio es el del ejemplo de `edit` (`edit.message` con `context`, `type` e `image`) [S6] | F7-13h |
+| Versión de las fixtures | Los ejemplos usan `v27.0` [S5] y `v21.0` [S4]; las fixtures siguen en `v23.0` (D-F7-08) | Revisión de versión |
+
 ## Alternatives considered
 
 | Alternativa | Por qué se descarta |
