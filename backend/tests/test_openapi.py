@@ -99,6 +99,8 @@ def test_schema_endpoint_serves_the_contract_without_internal_routes() -> None:
         "/api/v1/o/{org_slug}/channels/{account_id}/",
         "/api/v1/o/{org_slug}/channels/sandbox/inbound/",
         "/api/v1/o/{org_slug}/channels/whatsapp/",
+        "/api/v1/o/{org_slug}/channels/whatsapp/embedded-signup/",
+        "/api/v1/o/{org_slug}/channels/whatsapp/embedded-signup/start/",
         "/api/v1/o/{org_slug}/channels/whatsapp/{account_id}/",
         "/api/v1/o/{org_slug}/channels/whatsapp/{account_id}/token/",
         "/api/v1/o/{org_slug}/channels/{platform}/",

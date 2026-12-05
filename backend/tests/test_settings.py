@@ -41,6 +41,7 @@ BASE_ENV: dict[str, str | None] = {
     "MFA_ENFORCEMENT": None,
     "META_GRAPH_SIMULATOR_URL": None,
     "CHANNEL_HEALTH_INTERVAL_MINUTES": None,
+    "META_COEXISTENCE_ENABLED": None,
 }
 MAIL_SECRET = secrets.token_hex(16)  # aleatorio por ejecución
 MAIL_ENV = {
@@ -167,6 +168,13 @@ def test_production_refuses_the_sandbox_inbound_and_has_it_off(
         assert settings.SANDBOX_INBOUND_ENABLED is False  # type: ignore[attr-defined]
     assert load_local(monkeypatch).SANDBOX_INBOUND_ENABLED is True
     assert load_local(monkeypatch, SANDBOX_INBOUND_ENABLED="false").SANDBOX_INBOUND_ENABLED is False
+
+
+def test_production_refuses_the_whatsapp_coexistence_until_f7_13k(monkeypatch: Any) -> None:
+    """F7-13d (ADR-032 §1.6): apagada por omisión; production no arranca con ella encendida."""
+    with pytest.raises(ImproperlyConfigured, match="F7-13k"):
+        load_production(monkeypatch, META_COEXISTENCE_ENABLED="true")
+    assert load_local(monkeypatch).META_COEXISTENCE_ENABLED is False
 
 
 @pytest.mark.parametrize(("value", "on"), [(None, False), ("false", False), ("true", True)])
