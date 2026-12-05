@@ -44,10 +44,13 @@ def test_each_shape_is_signed_like_meta_and_the_real_webhook_verifies_it(name: s
     assert not meta_webhook.signed(header, sent.body + b" ")
     with override_settings(META_APP_SECRETS=["otro-secreto-de-prueba"]):
         assert not meta_webhook.signed(header, sent.body)
-    parsed = meta_webhook.parse(sent.body)  # bien formado: hoy, un ítem `other` (F7-13f lo cambia)
-    assert parsed.rejected == [] and [i.kind for i in parsed.items] == ["other"]
+    parsed = meta_webhook.parse(sent.body)  # bien formado: su ítem de la coexistencia (F7-13f)
     _, field, value = change(sent)
-    assert parsed.items[0].key.startswith(f"wa:{field}:") and isinstance(value, dict)
+    kind, prefix = {"smb_message_echoes": ("echo", "echo"), "history": ("history", "history"),
+                    "smb_app_state_sync": ("contact_sync", "contact"),
+                    "account_update": ("account", "account_update")}[field]  # fmt: skip
+    assert parsed.rejected == [] and len(parsed.items) == 1 and isinstance(value, dict)
+    assert parsed.items[0].kind.startswith(kind) and parsed.items[0].key.startswith(f"wa:{prefix}:")
 
 
 def test_the_three_numbered_fields_carry_the_number_and_account_update_does_not() -> None:

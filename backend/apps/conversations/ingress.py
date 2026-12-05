@@ -27,7 +27,7 @@ from django.db import DataError, connection, transaction
 from psycopg.types.json import Jsonb
 
 from apps.audit.services import Entity, record
-from apps.conversations import delivery, inbound
+from apps.conversations import accounts, delivery, inbound
 from apps.conversations.models import META_ID, ChannelAccount
 from core.observability.logging import get_logger
 from core.tenancy.context import ActorType, TenantContext
@@ -42,6 +42,9 @@ REFUSABLE = ("22023", "22P05")  # el rechazo de la propia función y un carácte
 UNKNOWN_AFTER = 3  # intentos tras los que un estado sin mensaje se cierra como `IGNORED`
 WAKE_EVERY = 1.0  # segundos entre dos avisos de un mismo proceso: el resto lo recoge el barrido
 _last_wake = 0.0
+# F7-13f (ADR-032 §3): sin procesador hasta F7-13g…j; esperan (`NO_PROCESSOR`) sin vaciarse.
+COEXISTENCE = ("echo", "history", "history_declined", "contact_sync")
+PARENT_MAX = 100  # cuentas por WABA; la función devuelve una más para saber si hay más
 _now = time.monotonic  # separado para que una prueba mueva el reloj
 
 
@@ -207,6 +210,13 @@ def resolve(platform: str, number: str) -> tuple[UUID, UUID] | None:
     return (found[0][0], found[0][1]) if found else None
 
 
+def resolve_parent(waba_id: str) -> list[tuple[UUID, UUID]]:
+    """(organización, cuenta) de cada cuenta viva de WhatsApp de ese WABA (F7-13f), sin nada más.
+    El WABA va aparte (`_bound`): nunca en el texto de la sentencia ni en su registro de errores."""
+    sql = "SELECT * FROM public.resolve_channel_accounts_by_parent(%s, %s)"
+    return [(row[0], row[1]) for row in _bound(sql, ["WHATSAPP", waba_id])]
+
+
 def resolve_social(platform: str, external_id: str) -> tuple[UUID, UUID] | None:
     """(organización, cuenta) de la cuenta viva de Instagram o Messenger de ese `entry.id` firmado
     (ADR-035 §4), o `None`: la organización nunca sale del payload."""
@@ -242,6 +252,8 @@ def route(item: Claimed) -> tuple[str, UUID | None, UUID | None, str | None]:
     cuenta registrada, nunca una del payload; el WABA del evento tiene que ser el de la cuenta."""
     if item.platform != "WHATSAPP":
         return _route_social(item)
+    if item.kind == "account":
+        return _route_account(item)
     if item.phone_number_id is None:
         return "IGNORED", None, None, "NO_NUMBER"  # cuenta y plantillas: F7-10 y F7-11
     found = resolve("WHATSAPP", item.phone_number_id)
@@ -254,6 +266,12 @@ def route(item: Claimed) -> tuple[str, UUID | None, UUID | None, str | None]:
         if account is None or account.external_parent_id != item.waba_id:
             logger.warning("meta.webhook.waba_mismatch", channel_account_id=str(account_id))
             return "IGNORED", None, None, "WABA_MISMATCH"
+        if item.kind in COEXISTENCE:  # nunca escribe mensajes, contactos ni ventanas aquí
+            if account.connection_mode != "COEXISTENCE":
+                logger.warning("meta.webhook.not_coexistence", channel_account_id=str(account_id))
+                return "IGNORED", None, None, "NOT_COEXISTENCE"
+            seen(context, account)
+            return "FAILED", None, None, "NO_PROCESSOR"
         seen(context, account)
         if item.kind == "message" and (reason := inbound.receive(context, account, item.payload)):
             return "IGNORED", organization_id, account_id, reason
@@ -267,6 +285,36 @@ def route(item: Claimed) -> tuple[str, UUID | None, UUID | None, str | None]:
                     return "IGNORED", organization_id, account_id, "UNKNOWN_MESSAGE"
                 return "FAILED", None, None, "MESSAGE_NOT_FOUND"
     return "PROCESSED", organization_id, account_id, None
+
+
+def _route_account(item: Claimed) -> tuple[str, UUID | None, UUID | None, str | None]:
+    """Un `account_update` de la coexistencia (F7-13f): sin número, por el WABA del evento. Solo
+    si el WABA es de una sola organización, y solo sus cuentas vivas en coexistencia de ese WABA,
+    leídas en su tenant; ningún dato del evento elige la organización ni la cuenta."""
+    found = resolve_parent(item.waba_id or "")
+    organizations = {organization for organization, _ in found}
+    # Un WABA en dos organizaciones no debería existir (alerta); más de `PARENT_MAX` cuentas es una
+    # lista truncada: no se sabe si hay otra organización, así que tampoco se elige.
+    if len(organizations) != 1 or len(found) > PARENT_MAX:
+        if organizations:
+            logger.error("meta.webhook.waba_ambiguous", organizations=len(organizations))
+        return "IGNORED", None, None, "WABA_AMBIGUOUS" if organizations else "UNKNOWN_WABA"
+    (organization_id,) = organizations
+    context = TenantContext(organization_id, "webhook", actor_type=ActorType.INTEGRATION)
+    value = item.payload.get("value")
+    event = value.get("event") if isinstance(value, dict) else None
+    with tenant_scope(context):
+        live = ChannelAccount.objects.filter(
+            pk__in=[account for _, account in found], platform="WHATSAPP", deleted_at__isnull=True,
+            external_parent_id=item.waba_id, connection_mode="COEXISTENCE",
+        )  # fmt: skip
+        ids = sorted(live.values_list("pk", flat=True))
+        if not ids:
+            logger.warning("meta.webhook.not_coexistence", channel_account_id=str(found[0][1]))
+            return "IGNORED", None, None, "NOT_COEXISTENCE"
+        for account_id in ids:
+            accounts.app_event(context, channel_account_id=account_id, event=str(event))
+    return "PROCESSED", organization_id, ids[0], None
 
 
 def _route_social(item: Claimed) -> tuple[str, UUID | None, UUID | None, str | None]:

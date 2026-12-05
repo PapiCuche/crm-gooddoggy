@@ -292,6 +292,22 @@ Al construir el simulador ([#740](https://github.com/PapiCuche/crm-gooddoggy/iss
 | `smb_message_echoes` | Sin ejemplo propio de `image`, `video` ni `document`; el único objeto de medio es el del ejemplo de `edit` (`edit.message` con `context`, `type` e `image`) [S6] | F7-13h |
 | Versión de las fixtures | Los ejemplos usan `v27.0` [S5] y `v21.0` [S4]; las fixtures siguen en `v23.0` (D-F7-08) | Revisión de versión |
 
+## Propuesta de revisión de §3/§10 pendiente de decisión del propietario (F7-13f, 2026-12-05)
+
+**No es una decisión tomada.** Al construir el webhook ([#743](https://github.com/PapiCuche/crm-gooddoggy/issues/743)) el enrutado de `account_update` que escribe §3 no se puede aplicar tal cual (ver «Notas de verificación de F7-13c»): los eventos de socio no traen `phone_number` y su `entry.id` es una cartera del socio, no el WABA; `ACCOUNT_OFFBOARDED` y `ACCOUNT_RECONNECTED` traen solo `event`. Lo que el código hace hoy, contra el simulador y sin cuentas en coexistencia en producción (`META_COEXISTENCE_ENABLED` apagado), y lo que se propone aprobar antes de F7-13k ([#748](https://github.com/PapiCuche/crm-gooddoggy/issues/748)):
+
+| Texto aceptado | Propuesta (implementada en F7-13f) |
+| --- | --- |
+| §3: «el número visible del evento filtra sus cuentas» | Sin filtro por número (no viene): el evento alcanza a **todas** las cuentas vivas en coexistencia de ese WABA en la única organización que lo tiene, y cada una se confirma por separado con la Graph API |
+| §3/§10: cruce `entry.id == external_parent_id` para todos los campos nuevos | En `account_update`, el WABA es `waba_info.waba_id`. Un `PARTNER_*` sin `waba_info` se descarta: su `entry.id` **nunca** enruta. Solo `ACCOUNT_OFFBOARDED` y `ACCOUNT_RECONNECTED` usan `entry.id` (SIN CONFIRMAR que sea el WABA) |
+| §3: `resolve_channel_accounts_by_parent` con «solo cuentas vivas» | Devuelve las vivas de WhatsApp de cualquier modo, hasta 101 (más de 100 se trata como ambiguo, nunca se trunca en silencio): así un WABA que esté en dos organizaciones (también `CLOUD_API` en una y `COEXISTENCE` en otra, el hueco de [#1324](https://github.com/PapiCuche/crm-gooddoggy/issues/1324)) queda `IGNORED` (`WABA_AMBIGUOUS`) y alerta |
+| §3: clave `wa:contact:{user_id}:{action}:{timestamp}` | `wa:contact:{phone_number_id}:{sha256(user_id)[:32]}:{action}:{timestamp}`: §10 prohíbe el BSUID fuera del payload (la clave sale en el listado de la ingesta) y, como en ADR-040, la clave es por cuenta. El resumen sin sal es deuda: pasar a un HMAC con clave |
+| §3: clave de `account_update` `wa:account_update:{sha256[:32]}` «como hoy» | `wa:account_update:{waba}:{entry.time}:{sha256[:32]}` (el WABA del enrutado; `entry.time` entero acotado, `0` si falta). Como hoy, la unicidad de la clave es global y dura 90 días: `ACCOUNT_OFFBOARDED` y `ACCOUNT_RECONNECTED` solo traen `{"event": …}`, así que el evento de otra organización, o un segundo `PARTNER_REMOVED` del mismo WABA tras volver, se perdía como duplicado (revisión independiente de #1341) |
+| §3: clave del rechazo del historial `wa:history:{phone_number_id}:declined` | `…:declined:{entry.time}`: un segundo rechazo no se pierde |
+| §3: «se encola una comprobación de salud» | La comprobación de salud de esa cuenta, encolada por el outbox, lee también `is_on_biz_app` mientras la cuenta está en `APP_DISCONNECTED`; `DISCONNECTED` confirmado deja la cuenta viva y con su credencial (un `ACCOUNT_RECONNECTED` confirmado la devuelve). Una cuenta `PENDING` no se degrada (no podría volver) |
+
+Lo que no cambia: el tenant sale solo de las funciones de enrutado, nada se desconecta sin la confirmación de la Graph API, y el desregistro nunca se llama. Si el propietario rechaza la propuesta, `account_update` se desactiva antes de F7-13k.
+
 ## Alternatives considered
 
 | Alternativa | Por qué se descarta |

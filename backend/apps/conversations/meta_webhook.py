@@ -35,6 +35,13 @@ borrado `…:del:<cuenta>:<mid>`, `fb:read:<page>:<psid>:<watermark>`, `fb:deliv
 `…:other:<cuenta>:<resumen>`. Dos cuentas conectadas que se escriben reciben el mismo `mid` (eco en
 una, entrante en la otra) y cada una guarda el suyo. Las URL de las historias se quitan **antes** de
 guardar: Meta prohíbe guardar esa media.
+
+La coexistencia con la app WhatsApp Business (F7-13f, ADR-032 §3): un ítem por eco
+(`wa:echo:<id>`), por trozo de historial (`wa:history:<número>:<fase>:<orden>:<resumen>`, o
+`…:declined:<entry.time>`), por contacto y acción (`wa:contact:<número>:<resumen del BSUID>:
+<acción>:<hora>`) y por evento de cuenta (`account`, con el WABA de `waba_info`:
+`wa:account_update:<WABA>:<entry.time>:<resumen>`). Los demás `account_update` siguen como
+`other`, con su clave de siempre.
 """
 
 import hashlib
@@ -73,6 +80,10 @@ ID_MAX, TEXT_MAX, KEY_PART_MAX = 200, 8192, 300
 # + 1 + 15 = 159. Sin tope, un entero enorme rompería el CHECK de la clave y con él todo el lote.
 WATERMARK_MAX = 10**15
 PROFILE_NAME_MAX = 200  # el nombre de perfil que viaja en el ítem; `inbound` lo recorta a 100
+COEXISTENCE = ("smb_message_echoes", "history", "smb_app_state_sync")  # F7-13f, ADR-032 §3
+ACCOUNT_EVENTS = ("PARTNER_ADDED", "PARTNER_REMOVED", "ACCOUNT_OFFBOARDED", "ACCOUNT_RECONNECTED")
+CHUNK_MAX = 10**6  # `chunk_order`: un entero acotado, que cabe en la clave
+TIME_MAX = 10**13  # `entry.time` en la clave: segundos (o milisegundos), acotado
 
 
 class Invalid(Exception):  # noqa: N818 — un cuerpo firmado que no es lo que Meta envía
@@ -96,7 +107,7 @@ class Overflow(Exception):  # noqa: N818 — un lote firmado de un tamaño absur
 class Item:
     """Un ítem lógico del evento: lo que F7-03b guardará en una fila. `key` deduplica."""
 
-    kind: str  # `message`, `status` u `other`
+    kind: str  # `message`, `status`, `other` y los de la coexistencia (`echo`, `history`…)
     key: str
     waba_id: str | None  # solo WhatsApp
     phone_number_id: str | None
@@ -204,7 +215,95 @@ def _sender(message: dict[str, Any], contacts: Any, names: dict[Any, str]) -> No
         message["profile_name"] = profile  # el nombre de perfil va por `wa_id`
 
 
-def _change(waba: str, change: Any, rejected: list[str]) -> list[Item]:
+def _parent(waba: str, value: dict[str, Any]) -> str:
+    """El WABA de un evento de cuenta de la coexistencia: `waba_info.waba_id`. Un `PARTNER_*` lo
+    trae siempre y su `entry.id` es una cartera del socio, no un WABA ([S9]): sin él se descarta y
+    nunca se enruta por `entry.id`. `ACCOUNT_OFFBOARDED` y `ACCOUNT_RECONNECTED` traen solo
+    `event`: su `entry.id` (SIN CONFIRMAR que sea el WABA; lo confirma la Graph API)."""
+    info = value.get("waba_info")
+    found = info.get("waba_id") if isinstance(info, dict) else None
+    if found is None and not value["event"].startswith("PARTNER_"):
+        return waba
+    if not isinstance(found, str) or not ID.fullmatch(found):
+        raise Invalid("waba_info")
+    return found
+
+
+def _at(value: Any) -> int:
+    """`entry.time` para la clave de un evento de cuenta o de un rechazo del historial: dos eventos
+    iguales en otro momento son dos ítems. Sin él, `0` (la clave de siempre, por contenido)."""
+    if value is None:
+        return 0
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value < TIME_MAX:
+        raise Invalid("time")
+    return value
+
+
+def _bounded(value: Any, high: int) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= high:
+        raise Invalid("history")
+    return value
+
+
+def _echo(waba: str, number: str, echo: dict[str, Any], at: Any) -> Item:
+    _text(echo.get("type"), 32)
+    return Item("echo", f"wa:echo:{_quote(_mid(echo.get('id')), ID_MAX)}", waba, number, echo)
+
+
+def _chunk(waba: str, number: str, chunk: dict[str, Any], at: Any) -> Item:
+    """Un trozo de historial, entero (puede traer miles de mensajes: lo valida F7-13j), o el
+    rechazo del negocio a compartirlo (`errors` sin `metadata`, el `2593109`)."""
+    if "metadata" not in chunk and isinstance(chunk.get("errors"), list):
+        key = f"wa:history:{number}:declined:{_at(at)}"  # un segundo rechazo no se pierde
+        return Item("history_declined", key, waba, number, chunk)
+    meta = chunk.get("metadata")
+    if not isinstance(meta, dict) or not isinstance(chunk.get("threads"), list):
+        raise Invalid("history")
+    phase, order = _bounded(meta.get("phase"), 2), _bounded(meta.get("chunk_order"), CHUNK_MAX)
+    _bounded(meta.get("progress"), 100)
+    digest = hashlib.sha256(json.dumps(chunk, sort_keys=True).encode()).hexdigest()[:32]
+    return Item("history", f"wa:history:{number}:{phase}:{order}:{digest}", waba, number, chunk)
+
+
+def _contact(waba: str, number: str, row: dict[str, Any], at: Any) -> Item:
+    """Un contacto de la libreta y su acción. El BSUID va resumido en la clave: es un dato
+    personal y la clave sale en el listado de la ingesta (ADR-032 §10)."""
+    person, meta, action = row.get("contact"), row.get("metadata"), row.get("action")
+    user = person.get("user_id") if isinstance(person, dict) else None
+    when = meta.get("timestamp") if isinstance(meta, dict) else None
+    if row.get("type") != "contact" or action not in ("add", "remove"):
+        raise Invalid("contact")
+    if not isinstance(user, str) or not user or not re.fullmatch(r"[0-9]{1,12}", str(when)):
+        raise Invalid("contact")
+    who = hashlib.sha256(user.encode("utf-8", "surrogatepass")).hexdigest()[:32]
+    key = f"wa:contact:{number}:{who}:{action}:{when}"  # por número (ADR-040)
+    return Item("contact_sync", key, waba, number, row)
+
+
+def _coexistence(
+    field: str, waba: str, number: str, value: dict[str, Any], rejected: list[str], at: Any
+) -> list[Item]:
+    """Los ítems de un campo de la coexistencia (ADR-032 §3): uno por eco, por trozo de historial
+    y por contacto y acción. Un ítem que no vale se descarta solo."""
+    name, build = {"smb_message_echoes": ("message_echoes", _echo), "history": ("history", _chunk),
+                   "smb_app_state_sync": ("state_sync", _contact)}[field]  # fmt: skip
+    rows = value.get(name)
+    if not isinstance(rows, list):  # también el contenido de un medio del historial (D-COEX-10)
+        raise Invalid(name)
+    if len(rows) > MAX_ROWS:
+        raise Overflow(name)
+    items: list[Item] = []
+    for row in rows:
+        try:
+            if not isinstance(row, dict):
+                raise Invalid(name)
+            items.append(build(waba, number, row, at))
+        except Invalid as error:
+            rejected.append(error.reason)
+    return items
+
+
+def _change(waba: str, change: Any, rejected: list[str], at: Any = None) -> list[Item]:
     """Los ítems de un cambio. Un ítem que no vale se descarta solo (`rejected`): un cliente no
     puede envenenar el lote de otros. Lo que invalida el cambio entero lanza `Invalid`."""
     field, value = (
@@ -212,13 +311,19 @@ def _change(waba: str, change: Any, rejected: list[str]) -> list[Item]:
     )
     if not isinstance(field, str) or not FIELD.fullmatch(field) or not isinstance(value, dict):
         raise Invalid("change")
-    if field != "messages":  # cuenta, plantillas…: F7-10 y F7-11; llegan con el WABA y sin número
+    if field not in ("messages", *COEXISTENCE):  # plantillas…: F7-10 y F7-11; WABA y sin número
         digest = hashlib.sha256(json.dumps(change, sort_keys=True).encode()).hexdigest()
+        if field == "account_update" and value.get("event") in ACCOUNT_EVENTS:
+            parent = _parent(waba, value)  # el WABA y la hora en la clave: sin ellos, el mismo
+            key = f"wa:{field}:{parent}:{_at(at)}:{digest[:32]}"  # evento de otro WABA se perdía
+            return [Item("account", key, parent, None, change)]
         return [Item("other", f"wa:{field}:{digest[:32]}", waba, None, change)]
     metadata = value.get("metadata")
     number = metadata.get("phone_number_id") if isinstance(metadata, dict) else None
     if not isinstance(number, str) or not ID.fullmatch(number):
         raise Invalid("phone_number_id")
+    if field in COEXISTENCE:
+        return _coexistence(field, waba, number, value, rejected, at)
     items: list[Item] = []
     names = _profiles(value.get("contacts"))
     for name, build in (("messages", _message), ("statuses", _status)):
@@ -349,7 +454,7 @@ def parse(body: bytes) -> Parsed:
                 raise Overflow("changes")
             for change in changes:
                 try:
-                    items += _change(waba, change, rejected)
+                    items += _change(waba, change, rejected, entry.get("time"))
                 except Invalid as error:
                     rejected.append(error.reason)
         except Invalid as error:

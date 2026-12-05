@@ -22,6 +22,7 @@ from django.db import connection
 from django.db.models import Q
 from django.utils import timezone
 
+from apps.access.selectors import holders
 from apps.conversations import (
     accounts,
     commands,
@@ -43,9 +44,9 @@ from apps.conversations.channels import (
     UnknownPlatform,
     adapter_for,
 )
-from apps.conversations.models import Credential, Message
+from apps.conversations.models import ChannelAccount, Credential, Message
 from apps.organizations.models import Organization
-from core import sealed
+from core import mail, sealed
 from core.observability.logging import get_logger
 from core.outbox import subscribe
 from core.outbox.models import OutboxEvent
@@ -429,13 +430,15 @@ def check_account(organization_id: UUID, account_id: UUID) -> str:
         target = accounts.health_target(ctx, channel_account_id=account_id)
     if target is None:
         return "SKIPPED"
-    platform, parent, number, credential = target
+    platform, parent, number, credential, app = target
     whatsapp, result = platform == "WHATSAPP", "OK"
     try:
         token = credentials.open_token(credential)
         try:
             if whatsapp:
                 seen = graph.phone_number(token, parent, number)
+                if app:  # F7-13f: ¿sigue el número en la coexistencia? (ADR-032 §3)
+                    graph.business_app(token, number)
             else:
                 subscribed = graph.subscription(token, parent)
         finally:
@@ -449,6 +452,13 @@ def check_account(organization_id: UUID, account_id: UUID) -> str:
             return "UNAVAILABLE"
         return _reject(ctx, account_id, credential)
     except graph.GraphRejected as error:  # el token ya no abre ese número (o esa página: un 190)
+        if app:  # Meta confirma la desconexión desde el teléfono
+            with tenant_scope(ctx):
+                gone = accounts.app_gone(ctx, channel_account_id=account_id,
+                                         credential_id=credential.pk)  # fmt: skip
+            if gone:
+                _tell_app_gone(ctx, account_id)
+            return "APP_GONE"
         if whatsapp or isinstance(error, graph.TokenRejected):
             return _reject(ctx, account_id, credential)
         subscribed, result = None, "KEPT"
@@ -464,9 +474,64 @@ def check_account(organization_id: UUID, account_id: UUID) -> str:
     with tenant_scope(ctx):
         accounts.apply_health(  # solo si la credencial comprobada sigue siendo la suya (F7b-20)
             ctx, channel_account_id=account_id, credential_id=credential.pk,
-            quality=seen["quality_rating"], tier=seen["messaging_limit_tier"],
+            quality=seen["quality_rating"], tier=seen["messaging_limit_tier"], app=app,
         )  # fmt: skip
     return "OK"
+
+
+APP_EVENTS = ("channel_account.app_disconnected", "channel_account.app_reconnecting")
+APP_SUBJECT = "Un número de WhatsApp del CRM se desconectó desde el teléfono"
+APP_BODY = (
+    "Hola:\n\nLa cuenta de WhatsApp «{account}» se desconectó desde la app WhatsApp Business del "
+    "teléfono y Meta lo confirmó. El CRM ya no recibe ni envía mensajes por ella hasta que se "
+    "vuelva a conectar.\n\n{link}\n\nRecibes este correo porque gestionas los canales de esta "
+    "organización.\n"
+)
+
+
+def _tell_app_gone(ctx: TenantContext, account_id: UUID) -> None:
+    """La alerta de operaciones (solo ids) y el correo a quien tiene `channels.manage`."""
+    logger.error("channel.alert.app_disconnected", organization_id=str(ctx.organization_id),
+                 channel_account_id=str(account_id))  # fmt: skip
+    with tenant_scope(ctx):
+        name = ChannelAccount.objects.filter(pk=account_id).values_list("name", flat=True).first()
+        slug = Organization.objects.filter(pk=ctx.organization_id).values_list("slug", flat=True)
+        to = [email for _, email in holders(ctx, "channels.manage") if mail.deliverable(email)]
+        link = settings.APP_ORIGIN + expiry.LINK_PATH.format(slug=slug.first())
+    if not settings.APP_ORIGIN or not mail.configured():
+        return
+    body = APP_BODY.format(account=name, link=link)
+    for address in to:
+        try:
+            mail.send(
+                mail.Message(to=address, subject=APP_SUBJECT, body=body, purpose="channel_app")
+            )
+        except mail.MailError, ValueError:  # solo el tipo; los demás siguen
+            logger.warning("channel.app_mail_failed", channel_account_id=str(account_id))
+
+
+@subscribe(*APP_EVENTS)
+@tenant_task(name="conversations.app_event", bind=True, ignore_result=True, acks_late=True)
+def app_event(task: Any, event_id: str) -> None:
+    """Handler del outbox (F7-13f): un `account_update` de la coexistencia pide confirmar con la
+    Graph API el estado de esa cuenta; encola `confirm_app`, fuera de esta transacción."""
+    event = OutboxEvent.objects.filter(id=event_id, event_type__in=APP_EVENTS).first()
+    if event is not None:
+        ids = {"account_id": str(event.aggregate_id),
+               "organization_id": str(require().organization_id)}  # fmt: skip
+        confirm_app.apply_async(kwargs=ids)
+
+
+@platform_task(name="conversations.confirm_app", bind=True, ignore_result=True, acks_late=True)
+def confirm_app(task: Any, account_id: str, organization_id: str) -> None:
+    """La comprobación de salud de esa cuenta (`check_account`, que con `APP_DISCONNECTED` lee
+    también la app), con reintentos acotados si Meta no contesta; después, la de cada intervalo."""
+    outcome = check_account(UUID(organization_id), UUID(account_id))
+    retries = task.request.retries
+    if outcome == "UNAVAILABLE" and retries < MAX_RETRIES:
+        countdown = min(BACKOFF_SECONDS * 2**retries, BACKOFF_MAX)
+        raise task.retry(countdown=countdown, max_retries=MAX_RETRIES)
+    logger.info("channel.app_confirmed", channel_account_id=account_id, outcome=outcome)
 
 
 @platform_task(name="conversations.healthcheck_accounts", ignore_result=True)
