@@ -10,6 +10,8 @@
 # root 0755/0644, se tiene durante cada llamada a docker, bloquea sin esperar y falla cerrado.
 # F1-20e2: la marca de parada cd-halted (HALT_ON: el vigilante la pone durante esa llamada a docker), en
 # cada punto de parada; la deja cada fallo desde el pull y solo la quita --resume.
+# F7b-TT-D3: el antivirus arranca antes y aparte, fuera del --wait de la puerta; roto (FAIL_AV), el
+# despliegue sigue bueno, sin vuelta atrás, con un AVISO.
 # Uso: bash infra/prod/test-deploy.sh
 set -euo pipefail
 src=$(cd "$(dirname "$0")" && pwd)
@@ -41,6 +43,9 @@ fails() { [ -n "$release" ] && case $1 in *"$release"*) true ;; *) false ;; esac
 case "${args[*]}" in
   "up -d --no-recreate --wait --wait-timeout 5 postgres redis") if fails "$FAIL_STORES"; then exit 1; fi ;;
   "run --rm --no-deps migrate") if fails "$FAIL_RUN"; then exit 1; fi ;;
+  "config --services") printf '%s\n' postgres backend clamd clamd-relay freshclam proxy ;;
+  "up -d clamd clamd-relay freshclam" | "up -d --wait --wait-timeout 7 clamd clamd-relay freshclam")
+    if fails "$FAIL_AV"; then exit 1; fi ;;
   "exec -T backend python"*) if fails "$FAIL_READY"; then exit 1; fi ;;
   "pull --quiet") if [ -n "$KILL_ON_PULL" ]; then kill -"$KILL_ON_PULL" "$PPID"; fi ;;
   "up -d --wait --wait-timeout"*) if fails "$KILL_ON_UP"; then kill -TERM "$PPID"; fi ;;
@@ -93,10 +98,10 @@ release a > "$work/a.env"
 release b > "$work/b.env"
 release c > "$work/c.env"
 
-export CALLS="$work/calls" CRM_ENV_DIR="$work/etc" CRM_DEPLOY_DIR="$work/state" CRM_HEALTH_TIMEOUT=5
+export CALLS="$work/calls" CRM_ENV_DIR="$work/etc" CRM_DEPLOY_DIR="$work/state" CRM_HEALTH_TIMEOUT=5 CRM_AV_TIMEOUT=7
 export CRM_HOST_LOCK_DIR="$work/host" # no existe: el primer despliegue lo crea
 export PATH="$work/bin:$PATH" FAIL_RUN="" FAIL_READY="" FAIL_DUMP="" FAIL_SMOKE="" FAIL_ENTRY=0 KILL_ON_PULL="" KILL_ON_UP=""
-export FAIL_STORES="" HALT_ON=""
+export FAIL_STORES="" HALT_ON="" FAIL_AV=""
 deploy() {
   : > "$CALLS"
   if "$work/infra/prod/deploy.sh" "$@" > "$work/out" 2>&1; then rc=0; else rc=$?; fi
@@ -196,8 +201,13 @@ state a "" "tras a"
 if grep -q '^backup' "$CALLS"; then fail "volcado sin versión previa"; fi
 events=$(grep -oE '^a (pull --quiet|up -d --no-recreate --wait --wait-timeout 5 postgres redis|run --rm --no-deps migrate|up -d --wait --wait-timeout|exec -T backend)|^smoke|^curl .*/login$' "$CALLS" |
   sed 's/^curl .*/curl/' | tr '\n' '|')
-[ "$events" = "a pull --quiet|a up -d --no-recreate --wait --wait-timeout 5 postgres redis|a run --rm --no-deps migrate|a up -d --wait --wait-timeout|a exec -T backend|smoke|curl|" ] ||
+[ "$events" = "a pull --quiet|a up -d --no-recreate --wait --wait-timeout 5 postgres redis|a run --rm --no-deps migrate|a up -d --wait --wait-timeout|a exec -T backend|smoke|curl|a up -d --wait --wait-timeout|" ] ||
   fail "orden: $events"
+# F7b-TT-D3: el antivirus antes, sin --wait; la puerta espera a todo lo demás y no a él; su veredicto, al final.
+ups=$(grep -E '^a (up -d (clamd|--wait)|config --services)' "$CALLS" | tr '\n' '|')
+[ "$ups" = "a up -d clamd clamd-relay freshclam|a config --services|a up -d --wait --wait-timeout 5 --remove-orphans postgres backend proxy|a up -d --wait --wait-timeout 7 clamd clamd-relay freshclam|" ] ||
+  fail "antivirus fuera de la puerta: $ups"
+expect "antivirus sano"
 
 # F1-20f: el primer despliegue creó el lock común: directorio 0755 y archivo 0644 vacío, que se quedan.
 mode() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
@@ -266,8 +276,12 @@ echo "ok   lock común: se crea, bloquea sin esperar y falla cerrado"
 
 # Segundo despliegue (postgres parado: el docker falso no lo da por arrancado): postgres y redis de a,
 # después backup.sh predeploy de a y después migrate. Siguen en a hasta `up`.
-deploy "$work/b.env"
-[ "$rc" = 0 ] || fail "despliegue de b"
+# Con el antivirus roto (no arranca ni está sano): el despliegue es bueno, sin vuelta atrás, con AVISO.
+FAIL_AV=b deploy "$work/b.env"
+[ "$rc" = 0 ] || fail "despliegue de b con el antivirus roto: exit $rc"
+expect "AVISO: el antivirus no arranca"
+expect "AVISO: el antivirus no está sano en 7s"
+if grep -q ROLLBACK "$work/out" || [ -e "$work/state/cd-halted" ]; then fail "el antivirus roto volvió atrás o paró la línea"; fi
 events=$(grep -oE '^a up -d --no-recreate --wait --wait-timeout 5 postgres redis|^backup predeploy a$|^b run --rm --no-deps migrate' "$CALLS" | tr '\n' '|')
 [ "$events" = "a up -d --no-recreate --wait --wait-timeout 5 postgres redis|backup predeploy a|b run --rm --no-deps migrate|" ] ||
   fail "postgres y redis de a, volcado y migrate: $events"

@@ -11,6 +11,10 @@
 #   5. `up -d --wait` del stack y puerta de salud: /health/ready desde dentro, smoke.sh y la página
 #      de entrada por https a través de Caddy. `up` vuelve a lanzar `migrate` (el runtime depende de
 #      él en compose.yaml): ya no queda nada que aplicar y termina en segundos;
+#      El antivirus (clamd, clamd-relay, freshclam; F7b-TT-D3) arranca aparte, antes y sin espera, y
+#      queda FUERA de `--wait` y de la puerta: su primer arranque carga firmas (~1 min) y, si no está
+#      sano, los medios fallan cerrados (F7-15) mientras el resto del CRM sigue. Tras un despliegue
+#      bueno se espera hasta CRM_AV_TIMEOUT y, si no está sano, solo queda un AVISO en deploy.log;
 #   6. si la puerta falla, vuelve sola a los digests de release.env (la versión en marcha) y sale
 #      con error. Nunca deshace migraciones (expandir y contraer, ADR-033 §7).
 # Solo cuando todo pasa, release.env pasa a release.env.previous y el nuevo a release.env.
@@ -30,6 +34,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 env_dir=${CRM_ENV_DIR:-/etc/crm}
 state=${CRM_DEPLOY_DIR:-/var/lib/crm-deploy}
 health_timeout=${CRM_HEALTH_TIMEOUT:-180}
+av_timeout=${CRM_AV_TIMEOUT:-300}
+av="clamd clamd-relay freshclam" # el antivirus (F7b-TT-D3): fuera de la puerta de salud
 current="$env_dir/release.env"
 previous="$env_dir/release.env.previous"
 next="$env_dir/release.env.next"
@@ -164,8 +170,26 @@ except Exception:
   log "entrada $origin/login 200"
 }
 
+# Primero el antivirus, sin esperar y sin fallar; después el resto del stack con --wait. Nombrar los
+# servicios deja fuera del --wait al antivirus; --remove-orphans no lo quita (está en compose.yaml).
 start() {
-  compose "$1" up -d --wait --wait-timeout "$health_timeout" --remove-orphans
+  local core
+  # shellcheck disable=SC2086 # un servicio por palabra
+  compose "$1" up -d $av || log "AVISO: el antivirus no arranca (sigue el despliegue; los medios fallan cerrados)"
+  core=$(compose "$1" config --services | grep -vxF -e clamd -e clamd-relay -e freshclam) && [ -n "$core" ] ||
+    { log "no se pueden leer los servicios de compose"; return 1; }
+  # shellcheck disable=SC2086
+  compose "$1" up -d --wait --wait-timeout "$health_timeout" --remove-orphans $core
+}
+
+# Tras un despliegue bueno: el veredicto del antivirus, solo para el registro (nunca vuelve atrás).
+av_health() {
+  # shellcheck disable=SC2086
+  if compose "$1" up -d --wait --wait-timeout "$av_timeout" $av; then
+    log "antivirus sano (clamd, clamd-relay, freshclam)"
+  else
+    log "AVISO: el antivirus no está sano en ${av_timeout}s: ningún medio se abre ni se envía hasta que lo esté. Runbook production-first-boot.md, «Antivirus»"
+  fi
 }
 
 # `finished` justo antes de cada salida: una señal durante la vuelta atrás deja el lock.
@@ -295,6 +319,7 @@ main() {
     finished=1
     if [ -z "$watch" ]; then mark "ROLLBACK manual a $current"; fi
     log "DESPLIEGUE OK: $current"
+    av_health "$current"
     return
   fi
   log "la puerta de salud falló con el release nuevo"

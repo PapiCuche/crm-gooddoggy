@@ -5,6 +5,8 @@ Producción en un servidor Linux con Docker Compose, según [ADR-033](../../docs
 | Archivo | Qué es |
 | --- | --- |
 | `compose.yaml` | Los servicios de ADR-033 §3, sin Garage, Mailpit ni `build:`. Usa imágenes por digest y límites de memoria, y rota los logs |
+| `clamav/clamd.conf` | La configuración de clamd de producción (F7b-TT-D3): la del stack local con `ConcurrentDatabaseReload no` (abajo, «Antivirus») |
+| `av-check.py` | Comprueba, en el `compose config` de cada modo, el aislamiento del antivirus y sus healthchecks. Lo llama `validate.sh` |
 | `compose.shared.yaml` | Variante de servidor compartido (ADR-046), encima de `compose.yaml`: el `proxy` no publica puertos, monta `Caddyfile.shared` y entra en la red externa `ingress` |
 | `Caddyfile.shared` | El proxy interno del modo compartido: HTTP en `:80`, sin ACME, IP del cliente solo del borde público por su IP fija; mismas rutas y topes que `Caddyfile` (`validate.sh`) |
 | `host-mode.sh` | Qué archivos de Compose usa este servidor, según `/etc/crm/host-mode` (`dedicated` o `shared`). Lo leen `deploy.sh`, `smoke.sh` y `backup/`. Prueba: `test-host-mode.sh` |
@@ -32,6 +34,7 @@ Cada sección de la plantilla es un archivo en `CRM_ENV_DIR` (`/etc/crm` por omi
 - Solo `proxy` tiene `ports:`, y publica 80/tcp y 443/tcp en IPv4 (ADR-033 §4.4). HTTP/3 está apagado. PostgreSQL y Redis están en la red `data` (`internal: true`), y ni el proxy ni el frontend entran en ella.
 - Docker escribe sus propias reglas de iptables para los puertos publicados y se salta `ufw`. Por eso la regla es «nada publica salvo el proxy», no «`ufw` lo cierra». Si hace falta filtrar el tráfico que llega a los contenedores, va en la cadena `DOCKER-USER`, no en `ufw`. El cortafuegos del proveedor es la primera capa.
 - `postgres/pg_hba.conf` rechaza al superusuario por red: solo entra por el socket local. `smoke.sh` lo comprueba.
+- El antivirus (F7b-TT-D3) tiene sus propias redes: `av` y `av-client`, internas, y `av-egress`, solo para `freshclam` (abajo, «Antivirus»).
 - El backend confía en `X-Forwarded-For` solo si viene de la IP fija del proxy (`STACK_PROXY_IP`, la misma expresión en `FORWARDED_ALLOW_IPS`). Caddy no confía en el que manda el cliente.
 
 ## Webhooks y registros
@@ -108,8 +111,9 @@ sudo infra/prod/deploy.sh /root/release-<SHA>.env
 | 1. Valida el release y hace `pull` de los cinco digests | Sale. No se ha tocado nada |
 | 2. Arranca `postgres` y `redis` con los digests **en marcha**, también si estaban parados, sin recrearlos (`--no-recreate`: un cambio de `compose.yaml` no reinicia la base antes del volcado). Después, el volcado previo de la versión en marcha con `backup/backup.sh predeploy`: `pg_dump` como superusuario por el socket, cifrado al vuelo con `age` para las claves de backup y de despliegue, y subido a `db/predeploy/` del destino de los backups, donde caduca a los 7 días. No queda en el servidor. En el primer despliegue no hay nada que volcar. Nunca se migra sin volcado | Sale. El runtime no se ha tocado |
 | 3. Job `migrate` como `crm_migrator`, contra `postgres` y `redis` con los digests **en marcha** (solo el primer despliegue los arranca con los nuevos) | Sale. El runtime anterior sigue en marcha y `release.env` no cambia |
-| 4. `up -d --wait` del stack: aquí cambian todos los digests, también los de `postgres` y `redis`. `up` vuelve a lanzar `migrate`, porque el runtime depende de él en `compose.yaml` (así un `up` a mano nunca arranca sin migrar). Ya no queda nada que aplicar: termina en segundos | Vuelta atrás automática |
+| 4. Arranca el antivirus (`clamd`, `clamd-relay`, `freshclam`) **sin esperar**: si no arranca, solo un `AVISO`. Después, `up -d --wait` del resto del stack, con los servicios por nombre, así que el antivirus queda fuera de la espera. Aquí aquí cambian todos los digests, también los de `postgres` y `redis`. `up` vuelve a lanzar `migrate`, porque el runtime depende de él en `compose.yaml` (así un `up` a mano nunca arranca sin migrar). Ya no queda nada que aplicar: termina en segundos | Vuelta atrás automática |
 | 5. Puerta de salud: `/health/ready` 200 desde dentro del backend (hasta `CRM_HEALTH_TIMEOUT`, 180 s), `smoke.sh https://crm.<DOMINIO>` y `https://crm.<DOMINIO>/login` 200 a través de Caddy | Vuelta atrás automática |
+| 6. Tras `DESPLIEGUE OK`, espera al antivirus hasta `CRM_AV_TIMEOUT` (300 s) y anota `antivirus sano` o un `AVISO` | Nada: el despliegue ya es bueno. Sin antivirus, los medios fallan cerrados (abajo, «Antivirus») |
 
 Si todo pasa, `release.env` pasa a `release.env.previous` y el nuevo queda como `release.env`. Repetir el mismo release es seguro: no pierde la versión anterior. El registro está en `/var/lib/crm-deploy/deploy.log`: fechas, pasos, digests y el commit de `infra/prod`, nunca valores de los archivos de entorno.
 
@@ -127,6 +131,19 @@ Si todo pasa, `release.env` pasa a `release.env.previous` y el nuevo queda como 
     1. `restore.sh --object db/predeploy/crm-….dump.age --replace-existing-data --roles-env …` con `CRM_RELEASE_ENV=/etc/crm/release.env`.
     2. Después, `sudo infra/prod/deploy.sh /etc/crm/release.env`, que vuelve a desplegar esa misma versión, sin intercambiar archivos. No uses `--rollback` aquí: llevaría producción a una versión aún más vieja.
 - **Un despliegue cortado** (Ctrl-C, `kill`, un reinicio o un error inesperado) no vuelve atrás. Deja `/var/lib/crm-deploy/lock` y `release.env.next`, y lo anota como `INTERRUMPIDO` en `deploy.log`. Mientras estén, ningún despliegue arranca. Mira `deploy.log` y `docker compose ps`, borra los dos y repite el despliegue o haz `--rollback`: los dos son idempotentes. `deploy.sh` ignora `SIGHUP`, pero una terminal cerrada puede cortar igualmente la salida de `docker compose`: por eso, `tmux`.
+
+## Antivirus
+
+F7b-TT-D3 (ADR-008): los mismos servicios que el stack local (F7-15, F7-15c), con sus imágenes fijadas por digest en `compose.yaml` (no van en `release.env`: `deploy.sh` solo admite las cinco imágenes y `REVISION`).
+
+- **`clamd`** solo está en `av`, interna: sin salida a Internet, sin DNS de fuera y sin puertos. Monta el volumen de firmas de **solo lectura** y arranca `clamd --foreground` directamente, sin el `/init` de la imagen (ese hace `chown` del volumen y dejaría el contenedor vivo con clamd caído). Límites: 2 GiB y 1 CPU.
+- **`clamd-relay`** (socat) es el único puente: en `av` y en `av-client`, reenvía a `clamd:3310` y nada más. Sin privilegios y sin escritura.
+- **`backend`** (lo que sube una persona) y **`worker-media`** (lo recibido) son los únicos en `av-client`. `compose.yaml` les fija `CLAMD_ADDRESS=clamd-relay:3310`; no va en `runtime.env`.
+- **`freshclam`** solo está en `av-egress`, su propia salida (nunca `egress`, la de los workers), y es el único que escribe en el volumen. Comprueba cada descarga cargándola (~0,9 GiB durante un momento, una vez al día como mucho). Límite: 1,5 GiB.
+- **Memoria medida** (2026-12-05, local): clamd ~0,95 GiB al cargar y en reposo; freshclam, ~0,9 GiB de pico al comprobar una descarga; el relay, 15 MiB. `ConcurrentDatabaseReload no`: al recargar firmas clamd no carga una segunda copia (el pico sería el doble), y a cambio los escaneos esperan durante la recarga (alrededor de un minuto, una vez al día como mucho).
+- **Ningún servicio depende de ellos, y `deploy.sh` no los espera** (paso 4). Un clamd lento o roto (una descarga mala, memoria) no tumba ni vuelve atrás un despliegue del CRM: sin veredicto, ningún medio recibido se abre (`ERROR` y alerta tras los reintentos) y ningún archivo se envía (503), como define F7-15. Su estado queda en `deploy.log` (paso 6) y `cd-preflight.sh` bloquea el siguiente despliegue automático mientras alguno no esté sano.
+- **Volver a una revisión sin antivirus** (anterior a F7b-TT-D3): su `compose.yaml` no tiene estos servicios, así que `up --remove-orphans` de `deploy.sh` quita sus contenedores y recrea `backend` y `worker-media` fuera de `av-client` (comprobado con Compose 5.5). Quedan el volumen `clamavdata` y las tres redes sin uso, que no molestan. `deploy.sh --rollback` con el mismo checkout no los quita: solo cambia las imágenes del release.
+- Comprobaciones tras desplegar: [production-first-boot.md](../../docs/runbooks/production-first-boot.md), §8.1.
 
 ## Migrate mensual
 
