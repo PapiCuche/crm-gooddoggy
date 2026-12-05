@@ -1,0 +1,10 @@
+From: MAILER-DAEMON@example.com
+Auto-Submitted: auto-replied
+Subject: Undelivered
+Content-Type: multipart/report; report-type=delivery-status; boundary=r
+
+--r
+Content-Type: text/plain
+
+No se pudo entregar.
+--r--
