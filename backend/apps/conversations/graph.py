@@ -10,6 +10,7 @@ import datetime as dt
 import json
 import re
 from typing import Any, NamedTuple
+from urllib.parse import urlencode
 
 from django.conf import settings
 
@@ -43,6 +44,14 @@ class TokenRejected(GraphRejected):
 
 class GraphUnavailable(Exception):
     """No se pudo preguntar a Meta ahora (red, tiempo agotado o error suyo): vale reintentar."""
+
+
+class SignupLost(Exception):  # noqa: N818 — el alta ya no sigue
+    """El código de Embedded Signup no dio un token (F7-13d): vale una vez, no se reintenta."""
+
+
+class NotOnBusinessApp(GraphRejected):
+    """El número no está en la app WhatsApp Business del teléfono (coexistencia, ADR-032 §2)."""
 
 
 def _code(raw: bytes) -> int | None:
@@ -143,11 +152,13 @@ def page(token: str, page_id: str, instagram_id: str | None = None) -> dict[str,
     }
 
 
-def subscribe(token: str, page_id: str) -> None:
-    """Suscribe la app a la página (`POST /<PAGE_ID>/subscribed_apps`) con `SUBSCRIBED_FIELDS`."""
+def subscribe(token: str, page_id: str, fields: str | None = SUBSCRIBED_FIELDS) -> None:
+    """Suscribe la app a la página (`POST /<PAGE_ID>/subscribed_apps`) con `SUBSCRIBED_FIELDS`; o,
+    con `fields=None`, al WABA de WhatsApp (F7-13d, [S4]: sin campos, los de la app)."""
     if not re.fullmatch(META_ID, page_id):
         raise ValueError("identificador de Meta no válido")
-    found = _ask("POST", f"{page_id}/subscribed_apps?subscribed_fields={SUBSCRIBED_FIELDS}", token)
+    query = f"?subscribed_fields={fields}" if fields else ""
+    found = _ask("POST", f"{page_id}/subscribed_apps{query}", token)
     if found.get("success") is not True:
         raise GraphUnavailable
 
@@ -239,3 +250,36 @@ def token_expiry(token: str) -> Expiry | str:
         return Expiry(_moment(data["expires_at"]), _moment(data.get("data_access_expires_at", 0)))
     except Exception:  # noqa: BLE001 — una respuesta que no es la esperada no dice nada
         return "malformed"
+
+
+CODE_FORMAT = r"^[A-Za-z0-9_.-]{8,1024}$"  # el código de Embedded Signup (a confirmar con Meta)
+
+
+def exchange_code(code: str) -> str:
+    """El token de negocio por el código (`GET /oauth/access_token`, [S4]). La URL lleva el
+    `client_secret`: sin reintentos (su aviso lleva la URL) y ningún error lleva la URL ni la
+    respuesta. Lo que no sea un token es `SignupLost`: Meta puede haber gastado el código."""
+    app, secrets = settings.META_APP_ID, settings.META_APP_SECRETS
+    if not (settings.META_ENABLED and re.fullmatch(META_ID, app) and secrets):
+        raise ChannelNotEnabled
+    if not re.fullmatch(CODE_FORMAT, code):
+        raise ValueError("código no válido")
+    query = urlencode({"client_id": app, "client_secret": secrets[0], "code": code})
+    url = f"https://{settings.META_GRAPH_HOST}/{settings.META_GRAPH_VERSION}/oauth/access_token"
+    try:
+        reply = http.request("GET", f"{url}?{query}", retry=False)
+        token = json.loads(reply.data)["access_token"] if reply.status == 200 else None
+    except Exception:  # noqa: BLE001 — el texto de un error puede llevar la URL con el secreto
+        token = None
+    if not isinstance(token, str) or not re.fullmatch(TOKEN_FORMAT, token):
+        raise SignupLost
+    return token
+
+
+def business_app(token: str, phone_number_id: str) -> None:
+    """`NotOnBusinessApp` si el número no está en la coexistencia ([S1])."""
+    if not re.fullmatch(META_ID, phone_number_id):
+        raise ValueError("identificador de Meta no válido")
+    found = _ask("GET", f"{phone_number_id}?fields=is_on_biz_app,platform_type", token)
+    if found.get("is_on_biz_app") is not True or found.get("platform_type") != "CLOUD_API":
+        raise NotOnBusinessApp

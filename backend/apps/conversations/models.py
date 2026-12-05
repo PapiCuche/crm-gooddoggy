@@ -50,8 +50,9 @@ AccountStatus: type[models.TextChoices] = models.TextChoices(  # type: ignore[as
 # entre las apps suscritas de la página de Messenger o Instagram.
 STATUS_DETAILS = (
     "TOKEN_INVALID", "WEBHOOK_NOT_SEEN", "QUALITY_LOW", "LIMIT_REACHED", "DISCONNECTED_BY_ADMIN",
-    "PROVIDER_ERROR", "MESSAGES_ACCESS_OFF", "PAGE_NOT_SUBSCRIBED",
+    "PROVIDER_ERROR", "MESSAGES_ACCESS_OFF", "PAGE_NOT_SUBSCRIBED", "APP_DISCONNECTED",
 )  # fmt: skip
+COEX_WABA_OWNER = "channel_accounts_coex_waba_owner_ex"  # el WABA de una coexistencia: una org
 QUALITY_RATINGS = ("GREEN", "YELLOW", "RED", "UNKNOWN")  # a confirmar con la documentación de Meta
 LIMIT_TIERS = (  # a confirmar con la documentación de Meta
     "TIER_50", "TIER_250", "TIER_1K", "TIER_10K", "TIER_100K", "TIER_UNLIMITED", "TIER_NOT_SET",
@@ -181,6 +182,9 @@ class ChannelAccount(TenantModel):
     # último intento de comprobación que no terminó (la cola de `channel_accounts_health_due`).
     page_subscribed = models.BooleanField(null=True, blank=True)
     health_attempt_at = models.DateTimeField(null=True, blank=True)
+    # F7-13d (ADR-032 §1.2): `CLOUD_API` o `COEXISTENCE`, fijado al conectar (sin `UPDATE`).
+    connection_mode = models.CharField(max_length=16, default="CLOUD_API", db_default="CLOUD_API")
+    coexistence_onboarded_at = models.DateTimeField(null=True, blank=True)
     created_by_user_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -286,6 +290,26 @@ class ChannelAccount(TenantModel):
                 condition=models.Q(page_subscribed__isnull=True)
                 | models.Q(platform__in=["MESSENGER", "INSTAGRAM"]),
                 name="channel_accounts_page_subscribed_ck",
+            ),
+            models.CheckConstraint(  # F7-13d: la coexistencia es solo de WhatsApp, con su alta
+                condition=models.Q(connection_mode="CLOUD_API", coexistence_onboarded_at=None)
+                | models.Q(
+                    connection_mode="COEXISTENCE",
+                    platform="WHATSAPP",
+                    coexistence_onboarded_at__isnull=False,
+                ),
+                name="channel_accounts_mode_ck",
+            ),  # fmt: skip
+            ExclusionConstraint(  # F7-13d: el WABA de una coexistencia, de una sola organización
+                name=COEX_WABA_OWNER,
+                index_type="gist",
+                expressions=[
+                    ("external_parent_id", RangeOperators.EQUAL),
+                    ("organization_id", RangeOperators.NOT_EQUAL),
+                ],
+                condition=models.Q(
+                    deleted_at__isnull=True, platform="WHATSAPP", connection_mode="COEXISTENCE"
+                ),
             ),
         ]
 
