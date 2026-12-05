@@ -199,6 +199,20 @@ def test_the_platform_filter_cuts_what_the_scope_left_and_combines(
     assert len(ids(ana, platform="")) == 6  # vacío: sin filtro
 
 
+def test_a_network_page_is_one_query_on_the_copied_platform_and_no_contacts_exists(
+    networks: SimpleNamespace,
+) -> None:
+    """F6-PERF-01: la red se filtra por `conversations.platform` (su índice), en la misma consulta
+    tras `ScopeFilter`; la vista previa no recorre los contactos con un `EXISTS`."""
+    for who in ("ana", "vera"):  # ORGANIZATION y OWN
+        with CaptureQueriesContext(connection) as seen:
+            ids(signed(getattr(networks, who)), platform="INSTAGRAM")
+        listed = [q["sql"] for q in seen.captured_queries if 'FROM "conversations"' in q["sql"]]
+        assert len(listed) == 1, listed
+        assert '"conversations"."platform" = ' in listed[0] and "EXISTS" not in listed[0]
+        assert '"channel_accounts"."platform" = ' not in listed[0]
+
+
 def test_a_bad_or_repeated_platform_is_a_400_like_the_other_filters(
     networks: SimpleNamespace,
 ) -> None:
