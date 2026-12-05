@@ -241,6 +241,7 @@ def test_giant_and_repeated_headers_are_capped() -> None:
     to = b", ".join(b"u%d@example.com" % i for i in range(3000))
     refs = b" ".join(b"<r%d@example.com>" % i for i in range(500))
     msg = parse(b"Subject: " + b"s" * 2**20 + b"\nTo: " + to + b"\nReferences: " + refs + b"\n\nx")
+    assert len(parse(b"Cc: a@example.com\n" * 50_000 + b"\nx").cc) == 1  # solo las 100 primeras
     assert len(msg.subject) == mime.HEADER_MAX and len(msg.to) == mime.ADDRESSES_MAX
     assert msg.references[0] == "<r400@example.com>" and len(msg.references) == 100
     assert msg.truncated

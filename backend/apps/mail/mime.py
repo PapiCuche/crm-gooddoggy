@@ -127,7 +127,7 @@ def _decoded(value: Any, cap: int = HEADER_MAX) -> str:
 
 
 def _addresses(msg: Message, name: str, out: ParsedMessage) -> tuple[Address, ...]:
-    values = [str(v)[:HEADER_IN_MAX] for v in msg.get_all(name, [])]
+    values = [str(v)[:HEADER_IN_MAX] for v in msg.get_all(name, [])[:ADDRESSES_MAX]]
     seen: dict[str, Address] = {}
     for raw_name, addr in getaddresses(values):
         email = _line(addr, HEADER_MAX).lower()
