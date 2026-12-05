@@ -462,7 +462,7 @@ En modo `approve`, cada ciclo hace esto, en orden. Si un paso falla, no desplieg
 
 **Tiempo de un ciclo** (F1-20e3, revisión de #1254). `crm-cd-agent.service` mata al agente a las 3 h (`TimeoutStartSec=3h`); cortado ahí, no sale el aviso `fallo` y una vuelta atrás seguiría sin nadie que la mire. El peor caso desde el primer `git checkout` suma 9120 s (2 h 32 min): dos checkouts (300 s), cuatro llamadas a `systemctl` (60 s), cuatro avisos (4 URL × 30 s), los dos topes (45 min cada uno), tres veces `TimeoutStopSec` + 60 s (las dos esperas de `systemd-run` y la parada de la vuelta atrás) y la observación (30 min, más la última sonda de 120 s y su pausa de 30 s). El agente solo ejecuta si le quedan eso y 10 min de margen: las comprobaciones previas tienen como mucho 18 min. Si `systemd-run --wait` falla o vence su propio tope, el agente para la unidad (`systemctl stop`) y comprueba con `systemctl is-active` que ya no corre antes de poner la marca y avisar. Si sigue en marcha, lo dice en la marca, deja el vigilante y nunca lanza la vuelta atrás.
 
-Umbrales de la observación: §9 de ADR-048 no los fija, y la decisión 6 solo cubre §7 y §8. Estos son los más conservadores, propuestos para que el propietario los confirme. La tasa de 5xx del log del proxy queda pendiente en [#1241](https://github.com/PapiCuche/crm-gooddoggy/issues/1241) hasta que el propietario apruebe un umbral.
+Umbrales de la observación: §9 de ADR-048 no los fija, y la decisión 6 solo cubre §7 y §8. Estos son los más conservadores, propuestos para que el propietario los confirme. La tasa de 5xx del log del proxy queda pendiente en [#1256](https://github.com/PapiCuche/crm-gooddoggy/issues/1256) hasta que el propietario apruebe un umbral.
 
 **Una parada dentro de `deploy.sh` no es una vuelta atrás del agente.** Si la marca aparece mientras `deploy.sh` está en la puerta de salud, `deploy.sh` la trata como un fallo de la puerta y vuelve a `release.env` por el camino de siempre, **para cualquier clase**, como en la fase 0. Es la vuelta atrás automática que `deploy.sh` ya tenía, no una decisión del agente. La regla del agente no cambia: nunca lanza `--rollback` para un release de clase C (la fase 1 ni siquiera ejecuta C).
 
@@ -546,7 +546,7 @@ Nunca lleva secretos, valores de entorno, logs de la aplicación ni datos de cli
 | `vuelta-atras` | alta | La observación superó el umbral y el agente volvió a la base. Mira qué falló (§11) antes de quitar la marca (§12). |
 | `parada` | alta | La observación superó el umbral y no era seguro volver atrás (por ejemplo, alguien desplegó entre medias). Producción sigue con el release nuevo: el operador decide con el propietario, por el README. |
 
-Pendiente (en [#1241](https://github.com/PapiCuche/crm-gooddoggy/issues/1241)): el resumen semanal y el estado en el registro de despliegues de GitHub.
+Pendiente (en [#1256](https://github.com/PapiCuche/crm-gooddoggy/issues/1256)): el resumen semanal y el estado en el registro de despliegues de GitHub.
 
 ## 15. Ensayo en un entorno seguro (F1-20i)
 
