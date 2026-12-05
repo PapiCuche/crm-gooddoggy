@@ -993,6 +993,7 @@ DROPS = {
     "apps/conversations/migrations/0061_conversation_failed_reply.py",  # F7b-14: ídem
     "apps/conversations/migrations/0064_db_clock_stamps.py",  # F7b-21: ídem
     "apps/conversations/migrations/0066_conversation_awaiting_reply_since.py",  # F11-04: ídem
+    "apps/conversations/migrations/0069_conversation_platform.py",  # F6-PERF-01: ídem
     "apps/automations/migrations/0004_automation_runs_retention.py",  # F11-10: ídem
 }
 
