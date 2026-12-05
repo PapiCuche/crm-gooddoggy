@@ -83,6 +83,8 @@ export * from "./contactsListParams";
 export * from "./contactSourceEnum";
 export * from "./contactTag";
 export * from "./conversation";
+export * from "./conversationAttachmentUrlDisposition";
+export * from "./conversationAttachmentUrlParams";
 export * from "./conversationContact";
 export * from "./conversationDetail";
 export * from "./conversationMessagesListParams";

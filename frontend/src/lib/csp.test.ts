@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { buildCsp, newNonce } from "./csp";
+import { buildCsp, newNonce, storageOrigin } from "./csp";
 
 function directives(csp: string): Record<string, string[]> {
   return Object.fromEntries(
@@ -56,6 +56,55 @@ describe("buildCsp", () => {
       .filter(([, values]) => values.includes("'unsafe-inline'"))
       .map(([name]) => name);
     expect(inline).toEqual(["style-src-attr"]);
+  });
+});
+
+describe("storageOrigin (MEDIA-01)", () => {
+  const TODAY =
+    "default-src 'self'; script-src 'self' 'nonce-abc' 'strict-dynamic'; " +
+    "style-src 'self' 'nonce-abc'; style-src-attr 'unsafe-inline'; " +
+    "img-src 'self' blob: data:; font-src 'self'; connect-src 'self'; object-src 'none'; " +
+    "frame-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+
+  it.each([
+    ["https://media.example.net", "https://media.example.net"],
+    ["https://media.example.net:8443/bucket/x?y=1#z", "https://media.example.net:8443"],
+    ["http://127.0.0.1:3900", "http://127.0.0.1:3900"],
+    ["HTTPS://Media.Example.NET/", "https://media.example.net"],
+  ])("%s da solo su origen", (raw, origin) => {
+    expect(storageOrigin(raw)).toBe(origin);
+  });
+
+  it.each([
+    undefined,
+    "",
+    " ",
+    "*",
+    "media.example.net",
+    "javascript:alert(1)",
+    "data:image/png;base64,AA",
+    "blob:https://media.example.net/x",
+    "ftp://media.example.net",
+    "https://user:pw@media.example.net",
+    "https://media.example.net; script-src *",
+    "https://media.example.net 'unsafe-inline'",
+  ])("%j no es un origen: nada", (raw) => {
+    expect(storageOrigin(raw)).toBeNull();
+  });
+
+  it("vacío o inválido: la política es byte a byte la de hoy", () => {
+    for (const raw of [undefined, "", "*", "ftp://x", "https://a b", "https://x; img-src *"]) {
+      expect(buildCsp("abc", false, storageOrigin(raw))).toBe(TODAY);
+    }
+    expect(buildCsp("abc")).toBe(TODAY);
+  });
+
+  it("con origen, solo img-src gana exactamente ese origen", () => {
+    const origin = storageOrigin("https://media.example.net/crm");
+    const policy = directives(buildCsp("abc", false, origin));
+    expect(policy["img-src"]).toEqual(["'self'", "blob:", "data:", "https://media.example.net"]);
+    const others = Object.entries(policy).filter(([name]) => name !== "img-src");
+    expect(others).toEqual(Object.entries(directives(TODAY)).filter(([n]) => n !== "img-src"));
   });
 });
 

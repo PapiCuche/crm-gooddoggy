@@ -1,11 +1,19 @@
 "use client";
 
 import { useMutation } from "@tanstack/react-query";
-import { Download, Hourglass, ShieldAlert, ShieldEllipsis, TriangleAlert } from "lucide-react";
+import { Download, Hourglass, ShieldAlert, ShieldEllipsis, TriangleAlert, X } from "lucide-react";
 import { useFormatter, useTranslations } from "next-intl";
-import type { ReactNode } from "react";
+import {
+  type ReactNode,
+  type SyntheticEvent,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 
 import { useTenant } from "@/components/app-shell/tenant-context";
+import { useMediaOrigin } from "@/components/inbox/media-origin";
 import { Button } from "@/components/ui/button";
 import { conversationAttachmentUrl } from "@/lib/api/client";
 import type { MessageAttachment } from "@/lib/api/model";
@@ -18,6 +26,15 @@ import type { ApiError } from "@/lib/http";
 // un `src`: el almacén la sirve siempre como `attachment` y se abre una vez, con un enlace temporal, en
 // otra pestaña: si el almacén responde un error (firma caducada, objeto borrado, 5xx) sin
 // `attachment`, el CRM y el borrador no se pierden.
+// MEDIA-01 (D-MEDIA-04): una imagen o un sticker JPEG, PNG o WebP se pinta en la burbuja solo si la
+// CSP admite el almacén (`useMediaOrigin`); si no, sigue «Descargar».
+const INLINE_KINDS = new Set(["IMAGE", "STICKER"]);
+const INLINE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+// Por montaje: la URL y una sola más tras un error de carga (firma caducada). Un adjunto que cae a
+// «Descargar» ya no se vuelve a pedir en línea en esta vista de la página: un 403 o un 404 del
+// almacén nunca repite peticiones a la API.
+const URLS_PER_MOUNT = 2;
+const GAVE_UP = new Set<string>();
 const STATES: Record<string, { icon: ReactNode; text: string }> = {
   PENDING: { icon: <Hourglass aria-hidden />, text: "receiving" },
   DOWNLOADING: { icon: <Hourglass aria-hidden />, text: "receiving" },
@@ -63,16 +80,7 @@ export function MediaFile({
   attachment: MessageAttachment;
 }) {
   const t = useTranslations("inbox.file");
-  const format = useFormatter();
-  const { organization } = useTenant();
-  const open = useMutation<void, ApiError>({
-    mutationFn: async () =>
-      leave(
-        (await conversationAttachmentUrl(organization.slug, conversationId, attachment.id)).url,
-      ),
-    networkMode: "always",
-    gcTime: 0,
-  });
+  const origin = useMediaOrigin();
   if (!attachment.available) {
     // `Object.hasOwn`: un estado que esta pantalla no conoce (o `constructor`) no llega a `t()`.
     const scan = attachment.status === "DONE" ? (attachment.scan_status ?? "") : "";
@@ -87,6 +95,177 @@ export function MediaFile({
       </p>
     );
   }
+  const inline =
+    origin !== null &&
+    INLINE_KINDS.has(attachment.kind) &&
+    INLINE_TYPES.has(attachment.mime_type ?? "") &&
+    !GAVE_UP.has(attachment.id);
+  return inline ? (
+    <MediaImage conversationId={conversationId} attachment={attachment} origin={origin} />
+  ) : (
+    <MediaDownload conversationId={conversationId} attachment={attachment} />
+  );
+}
+
+// La imagen en línea (MEDIA-01): la URL `inline` se pide al acercarse a la vista, nunca toda la
+// lista a la vez, y solo vive en el estado de este componente (ni TanStack ni el texto del DOM). Se
+// usa solo si es del origen que admite la CSP, en un `<img>` sin `Referer`. Tocarla abre el visor.
+function MediaImage({
+  conversationId,
+  attachment,
+  origin,
+}: {
+  conversationId: string;
+  attachment: MessageAttachment;
+  origin: string;
+}) {
+  const t = useTranslations("inbox.file");
+  const { organization } = useTenant();
+  const holder = useRef<HTMLDivElement>(null);
+  const thumb = useRef<HTMLButtonElement>(null);
+  const viewer = useRef<HTMLDialogElement>(null);
+  const asked = useRef(0);
+  const live = useRef<string | null>(null); // la URL vigente, al instante (dos errores a la vez)
+  const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [big, setBig] = useState(false);
+  const giveUp = () => {
+    GAVE_UP.add(attachment.id);
+    live.current = null;
+    setSrc(null);
+    setFailed(true);
+  };
+  const sign = useMutation<void, ApiError>({
+    mutationFn: async () => {
+      const { url } = await conversationAttachmentUrl(
+        organization.slug,
+        conversationId,
+        attachment.id,
+        { disposition: "inline" },
+      );
+      const target = new URL(url); // `javascript:` y `data:` tienen el origen `null`
+      if (target.origin !== origin) throw new Error("unexpected origin");
+      live.current = target.href;
+      setSrc(target.href);
+    },
+    onError: giveUp,
+    networkMode: "always",
+    gcTime: 0,
+  });
+  const request = () => {
+    if (asked.current >= URLS_PER_MOUNT) return giveUp();
+    asked.current += 1;
+    sign.mutate();
+  };
+  const begin = useEffectEvent(request);
+  useEffect(() => {
+    const node = holder.current;
+    if (!node || asked.current > 0) return;
+    if (typeof IntersectionObserver === "undefined") return begin();
+    const watch = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting) || asked.current > 0) return;
+        watch.disconnect();
+        begin();
+      },
+      { rootMargin: "200px 0px" },
+    );
+    watch.observe(node);
+    return () => watch.disconnect();
+  }, []);
+  useEffect(() => {
+    if (big && viewer.current && !viewer.current.open) viewer.current.showModal();
+  }, [big]);
+  // Solo el error de la URL vigente (el visor y la miniatura comparten la misma) pide otra.
+  const broken = (event: SyntheticEvent<HTMLImageElement>) => {
+    if (live.current === null || event.currentTarget.src !== live.current) return;
+    live.current = null;
+    setSrc(null);
+    request();
+  };
+  if (failed) return <MediaDownload conversationId={conversationId} attachment={attachment} />;
+  const picture = (className: string) =>
+    src ? (
+      // `next/image` pediría la URL firmada desde el servidor (`/_next/image`) y la guardaría.
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={src}
+        alt={t("image")}
+        referrerPolicy="no-referrer"
+        decoding="async"
+        className={className}
+        onError={broken}
+      />
+    ) : null;
+  return (
+    <div ref={holder} className="w-fit max-w-full">
+      {src ? (
+        <button
+          ref={thumb}
+          type="button"
+          aria-haspopup="dialog"
+          aria-label={t("enlarge")}
+          className="focus-visible:outline-foreground block overflow-hidden rounded-[10px] transition-transform duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 active:scale-[0.97]"
+          onClick={() => setBig(true)}
+        >
+          {picture("block max-h-60 w-auto max-w-[min(240px,100%)] object-contain")}
+        </button>
+      ) : (
+        <p role="status" className="bg-border/60 size-40 animate-pulse rounded-[10px]">
+          <span className="sr-only">{t("loadingImage")}</span>
+        </p>
+      )}
+      {big ? (
+        <dialog
+          ref={viewer}
+          aria-label={t("image")}
+          className="step-up-dialog m-0 h-dvh max-h-none w-screen max-w-none bg-black p-0 text-white backdrop:bg-black/80 open:flex"
+          onClose={() => {
+            setBig(false);
+            thumb.current?.focus(); // el foco vuelve a la miniatura
+          }}
+          onClick={(event) => event.target === event.currentTarget && viewer.current?.close()}
+        >
+          <div className="flex min-h-0 w-full flex-col gap-3 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+            <div className="flex items-start justify-end gap-2">
+              <MediaDownload conversationId={conversationId} attachment={attachment} />
+              <Button
+                type="button"
+                variant="ghost"
+                className="size-11 shrink-0 px-0 text-white"
+                aria-label={t("close")}
+                onClick={() => viewer.current?.close()}
+              >
+                <X aria-hidden />
+              </Button>
+            </div>
+            {picture("m-auto min-h-0 max-w-full flex-1 object-contain")}
+          </div>
+        </dialog>
+      ) : null}
+    </div>
+  );
+}
+
+// «Descargar» (F7-09a3): la URL se pide al pulsar y se abre una vez en otra pestaña.
+function MediaDownload({
+  conversationId,
+  attachment,
+}: {
+  conversationId: string;
+  attachment: MessageAttachment;
+}) {
+  const t = useTranslations("inbox.file");
+  const format = useFormatter();
+  const { organization } = useTenant();
+  const open = useMutation<void, ApiError>({
+    mutationFn: async () =>
+      leave(
+        (await conversationAttachmentUrl(organization.slug, conversationId, attachment.id)).url,
+      ),
+    networkMode: "always",
+    gcTime: 0,
+  });
   const size = attachment.size_bytes === null ? null : fileSize(format, attachment.size_bytes);
   const type = attachment.mime_type?.split("/")[1]?.toUpperCase() ?? null;
   const detail = [type, size].filter(Boolean).join(" · ");

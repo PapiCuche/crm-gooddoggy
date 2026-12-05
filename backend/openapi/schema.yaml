@@ -3988,12 +3988,12 @@ paths:
   /api/v1/o/{org_slug}/conversations/{conversation_id}/attachments/{attachment_id}/url/:
     get:
       operationId: conversation_attachment_url
-      description: 'Una URL firmada de corta vida (60 s) para descargar el medio de
-        un mensaje: siempre como adjunto (nunca en línea), con el tipo real del archivo
-        y sin caché. Pide `conversations.view` sobre la conversación y `contacts.view`
-        sobre su contacto. Solo un adjunto `DONE` cuyo archivo pasó el antivirus.
-        404 en cualquier otro caso: no existe, es de otra organización o conversación,
-        queda fuera del alcance o no se puede servir.'
+      description: 'Una URL firmada de corta vida (60 s) para el medio de un mensaje:
+        como adjunto, o en línea si se pide y es una imagen JPEG, PNG o WebP, con
+        el tipo real del archivo y sin caché. Pide `conversations.view` sobre la conversación
+        y `contacts.view` sobre su contacto. Solo un adjunto `DONE` cuyo archivo pasó
+        el antivirus. 404 en cualquier otro caso: no existe, es de otra organización
+        o conversación, queda fuera del alcance o no se puede servir.'
       parameters:
       - in: path
         name: attachment_id
@@ -4007,6 +4007,16 @@ paths:
           type: string
           format: uuid
         required: true
+      - in: query
+        name: disposition
+        schema:
+          type: string
+          enum:
+          - attachment
+          - inline
+          default: attachment
+        description: '`inline` solo cambia algo para una imagen JPEG, PNG o WebP (el
+          chat la muestra); cualquier otro tipo sale como adjunto.'
       - in: path
         name: org_slug
         schema:
@@ -4022,6 +4032,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MessageAttachmentUrl'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
           description: ''
         '401':
           content:

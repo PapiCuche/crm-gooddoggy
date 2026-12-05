@@ -61,6 +61,7 @@ import type {
   ContactCreateRequest,
   ContactNotesListParams,
   ContactsListParams,
+  ConversationAttachmentUrlParams,
   ConversationDetail,
   ConversationMessagesListParams,
   ConversationQuickRepliesListParams,
@@ -8160,21 +8161,35 @@ export const getConversationAttachmentUrlUrl = (
   orgSlug: string,
   conversationId: string,
   attachmentId: string,
+  params?: ConversationAttachmentUrlParams,
 ) => {
-  return `/api/v1/o/${orgSlug}/conversations/${conversationId}/attachments/${attachmentId}/url/`;
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/v1/o/${orgSlug}/conversations/${conversationId}/attachments/${attachmentId}/url/?${stringifiedParams}`
+    : `/api/v1/o/${orgSlug}/conversations/${conversationId}/attachments/${attachmentId}/url/`;
 };
 
 /**
- * Una URL firmada de corta vida (60 s) para descargar el medio de un mensaje: siempre como adjunto (nunca en línea), con el tipo real del archivo y sin caché. Pide `conversations.view` sobre la conversación y `contacts.view` sobre su contacto. Solo un adjunto `DONE` cuyo archivo pasó el antivirus. 404 en cualquier otro caso: no existe, es de otra organización o conversación, queda fuera del alcance o no se puede servir.
+ * Una URL firmada de corta vida (60 s) para el medio de un mensaje: como adjunto, o en línea si se pide y es una imagen JPEG, PNG o WebP, con el tipo real del archivo y sin caché. Pide `conversations.view` sobre la conversación y `contacts.view` sobre su contacto. Solo un adjunto `DONE` cuyo archivo pasó el antivirus. 404 en cualquier otro caso: no existe, es de otra organización o conversación, queda fuera del alcance o no se puede servir.
  */
 export const conversationAttachmentUrl = async (
   orgSlug: string,
   conversationId: string,
   attachmentId: string,
+  params?: ConversationAttachmentUrlParams,
   options?: Parameters<typeof apiFetch>[1],
 ): Promise<MessageAttachmentUrl> => {
   return apiFetch<MessageAttachmentUrl>(
-    getConversationAttachmentUrlUrl(orgSlug, conversationId, attachmentId),
+    getConversationAttachmentUrlUrl(orgSlug, conversationId, attachmentId, params),
     {
       ...options,
       method: "GET",
@@ -8186,9 +8201,11 @@ export const getConversationAttachmentUrlQueryKey = (
   orgSlug: string,
   conversationId: string,
   attachmentId: string,
+  params?: ConversationAttachmentUrlParams,
 ) => {
   return [
     `/api/v1/o/${orgSlug}/conversations/${conversationId}/attachments/${attachmentId}/url/`,
+    ...(params ? [params] : []),
   ] as const;
 };
 
@@ -8199,6 +8216,7 @@ export const getConversationAttachmentUrlQueryOptions = <
   orgSlug: string,
   conversationId: string,
   attachmentId: string,
+  params?: ConversationAttachmentUrlParams,
   options?: {
     query?: Partial<
       UseQueryOptions<Awaited<ReturnType<typeof conversationAttachmentUrl>>, TError, TData>
@@ -8210,12 +8228,15 @@ export const getConversationAttachmentUrlQueryOptions = <
 
   const queryKey =
     queryOptions?.queryKey ??
-    getConversationAttachmentUrlQueryKey(orgSlug, conversationId, attachmentId);
+    getConversationAttachmentUrlQueryKey(orgSlug, conversationId, attachmentId, params);
 
   const queryFn: QueryFunction<Awaited<ReturnType<typeof conversationAttachmentUrl>>> = ({
     signal,
   }) =>
-    conversationAttachmentUrl(orgSlug, conversationId, attachmentId, { signal, ...requestOptions });
+    conversationAttachmentUrl(orgSlug, conversationId, attachmentId, params, {
+      signal,
+      ...requestOptions,
+    });
 
   return {
     queryKey,
@@ -8245,6 +8266,7 @@ export function useConversationAttachmentUrl<
   orgSlug: string,
   conversationId: string,
   attachmentId: string,
+  params: undefined | ConversationAttachmentUrlParams,
   options: {
     query: Partial<
       UseQueryOptions<Awaited<ReturnType<typeof conversationAttachmentUrl>>, TError, TData>
@@ -8268,6 +8290,7 @@ export function useConversationAttachmentUrl<
   orgSlug: string,
   conversationId: string,
   attachmentId: string,
+  params?: ConversationAttachmentUrlParams,
   options?: {
     query?: Partial<
       UseQueryOptions<Awaited<ReturnType<typeof conversationAttachmentUrl>>, TError, TData>
@@ -8291,6 +8314,7 @@ export function useConversationAttachmentUrl<
   orgSlug: string,
   conversationId: string,
   attachmentId: string,
+  params?: ConversationAttachmentUrlParams,
   options?: {
     query?: Partial<
       UseQueryOptions<Awaited<ReturnType<typeof conversationAttachmentUrl>>, TError, TData>
@@ -8307,6 +8331,7 @@ export function useConversationAttachmentUrl<
   orgSlug: string,
   conversationId: string,
   attachmentId: string,
+  params?: ConversationAttachmentUrlParams,
   options?: {
     query?: Partial<
       UseQueryOptions<Awaited<ReturnType<typeof conversationAttachmentUrl>>, TError, TData>
@@ -8319,6 +8344,7 @@ export function useConversationAttachmentUrl<
     orgSlug,
     conversationId,
     attachmentId,
+    params,
     options,
   );
 

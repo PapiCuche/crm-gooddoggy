@@ -18,6 +18,8 @@ from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+from apps.conversations.api import media
+from apps.conversations.media import EXTENSIONS
 from core import storage
 from core.storage.memory import InMemoryStorage
 from core.storage.s3 import S3CompatibleStorage
@@ -195,6 +197,60 @@ def test_the_url_forces_attachment_the_real_type_no_cache_and_a_short_expiry(
     assert dt.timedelta(seconds=59) <= expires - before <= dt.timedelta(seconds=62)
 
 
+@pytest.mark.parametrize(("kind", "mime", "inline"), [
+    ("IMAGE", "image/jpeg", True), ("IMAGE", "image/png", True), ("STICKER", "image/webp", True),
+    ("AUDIO", "audio/amr", False), ("AUDIO", "audio/ogg", False), ("VIDEO", "video/mp4", False),
+])  # fmt: skip
+def test_inline_is_only_for_jpeg_png_and_webp_and_changes_nothing_else(
+    inbox: SimpleNamespace, migrator: DB, blobs: InMemoryStorage, kind: str, mime: str,
+    inline: bool,
+) -> None:  # fmt: skip
+    """MEDIA-01: `?disposition=inline` pinta una imagen; otro tipo sigue `attachment` sin avisar."""
+    convo = inbox.convs["ana"]
+    made = attach(migrator, inbox.a, convo, kind=kind, mime=mime)
+    asked: list[str] = []
+    sign = blobs.presign_get  # la vista misma pide `attachment`, no solo el almacén lo fuerza
+
+    def spy(key: str, **kw: Any) -> str:
+        asked.append(kw["disposition"])
+        return sign(key, **kw)
+
+    blobs.presign_get = spy  # type: ignore[method-assign]
+    response = signed(inbox.ana).get(url_of(convo, made.pk) + "?disposition=inline")
+    assert response.status_code == 200, response.content
+    assert response["Cache-Control"] == "private, no-store"
+    assert response["X-Content-Type-Options"] == "nosniff"
+    query = parse_qs(urlsplit(response.json()["url"]).query)
+    assert query["type"] == [mime] and query["expires"] == ["60"]
+    assert query["cache"] == ["private, no-store"]
+    wanted = "inline" if inline else "attachment"
+    assert query["disposition"][0].startswith(f'{wanted}; filename="{kind.lower()}.')
+    assert asked == [wanted]
+    plain = signed(inbox.ana).get(url_of(convo, made.pk) + "?disposition=attachment")
+    assert parse_qs(urlsplit(plain.json()["url"]).query)["disposition"][0].startswith("attach")
+
+
+def test_svg_gif_and_pdf_are_never_served_inline() -> None:
+    assert media.INLINE == {"image/jpeg", "image/png", "image/webp"}
+    for mime in ("image/svg+xml", "text/html", "image/gif", "application/pdf"):
+        assert mime not in media.INLINE and mime not in EXTENSIONS, mime  # ni llega a la ruta
+    header = storage.disposition_header("image.svg", "inline", "image/svg+xml")
+    assert header.startswith("attachment;")  # y el almacén lo vuelve a forzar
+
+
+def test_an_unknown_disposition_is_400_before_looking_and_403_still_comes_first(
+    inbox: SimpleNamespace, migrator: DB, blobs: InMemoryStorage
+) -> None:
+    convo = inbox.convs["ana"]
+    ok, other = attach(migrator, inbox.a, convo), attach(migrator, inbox.b, inbox.convs["b"])
+    ana = signed(inbox.ana)
+    urls = (url_of(convo, ok.pk), url_of(convo, uuid4()), url_of(inbox.convs["b"], other.pk))
+    first, *rest = [ana.get(url + "?disposition=evil").json() for url in urls]
+    assert all(body == first for body in rest)  # el mismo 400: no dice si existe ni de quién es
+    assert ana.get(url_of(convo, ok.pk) + "?disposition=evil").status_code == 400
+    assert reply(signed(inbox.bea).get(url_of(convo, ok.pk) + "?disposition=evil")) == DENIED
+
+
 def test_every_other_case_is_the_same_404_and_the_permission_comes_first(
     inbox: SimpleNamespace, migrator: DB, blobs: InMemoryStorage
 ) -> None:
@@ -223,8 +279,10 @@ def test_every_other_case_is_the_same_404_and_the_permission_comes_first(
     cases["tipo fuera del mapa"] = url_of(mine, attach(migrator, a, mine, mime="text/html").pk)
     for case, made in not_inbound(migrator, inbox, mine).items():
         cases[case] = url_of(mine, made.pk)
+    cases["SVG"] = url_of(mine, attach(migrator, a, mine, mime="image/svg+xml").pk)
     for case, url in cases.items():
         assert reply(vera.get(url)) == NOT_FOUND, case
+        assert reply(vera.get(url + "?disposition=inline")) == NOT_FOUND, case  # MEDIA-01
         if case not in ("fuera del alcance", "de otra conversación"):
             assert reply(ana.get(url)) == NOT_FOUND, case  # ni con todo el alcance
     assert reply(signed(inbox.bea).get(url_of(mine, ok.pk))) == DENIED  # sin el permiso: 403
@@ -240,13 +298,17 @@ def test_the_signed_url_and_its_signature_never_reach_the_logs(
     made = attach(migrator, inbox.a, convo)
     with caplog.at_level(logging.DEBUG):
         url = signed(inbox.ana).get(url_of(convo, made.pk)).json()["url"]
+        shown = signed(inbox.ana).get(url_of(convo, made.pk) + "?disposition=inline").json()
     text = log_text(caplog)
     assert "http.request.completed" in text  # el registro de la petición sí está
-    for leaked in (url, "memory://", "disposition", str(made.attempt), "org/"):
+    for leaked in (url, shown["url"], "memory://", "filename", str(made.attempt), "org/"):
         assert leaked not in text, leaked
 
 
-def test_a_real_s3_signature_carries_only_the_forced_headers_and_the_expiry() -> None:
+@pytest.mark.parametrize("disposition", ["attachment", "inline"])
+def test_a_real_s3_signature_carries_only_the_forced_headers_and_the_expiry(
+    disposition: str,
+) -> None:
     secret = "s3cr3t-never-in-a-url-" + "0" * 18  # una clave de prueba, sin red
     client = boto3.client(
         "s3", endpoint_url="https://storage.example.com", region_name="garage",
@@ -255,13 +317,17 @@ def test_a_real_s3_signature_carries_only_the_forced_headers_and_the_expiry() ->
     )  # fmt: skip
     key = storage.tenant_key(uuid4(), "message-media", uuid4())
     url = S3CompatibleStorage(bucket="crm", client=client).presign_get(
-        key, expires_in=60, filename="image.jpg", content_type="image/jpeg"
+        key,
+        expires_in=60,
+        filename="image.jpg",
+        content_type="image/jpeg",
+        disposition=disposition,
     )
     query = parse_qs(urlsplit(url).query)
     assert secret not in url and query["X-Amz-Expires"] == ["60"]
     assert query["response-content-type"] == ["image/jpeg"]
     assert query["response-cache-control"] == ["private, no-store"]
-    assert query["response-content-disposition"][0].startswith('attachment; filename="image.jpg"')
+    assert query["response-content-disposition"][0].startswith(f'{disposition}; filename="image')
     assert set(query) == {
         "X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date", "X-Amz-Expires",
         "X-Amz-SignedHeaders", "X-Amz-Signature", "response-content-type",
