@@ -192,7 +192,7 @@ def test_an_unknown_number_or_a_cloud_api_account_ignores_the_item(
     )
 
 
-@pytest.mark.parametrize("name", NUMBERED)
+@pytest.mark.parametrize("name", ("echo_image", *NUMBERED[1:]))  # un eco de texto: F7-13g
 def test_a_routed_coexistence_item_waits_for_its_processor_and_is_never_lost_or_acted_on(
     name: str, world: SimpleNamespace, migrator: DB
 ) -> None:

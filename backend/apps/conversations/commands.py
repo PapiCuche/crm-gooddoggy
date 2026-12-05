@@ -47,6 +47,7 @@ from apps.conversations.models import (
     META_ERROR,
     META_ID,
     NOT_FAILED,
+    PHONE_ALERTS,
     PREVIEW_MAX,
     SOCIAL,
     AttentionMode,
@@ -409,6 +410,67 @@ def record_inbound(
         emit(  # para quien se suscriba (la IA, las automatizaciones): solo ids, nunca el texto
             ctx, "message.received", aggregate_type="message", aggregate_id=message.pk,
             payload={key: str(value) for key, value in ids.items()},
+        )  # fmt: skip
+        return message, True
+
+
+def record_echo(
+    ctx: TenantContext, *, contact_id: UUID, channel_account_id: UUID, external_message_id: str,
+    body: str, message_type: str, provider_at: dt.datetime | None, alert: str | None,
+) -> tuple[Message, bool]:  # fmt: skip
+    """Registra lo que el negocio envió desde la app WhatsApp Business del teléfono (un eco,
+    ADR-032 §4, F7-13g), idempotente por `(cuenta, external_message_id)`: si ya existe (un eco
+    repetido, o el de un envío del propio CRM) no escribe nada. Saliente `SENT`, de `BUSINESS_APP`
+    (sin usuario: no se atribuye a nadie, D-COEX-04) y `origin = PHONE_APP`, con la hora del canal
+    acotada a «ahora». Sin política, sin ventana (`last_inbound_at` no cambia: el teléfono no la
+    abre), sin `message.received` (ni IA ni aviso de mensaje del cliente). Lo llama el canal.
+    Una conversación `PENDING` u `OPEN` pasa a `WAITING_CUSTOMER` sin tocar la asignación; las
+    demás conservan su estado. `alert` (`PHONE_ALERTS`): el cliente estaba bloqueado o de baja."""
+    alias = require_scope(ctx)
+    if message_type not in (MessageType.TEXT, MessageType.UNSUPPORTED):
+        raise ValueError("tipo: TEXT o UNSUPPORTED")
+    if alert is not None and alert not in PHONE_ALERTS:
+        raise ValueError("aviso: " + ", ".join(PHONE_ALERTS))
+    contact_id, account_id = _uuid(contact_id, "contacto"), _uuid(channel_account_id, "cuenta")
+    external, text = _external(external_message_id), _body(body)
+    same = Message.objects.using(alias).filter(
+        channel_account_id=account_id, external_message_id=external
+    )
+    with transaction.atomic(using=alias):
+        if found := same.first():
+            return found, False
+        convo, _ = _open(ctx, alias, contact_id, account_id)
+        now = timezone.now()
+        at = min(provider_at, now) if provider_at is not None else now
+        try:
+            with transaction.atomic(using=alias):
+                message: Message = Message.objects.using(alias).create(
+                    conversation_id=convo.pk, channel_account_id=account_id, direction="OUTBOUND",
+                    sender_type="BUSINESS_APP", origin="PHONE_APP", body=text,
+                    external_message_id=external, message_type=message_type,
+                    provider_timestamp=at, delivery_status="SENT", sent_at=at, phone_alert=alert,
+                )  # fmt: skip
+        except IntegrityError as error:
+            if getattr(getattr(error.__cause__, "diag", None), "constraint_name", None) != (
+                "messages_external_uq"
+            ):
+                raise
+            return same.get(), False  # el mismo id, a la vez
+        last = {"last_message_at": now, "last_message_preview": _preview(text)}
+        last["last_message_direction"] = "OUTBOUND"
+        if convo.status in (Status.PENDING, Status.OPEN):
+            _status(ctx, alias, convo, Status.WAITING_CUSTOMER, "conversation.waiting", **last)
+        else:
+            for field, value in last.items():
+                setattr(convo, field, value)
+            convo.save(using=alias, update_fields=[*LAST, "updated_at"])
+        record(
+            ctx, "message.echoed", Entity("message", message.pk), None,
+            _sent(message) | ({"alert": alert} if alert else {}),
+        )  # fmt: skip
+        emit(  # solo para la pantalla (`realtime`): ids, nunca el texto
+            ctx, "message.updated", aggregate_type="message", aggregate_id=message.pk,
+            payload={"conversation_id": str(convo.pk)},
         )  # fmt: skip
         return message, True
 

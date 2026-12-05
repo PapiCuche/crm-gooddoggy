@@ -42,8 +42,11 @@ REFUSABLE = ("22023", "22P05")  # el rechazo de la propia función y un carácte
 UNKNOWN_AFTER = 3  # intentos tras los que un estado sin mensaje se cierra como `IGNORED`
 WAKE_EVERY = 1.0  # segundos entre dos avisos de un mismo proceso: el resto lo recoge el barrido
 _last_wake = 0.0
-# F7-13f (ADR-032 §3): sin procesador hasta F7-13g…j; esperan (`NO_PROCESSOR`) sin vaciarse.
+# F7-13f (ADR-032 §3): sin procesador hasta F7-13h…j; esperan (`NO_PROCESSOR`) sin vaciarse.
 COEXISTENCE = ("echo", "history", "history_declined", "contact_sync")
+# F7-13g: un eco espera a un envío del CRM que sigue `SENDING` estos intentos (30 s, 2, 10 y 60 min
+# de espera: más que el plazo de `SENDING`, 15 min); después se registra.
+ECHO_RACE_ATTEMPTS = 4
 PARENT_MAX = 100  # cuentas por WABA; la función devuelve una más para saber si hay más
 _now = time.monotonic  # separado para que una prueba mueva el reloj
 
@@ -266,13 +269,19 @@ def route(item: Claimed) -> tuple[str, UUID | None, UUID | None, str | None]:
         if account is None or account.external_parent_id != item.waba_id:
             logger.warning("meta.webhook.waba_mismatch", channel_account_id=str(account_id))
             return "IGNORED", None, None, "WABA_MISMATCH"
-        if item.kind in COEXISTENCE:  # nunca escribe mensajes, contactos ni ventanas aquí
-            if account.connection_mode != "COEXISTENCE":
-                logger.warning("meta.webhook.not_coexistence", channel_account_id=str(account_id))
-                return "IGNORED", None, None, "NOT_COEXISTENCE"
-            seen(context, account)
-            return "FAILED", None, None, "NO_PROCESSOR"
+        if item.kind in COEXISTENCE and account.connection_mode != "COEXISTENCE":
+            logger.warning("meta.webhook.not_coexistence", channel_account_id=str(account_id))
+            return "IGNORED", None, None, "NOT_COEXISTENCE"
         seen(context, account)
+        if item.kind in COEXISTENCE and item.kind != "echo":  # F7-13i y F7-13j
+            return "FAILED", None, None, "NO_PROCESSOR"
+        if item.kind == "echo":  # F7-13g: lo enviado desde el teléfono
+            try:
+                race = item.attempts <= ECHO_RACE_ATTEMPTS
+                if reason := inbound.receive_echo(context, account, item.payload, race=race):
+                    return "IGNORED", organization_id, account_id, reason
+            except inbound.Deferred as wait:  # `NO_PROCESSOR` no gasta intentos
+                return "FAILED", None, None, wait.reason
         if item.kind == "message" and (reason := inbound.receive(context, account, item.payload)):
             return "IGNORED", organization_id, account_id, reason
         if item.kind == "status":

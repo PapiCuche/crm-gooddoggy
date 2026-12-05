@@ -37,6 +37,7 @@ import {
   type ConversationDetail,
   type Message,
   type PaginatedMessageList,
+  PhoneAlertEnum,
   ProviderErrorCodeEnum,
 } from "@/lib/api/model";
 import type { ApiError } from "@/lib/http";
@@ -524,6 +525,7 @@ export function ChatPanel({
 }
 
 const CODES: readonly string[] = Object.values(ProviderErrorCodeEnum);
+const PHONE_ALERTS = Object.values(PhoneAlertEnum);
 const META_ERROR = /^[0-9]{1,10}(\/[0-9]{1,10})?$/; // como `messages_error_detail_ck`
 // `delivery_status` es un texto libre en el servidor: solo un estado conocido llega a `t()` y a
 // `MARKS` (`t.has` dice que sí de claves del prototipo como `constructor`).
@@ -563,6 +565,8 @@ function Bubble({
   const media = !note && Object.hasOwn(MEDIA, type) ? type : null;
   const unsupported = !note && !media && type !== "TEXT";
   const outbound = message.direction === "OUTBOUND";
+  // F7-13g: lo enviado desde el teléfono a un cliente bloqueado o de baja; un valor desconocido, nada.
+  const alert = PHONE_ALERTS.find((known) => known === message.phone_alert);
   // El cuerpo de un medio saliente es el pie de foto de quien lo envió (un texto suyo) o, sin él, la
   // misma etiqueta que el rótulo, que no se repite. El de un entrante es una frase fija.
   const label = media && t(`media.${message.attachment?.kind === "STICKER" ? "STICKER" : media}`);
@@ -650,7 +654,9 @@ function Bubble({
         <MediaFile conversationId={conversationId} attachment={message.attachment} />
       ) : null}
       <p className="flex flex-wrap items-center gap-x-2 text-xs opacity-80">
-        <span>{t(`sender.${message.sender_type}`)}</span>
+        <span>
+          {t.has(`sender.${message.sender_type}`) ? t(`sender.${message.sender_type}`) : null}
+        </span>
         <time dateTime={message.created_at}>
           {format.dateTime(new Date(message.created_at), WHEN)}
         </time>
@@ -671,6 +677,12 @@ function Bubble({
           </span>
         ) : null}
       </p>
+      {alert ? (
+        <p className="text-danger flex items-center gap-1.5 text-xs font-semibold">
+          <TriangleAlert aria-hidden className="size-3.5" />
+          {t(`phoneAlert.${alert}`)}
+        </p>
+      ) : null}
       {why || meta ? (
         <p className={cn("text-xs", unsure ? "text-foreground" : "text-danger")}>
           {[why, meta].filter(Boolean).join(" ")}

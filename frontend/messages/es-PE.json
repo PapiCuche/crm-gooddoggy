@@ -2444,7 +2444,12 @@
       "CONTACT": "Cliente",
       "USER": "Equipo",
       "AI_AGENT": "Asistente de IA",
-      "SYSTEM": "Sistema"
+      "SYSTEM": "Sistema",
+      "BUSINESS_APP": "Enviado desde la app del teléfono"
+    },
+    "phoneAlert": {
+      "CONTACT_BLOCKED": "Enviado desde el teléfono a un cliente bloqueado",
+      "CONSENT_REVOKED": "Enviado desde el teléfono a un cliente dado de baja"
     },
     "delivery": {
       "QUEUED": "En cola",

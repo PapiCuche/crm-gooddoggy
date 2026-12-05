@@ -8,12 +8,30 @@
 import type { DirectionEnum } from "./directionEnum";
 import type { MessageAttachment } from "./messageAttachment";
 import type { NullEnum } from "./nullEnum";
+import type { OriginEnum } from "./originEnum";
+import type { PhoneAlertEnum } from "./phoneAlertEnum";
 import type { ProviderErrorCodeEnum } from "./providerErrorCodeEnum";
 
 export interface Message {
   id: string;
   direction: DirectionEnum;
+  /** `CONTACT`, `USER`, `AI_AGENT`, `SYSTEM` o `BUSINESS_APP` (alguien del negocio desde la app WhatsApp Business del teléfono: sin usuario del CRM). */
   sender_type: string;
+  /**
+   * `PHONE_APP`: enviado desde la app del teléfono.
+   *
+   * * `CRM` - Crm
+   * * `PHONE_APP` - Phone App
+   * * `HISTORY` - History
+   */
+  origin: OriginEnum;
+  /**
+   * Solo en lo enviado desde el teléfono: el cliente estaba bloqueado (`CONTACT_BLOCKED`) o dado de baja (`CONSENT_REVOKED`).
+   *
+   * * `CONTACT_BLOCKED` - CONTACT_BLOCKED
+   * * `CONSENT_REVOKED` - CONSENT_REVOKED
+   */
+  phone_alert: PhoneAlertEnum | NullEnum | null;
   /** @nullable */
   sender_user_id: string | null;
   /** `TEXT`, `NOTE`, `UNSUPPORTED` (un tipo que el canal aún no admite) o un medio entrante: `IMAGE` (también un sticker), `AUDIO` o `VIDEO`, con `body` una frase fija y el medio en `attachment`; o saliente: `IMAGE` o `DOCUMENT`, con `body` el pie de foto o «Imagen» o «Documento». Un valor desconocido se trata como no soportado. */

@@ -224,6 +224,29 @@ describe("Inbox, lista (F6-03)", () => {
     expect(document.querySelector("li b")).toBeNull();
   });
 
+  it("lo enviado desde el teléfono lo dice, sin vendedor, y marca un cliente de baja (F7-13g)", async () => {
+    const phone = { direction: "OUTBOUND", sender_type: "BUSINESS_APP", origin: "PHONE_APP" } as const;
+    serve({
+      [LIST]: page([rosa]),
+      [MESSAGES("1")]: page([
+        message("m1", { ...phone, body: "Desde el teléfono", delivery_status: "SENT" }),
+        message("m2", { ...phone, body: "Otra vez", phone_alert: "CONSENT_REVOKED" }),
+        message("m3", { ...phone, body: "Raro", phone_alert: "toString" as never }),
+        message("m4", { body: "Hola", sender_type: "NUEVO" }),
+      ]),
+    });
+    show();
+    await open(/Rosa Díaz/);
+    const li = (text: string) => screen.getByText(text).closest("li")!;
+    expect(await screen.findByText("Desde el teléfono")).toBeInTheDocument();
+    expect(li("Desde el teléfono")).toHaveTextContent("Enviado desde la app del teléfono");
+    expect(li("Desde el teléfono")).not.toHaveTextContent("Equipo");
+    expect(li("Desde el teléfono")).not.toHaveTextContent("dado de baja");
+    expect(li("Otra vez")).toHaveTextContent("Enviado desde el teléfono a un cliente dado de baja");
+    expect(li("Raro")).not.toHaveTextContent("cliente"); // un aviso desconocido no se pinta
+    expect(li("Hola")).not.toHaveTextContent("sender."); // un remitente desconocido, sin clave cruda
+  });
+
   it("un medio muestra su clase, la frase fija como texto y su archivo sin pintarlo", async () => {
     const file = {
       id: "a1",
