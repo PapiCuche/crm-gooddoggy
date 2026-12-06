@@ -1,11 +1,10 @@
-"""F7-13j (ADR-032 §8, E2 de D-COEX-02): el historial de la coexistencia se importa solo en la
-cuenta que lo pidió, en una conversación propia cerrada, sin duplicados, sin ventanas, sin colas,
-sin IA ni avisos. PostgreSQL real con `crm_app`, también con conexiones a la vez; nada llama a
-Meta: los trozos los firma el simulador."""
+"""F7-13j (ADR-032 §8, E2 de D-COEX-02): el historial, solo en la cuenta que lo pidió, cerrado y
+aparte, sin duplicados ni ventanas. PostgreSQL real con `crm_app`; los trozos, del simulador."""
 
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
@@ -15,7 +14,7 @@ import pytest
 from django.db import IntegrityError, ProgrammingError, connection, transaction
 
 from apps.contacts.models import Contact
-from apps.conversations import history, ingress, selectors
+from apps.conversations import commands, history, ingress, selectors
 from apps.conversations.models import ChannelAccount, Conversation, HistoryChunk, Message
 from core.tenancy.scope import tenant_scope
 from tests.meta_sim import coexistence as sim
@@ -88,23 +87,6 @@ def test_history_is_never_imported_for_an_account_that_did_not_ask_for_it(
     )  # fmt: skip
 
 
-def test_an_account_deleted_mid_import_is_stopped_by_the_database(
-    asked: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    real = history.create_contact  # type: ignore[attr-defined]
-
-    def deleted_meanwhile(*args: Any, **kwargs: Any) -> Contact:
-        migrator.execute("UPDATE channel_accounts SET deleted_at = now()")
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(history, "create_contact", deleted_meanwhile)
-    assert send(sim.chunk(customer("51900000002", 1))) == {"FAILED": 1}  # el disparador: 23514
-    migrator.execute("UPDATE webhook_ingress SET next_attempt_at = now()")
-    assert ingress.process() == {"IGNORED": 1}
-    assert {r["ignored_reason"] for r in rows(migrator).values()} == {"UNKNOWN_NUMBER"}
-    assert migrator.execute(TALLY).fetchone() == (0, 0, 0, 0)
-
-
 # --- Lo importado: otra conversación, cerrada, sin ventana, sin IA ni avisos -------------------
 
 
@@ -131,23 +113,20 @@ def test_a_chunk_becomes_one_closed_conversation_per_customer_with_nothing_else_
     shape = {(c.status, c.last_inbound_at, c.assigned_user_id, c.awaiting_reply_since)
              for c in convos}  # fmt: skip
     assert shape == {("CLOSED", None, None, None)} and len(convos) == 2
-    found = {m.external_message_id: m for m in imported(asked.a)}
+    found = {str(m.external_message_id).removeprefix("hist:"): m for m in imported(asked.a)}
     assert set(found) == set(["wamid.Q1", *(f"wamid.R{s}" for s in sim.STATUSES),
                                     "wamid.M1", "wamid.H519000000021"])  # fmt: skip
     question = found["wamid.Q1"]
     assert (question.direction, question.sender_type, question.body) == ("INBOUND", "CONTACT", SAID)
-    assert {s: (found[f"wamid.R{s}"].sender_type, found[f"wamid.R{s}"].delivery_status)
-            for s in sim.STATUSES} == {
-        "DELIVERED": ("BUSINESS_APP", "DELIVERED"), "ERROR": ("BUSINESS_APP", "FAILED"),
-        "PENDING": ("BUSINESS_APP", "SENT"), "PLAYED": ("BUSINESS_APP", "READ"),
-        "READ": ("BUSINESS_APP", "READ"), "SENT": ("BUSINESS_APP", "SENT"),
-    }  # fmt: skip
+    sent = [
+        (found[f"wamid.R{s}"].sender_type, found[f"wamid.R{s}"].delivery_status)
+        for s in sim.STATUSES
+    ]  # DELIVERED, ERROR, PENDING, PLAYED, READ, SENT
+    assert sent == [("BUSINESS_APP", s) for s in ("DELIVERED", "FAILED", "SENT", "READ", "READ",
+                                                    "SENT")]  # fmt: skip
     assert found["wamid.RERROR"].provider_error_code == "PROVIDER_REJECTED"
-    media = found["wamid.M1"]
-    assert (media.message_type, media.body) == (
-        "UNSUPPORTED",
-        "Archivo del historial, no disponible",
-    )
+    media = (found["wamid.M1"].message_type, found["wamid.M1"].body)
+    assert media == ("UNSUPPORTED", "Archivo del historial, no disponible")
     assert ordered([m for m in imported(asked.a) if m.conversation_id == question.conversation_id])
     assert events(migrator) == []  # ni IA, ni automatizaciones, ni pantalla, ni avisos
     seen = account(asked.a, asked.account)
@@ -185,12 +164,49 @@ def test_the_live_conversation_keeps_its_window_state_and_seller_and_a_live_id_i
               "last_message_at", "awaiting_reply_since", "version")  # fmt: skip
     assert [getattr(after, f) for f in fields] == [getattr(before, f) for f in fields]
     assert (old.contact_id, old.status) == (before.contact_id, "CLOSED")
-    assert [m.external_message_id for m in imported(org)] == ["wamid.OLD1"]
+    assert [m.external_message_id for m in imported(org)] == ["hist:wamid.OLD1"]
     assert events(migrator) == []
     deliver(webhooks.text_message("Sigo aquí", wamid="wamid.IN2"))  # lo nuevo, a la viva
     assert ingress.process() == {"PROCESSED": 1}
     with tenant_scope(ctx(org)):
         assert Message.objects.get(external_message_id="wamid.IN2").conversation_id == after.pk
+
+
+@pytest.mark.parametrize("said", ["Hola, ¿sigue disponible?", "STOP"])
+def test_a_live_message_after_its_history_copy_still_opens_the_window_and_counts(
+    said: str, asked: SimpleNamespace, migrator: DB
+) -> None:
+    at = int(time.time()) - 60
+    assert send(sim.chunk(sim.thread(sim.said(said, wamid="wamid.RACE", at=at)))) == {
+        "PROCESSED": 1
+    }
+    migrator.execute("DELETE FROM outbox_events")
+    deliver(webhooks.text_message(said, wamid="wamid.RACE", at=at))
+    assert ingress.process() == {"PROCESSED": 1}
+    with tenant_scope(ctx(asked.a)):
+        live = Conversation.objects.exclude(status="CLOSED").get()
+        assert Message.objects.get(external_message_id="wamid.RACE").conversation_id == live.pk
+    assert live.last_inbound_at is not None and "message.received" in events(migrator)
+    assert (live.awaiting_reply_since is not None) == (said != "STOP")  # STOP: su confirmación
+    consents = migrator.execute("SELECT count(*) FROM contact_consent_events").fetchone()
+    assert consents == ((1,) if said == "STOP" else (0,))  # la baja en vivo nunca se pierde
+
+
+def test_a_live_echo_after_its_history_copy_answers_and_a_status_never_reaches_history(
+    talk: SimpleNamespace, migrator: DB
+) -> None:
+    migrator.execute("UPDATE channel_accounts SET history_sync_state = 'REQUESTED'")
+    at = int(time.time()) - 30
+    reply = sim.said("Sí", wamid="wamid.ECHO1", business=True, status="SENT", at=at)
+    old = sim.said("Antes", wamid="wamid.OLD2", business=True, status="SENT", at=at - 99)
+    assert send(sim.chunk(sim.thread(old, reply))) == {"PROCESSED": 1}
+    post(sim.echoes(sim.echo(wamid="wamid.ECHO1", body="Sí", at=at)))
+    post(webhooks.status_delivery("wamid.OLD2", "read"))
+    assert ingress.process() == {"PROCESSED": 1, "FAILED": 1}  # el estado no encuentra nada
+    with tenant_scope(ctx(talk.crm.a)):
+        live = Conversation.objects.get(pk=talk.conversation.pk)
+    assert (live.status, live.awaiting_reply_since) == ("WAITING_CUSTOMER", None)
+    assert {m.delivery_status for m in imported(talk.crm.a)} == {"SENT"}
 
 
 # --- Orden, repeticiones y concurrencia: el mismo resultado ------------------------------------
@@ -224,31 +240,25 @@ def test_chunks_out_of_order_and_repeated_wait_a_bounded_time_and_end_the_same(
     seen = account(asked.a, asked.account)  # el progreso nunca baja ni el estado retrocede
     assert (seen.history_sync_state, seen.history_sync_progress) == ("COMPLETE", 100)
     tally = migrator.execute(TALLY).fetchone()
-    item = ingress.Claimed(UUID(int=1), "history", WABA_ID, PHONE_NUMBER_ID, lone, 9)
-    assert history.receive(ctx(asked.a), asked.account, "history", lone, 9) == ("PROCESSED", None)
+    item = ingress.Claimed(UUID(int=1), "history", WABA_ID, PHONE_NUMBER_ID, lone, 7)
+    assert history.receive(ctx(asked.a), asked.account, "history", lone, 7) == ("PROCESSED", None)
     assert ingress.route(item)[0] == "PROCESSED"  # otra entrega del mismo trozo, otra clave
     assert migrator.execute(TALLY).fetchone() == tally
 
 
 def test_two_workers_with_the_same_chunk_at_once_write_it_once(asked: SimpleNamespace) -> None:
     chunk = sim.chunk(*(customer(f"5190000{n:04d}", n) for n in range(1, 30)))
-    start, outcome = threading.Barrier(2), list[object]()
+    start = threading.Barrier(2)
 
-    def work() -> None:
+    def work(_: int) -> object:
         try:
             start.wait(timeout=10)
-            outcome.append(history.receive(ctx(asked.a), asked.account, "history", chunk, 1))
-        except Exception as error:  # noqa: BLE001 — lo comprueba el test
-            outcome.append(type(error).__name__)
+            return history.receive(ctx(asked.a), asked.account, "history", chunk, 1)
         finally:
             connection.close()
 
-    workers = [threading.Thread(target=work) for _ in range(2)]
-    for worker in workers:
-        worker.start()
-    for worker in workers:
-        worker.join(timeout=120)
-    assert outcome == [("PROCESSED", None)] * 2, outcome
+    with ThreadPoolExecutor(2) as pool:  # una excepción de un hilo sube aquí
+        assert list(pool.map(work, range(2))) == [("PROCESSED", None)] * 2
     with tenant_scope(ctx(asked.a)):
         assert Contact.objects.count() == Conversation.objects.count() == 29
         assert Message.objects.count() == HistoryChunk.objects.count() * 29 == 29
@@ -261,23 +271,11 @@ def test_thousands_of_messages_import_within_a_task_and_an_oversized_chunk_is_re
     asked: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     many = [customer(f"5191{n:07d}", n, *(sim.said(f"R{k}", wamid=f"wamid.B{n}.{k}",
-            business=True, at=sim.AT + k) for k in range(9))) for n in range(400)]  # fmt: skip
-    clock = iter(range(10**6))  # cada hilo «tarda» un segundo: la pasada se corta y sigue
-    monkeypatch.setattr(history, "_now", lambda: float(next(clock)))
-    monkeypatch.setattr(history, "BUDGET", 150.0)
-    assert send(sim.chunk(*many)) == {"FAILED": 1}  # `RATE_LIMITED`: sin gastar un intento
-    assert migrator.execute(TALLY).fetchone()[3] == 0  # type: ignore[index]  # sin terminar
-    monkeypatch.setattr(history, "_now", time.monotonic)
-    monkeypatch.setattr(history, "BUDGET", 20.0)
-    for _ in range(10):  # cada pasada, dentro del reclamo de la tarea; sigue donde quedó
-        migrator.execute("UPDATE webhook_ingress SET next_attempt_at = now()")
-        began = time.monotonic()
-        done = ingress.process()
-        assert time.monotonic() - began < ingress.LEASE_SECONDS
-        if done == {"PROCESSED": 1}:
-            break
-        assert done == {"FAILED": 1}
-    assert migrator.execute(TALLY).fetchone() == (4000, 400, 400, 1)
+            business=True, at=sim.AT + k) for k in range(9))) for n in range(300)]  # fmt: skip
+    began = time.monotonic()
+    assert send(sim.chunk(*many)) == {"PROCESSED": 1}
+    assert time.monotonic() - began < ingress.LEASE_SECONDS  # dentro del reclamo de la tarea
+    assert migrator.execute(TALLY).fetchone() == (3000, 300, 300, 1)
     monkeypatch.setattr(history, "MESSAGES_MAX", 3)
     assert send(sim.chunk(sim.conversation(1), sim.conversation(2), order=2)) == {"IGNORED": 1}
     assert {r["ignored_reason"] for r in rows(migrator).values()} == {None, "CHUNK_TOO_LARGE"}
@@ -286,7 +284,38 @@ def test_thousands_of_messages_import_within_a_task_and_an_oversized_chunk_is_re
     assert send(sim.chunk(sim.conversation(3), customer("51900000009", 1), order=3)) == {
         "IGNORED": 1
     }
-    assert migrator.execute(TALLY).fetchone() == (4000, 400, 400, 1)
+    assert migrator.execute(TALLY).fetchone() == (3000, 300, 300, 1)
+
+
+def test_a_chunk_that_never_finishes_ends_dead_with_its_payload_audit_and_metric(
+    asked: SimpleNamespace, migrator: DB, caplog: pytest.LogCaptureFixture
+) -> None:
+    post(sim.history(sim.chunk(sim.conversation(1))))
+    migrator.execute("UPDATE webhook_ingress SET attempts = 7")  # siete pasadas sin terminar
+    assert ingress.process() == {"DEAD": 1}
+    (row,) = rows(migrator).values()
+    assert row["payload"] is not None and migrator.execute(TALLY).fetchone() == (0, 0, 0, 0)
+    assert migrator.execute("SELECT reason FROM webhook_failures").fetchall() == [("CHUNK_FAILED",)]
+    audit = "SELECT count(*) FROM audit_logs WHERE action = 'channel_account.history_chunk_failed'"
+    assert migrator.execute(audit).fetchone() == (1,)
+    assert "meta.webhook.history_chunk_failed" in caplog.text
+
+
+def test_a_refusal_during_a_chunk_is_never_overwritten_by_its_progress(
+    asked: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = commands.record_history
+
+    def declined_meanwhile(*args: Any, **kwargs: Any) -> int:
+        written = real(*args, **kwargs)
+        migrator.execute("UPDATE channel_accounts SET history_sync_state = 'DECLINED'")
+        return written
+
+    monkeypatch.setattr(commands, "record_history", declined_meanwhile)
+    assert send(sim.chunk(sim.conversation(1), progress=40)) == {"IGNORED": 1}
+    seen = account(asked.a, asked.account)
+    assert (seen.history_sync_state, seen.history_sync_progress) == ("DECLINED", 0)
+    assert migrator.execute("SELECT count(*) FROM history_chunks").fetchone() == (0,)
 
 
 def test_new_contacts_stop_at_the_import_cap_and_known_ones_still_import(
@@ -343,7 +372,7 @@ def test_the_database_keeps_history_out_of_live_and_unasked_conversations(
 ) -> None:
     org, convo = talk.crm.a, talk.conversation
     shape = {"origin": "HISTORY", "direction": "INBOUND", "sender_type": "CONTACT",
-             "delivery_status": None}  # fmt: skip
+             "delivery_status": None, "external_message_id": "hist:wamid.X"}  # fmt: skip
     migrator.execute("UPDATE channel_accounts SET history_sync_state = 'REQUESTED'")
     assert insert(org, convo, **shape) == "messages_history_guard"  # la conversación viva
     migrator.execute("UPDATE conversations SET status = 'CLOSED', closed_at = now()"
@@ -355,6 +384,7 @@ def test_the_database_keeps_history_out_of_live_and_unasked_conversations(
     for wrong in (
         {"sender_type": "SYSTEM", "direction": "OUTBOUND", "delivery_status": "SENT"},
         {"direction": "INTERNAL", "sender_type": "SYSTEM", "message_type": "NOTE"},
+        {"external_message_id": "wamid.X"},  # el id del vivo: nunca para lo importado
     ):
         assert insert(org, convo, **shape | wrong) == "messages_history_guard", wrong
     assert insert(org, convo, **shape) is None

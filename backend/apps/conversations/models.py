@@ -205,8 +205,7 @@ class ChannelAccount(TenantModel):
     # F7-13d (ADR-032 §1.2): `CLOUD_API` o `COEXISTENCE`, fijado al conectar (sin `UPDATE`).
     connection_mode = models.CharField(max_length=16, default="CLOUD_API", db_default="CLOUD_API")
     coexistence_onboarded_at = models.DateTimeField(null=True, blank=True)
-    # F7-13j (ADR-032 §8, E2 de D-COEX-02): el historial. Solo lo importa una cuenta cuyo alta lo
-    # pidió (`REQUESTED`, que pondrá #1322 con un Owner); nada aquí lo pide.
+    # F7-13j (ADR-032 §8, E2): el historial; solo se importa si el alta lo pidió (#1322, un Owner).
     history_sync_state = models.CharField(
         max_length=16, default="NOT_REQUESTED", db_default="NOT_REQUESTED"
     )

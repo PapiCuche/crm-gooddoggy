@@ -561,6 +561,9 @@ def change_echo(
         return None
 
 
+HIST = "hist:"  # F7-13j: el id de un mensaje importado; el vivo, el eco o el estado no lo ven
+
+
 class Said(NamedTuple):
     """Un mensaje del historial ya leído (F7-13j): `delivery`, solo si lo envió el negocio."""
 
@@ -582,22 +585,18 @@ def _history_id(at: dt.datetime, n: int) -> UUID:
 def record_history(
     ctx: TenantContext, *, contact_id: UUID, channel_account_id: UUID, said: list[Said]
 ) -> int:
-    """El hilo de un contacto en el historial importado (ADR-032 §8, F7-13j): sus mensajes
-    `HISTORY` en la conversación del historial de ese contacto en la cuenta, `CLOSED` (nunca la
-    viva: una no cerrada por contacto y cuenta), creada si no existe, sin asignación ni ventana
-    (`last_inbound_at` nulo). Un id que ya está en la cuenta (también uno llegado en vivo) no se
-    repite. Sin auditoría por mensaje ni eventos (ni IA, ni avisos, ni pantalla). Devuelve
-    cuántos mensajes nuevos escribió."""
+    """Un hilo del historial (ADR-032 §8, F7-13j): mensajes `HISTORY` en la conversación del
+    historial del contacto en la cuenta, `CLOSED` (nunca la viva), sin asignación ni ventana; el id
+    en su espacio (`HIST`): lo vivo con ese id se registra igual. Lo ya importado o vivo no se
+    repite. Sin auditoría por mensaje ni eventos. Devuelve cuántos escribió."""
     alias = require_scope(ctx)
     contact_id, account_id = _uuid(contact_id, "contacto"), _uuid(channel_account_id, "cuenta")
     now = timezone.now()
-    rows = {s.external: s._replace(at=min(s.at, now)) for s in said if _external(s.external)}
+    rows = {s.external: s._replace(at=min(s.at, now)) for s in said if _external(HIST + s.external)}
     mine = Message.objects.using(alias).filter(channel_account_id=account_id)
-    known = set(
-        mine.filter(external_message_id__in=list(rows)).values_list(
-            "external_message_id", flat=True
-        )
-    )
+    ids = [*rows, *(HIST + k for k in rows)]  # lo llegado en vivo, o ya importado
+    seen = mine.filter(external_message_id__in=ids).values_list("external_message_id", flat=True)
+    known = {k.removeprefix(HIST) for k in seen}
     fresh = sorted((s for k, s in rows.items() if k not in known), key=lambda s: s.at)
     if not fresh:
         return 0
@@ -637,7 +636,7 @@ def _history_message(ctx: TenantContext, convo: Conversation, n: int, said: Said
         channel_account_id=convo.channel_account_id, origin="HISTORY",
         direction="INBOUND" if said.inbound else "OUTBOUND",
         sender_type="CONTACT" if said.inbound else "BUSINESS_APP", body=_body(said.body),
-        external_message_id=said.external, message_type=said.message_type,
+        external_message_id=HIST + said.external, message_type=said.message_type,
         provider_timestamp=said.at, **out,
     )  # fmt: skip
 

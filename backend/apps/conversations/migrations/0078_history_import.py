@@ -9,8 +9,9 @@
   compuesta a la cuenta, y `crm_app` solo lee e inserta.
 - `messages_history_guard` (INVOKER, `BEFORE INSERT` solo si `origin = 'HISTORY'`): un mensaje del
   historial solo entra en una conversación `CLOSED` de una cuenta viva en coexistencia cuyo
-  historial se pidió (`REQUESTED`, `IN_PROGRESS` o `COMPLETE`), y solo como entrante del cliente o
-  saliente de la app del teléfono. Si no, `23514`.
+  historial se pidió (`REQUESTED`, `IN_PROGRESS` o `COMPLETE`), solo como entrante del cliente o
+  saliente de la app del teléfono y con su id en su propio espacio (`hist:<wamid>`: lo que llega
+  en vivo, un estado o un eco con el mismo id nunca lo encuentra). Si no, `23514`.
 
 Desplegar y volver atrás (ADR-033 §7): las columnas tienen un valor por omisión constante (solo
 catálogo); la imagen anterior no las nombra y escribe siempre `NOT_REQUESTED` y 0, que cumplen el
@@ -51,6 +52,7 @@ LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
 BEGIN
     IF NOT ((NEW.direction = 'INBOUND' AND NEW.sender_type = 'CONTACT')
             OR (NEW.direction = 'OUTBOUND' AND NEW.sender_type = 'BUSINESS_APP'))
+       OR NEW.external_message_id IS NULL OR left(NEW.external_message_id, 5) <> 'hist:'
        OR NOT EXISTS (
         SELECT 1 FROM public.channel_accounts a JOIN public.conversations c
           ON c.organization_id = a.organization_id AND c.channel_account_id = a.id

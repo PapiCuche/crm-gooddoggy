@@ -1,22 +1,14 @@
-"""El historial de la coexistencia (F7-13j; ADR-032 §8, E2 de D-COEX-02): los trozos `history`
-ya enrutados por `ingress.route` (cuenta viva en coexistencia de esa organización, WABA cruzado).
+"""El historial de la coexistencia (F7-13j; ADR-032 §8, E2 de D-COEX-02), tras `ingress.route`.
 
-Solo se importa si la cuenta pidió el historial (`history_sync_state` en `HISTORY_OPEN`; lo pone el
-alta de #1322 con un Owner, nada de aquí); si no, el ítem se ignora (`NOT_AUTHORIZED`) y su
-payload se vacía. La base lo repite con `messages_history_guard`. Cada hilo, en su propia
-transacción y bajo el bloqueo del teléfono del entrante en vivo: el contacto (origen `IMPORT`, el
-teléfono como nombre, nada más del payload) y su conversación del historial, `CLOSED`, con los
-mensajes `HISTORY` (`commands.record_history`). Sin teléfono, el hilo no se importa (solo una
-métrica: la identidad por BSUID es #1344). Sin eventos del outbox: ni IA, ni automatizaciones, ni
-avisos, ni pantalla; ni ventana, ni «Sin responder», ni confirmaciones, ni palabras de baja.
-
-Un trozo que llega antes que el anterior de su fase espera (`CHUNK_WAIT`, `WAIT_ATTEMPTS`
-intentos) y después se importa igual; repetir un trozo no duplica nada (el índice de
-`external_message_id`). Nada de aquí registra un teléfono, un nombre ni un texto: solo cifras.
+Solo si la cuenta lo pidió (`HISTORY_OPEN`; lo pone el alta de #1322 con un Owner, nunca esto); si
+no, `NOT_AUTHORIZED` y el payload se vacía (la base lo repite: `messages_history_guard`). Por hilo
+y en su transacción: el contacto (`IMPORT`, solo el teléfono) y su conversación del historial
+`CLOSED` con los mensajes `HISTORY` (`commands.record_history`). Sin teléfono, solo una métrica
+(BSUID: #1344). Sin outbox, ventana, «Sin responder», confirmaciones ni palabras de baja. Solo
+cifras en registros y auditoría.
 """
 
 import json
-import time
 from collections import Counter, defaultdict
 from typing import Any
 from uuid import UUID
@@ -27,13 +19,7 @@ from apps.audit.services import Entity, record
 from apps.contacts.commands import create_contact
 from apps.contacts.models import Contact
 from apps.conversations import commands, inbound
-from apps.conversations.models import (
-    HISTORY_OPEN,
-    ChannelAccount,
-    HistoryChunk,
-    Message,
-    MessageType,
-)
+from apps.conversations.models import HISTORY_OPEN, ChannelAccount, HistoryChunk, MessageType
 from core.observability.logging import get_logger
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope, tenant_scope
@@ -44,15 +30,12 @@ KINDS = ("history", "history_declined")
 DECLINED = 2593109  # el negocio no compartió el historial [S7]
 BYTES_MAX, THREADS_MAX, MESSAGES_MAX = 4_000_000, 5_000, 30_000  # por trozo
 CONTACTS_MAX = 20_000  # contactos nuevos de toda la importación de una cuenta
+ID_MAX = 200 - len(commands.HIST)  # el id de Meta, con su espacio (`hist:`)
+LAST_ATTEMPT = 8  # el intento con el que la ingesta lo da por `DEAD` (0009): ese ya no importa
 WAIT_ATTEMPTS = 3  # 30 s, 2 min y 10 min esperando al trozo anterior; después, se importa igual
-BUDGET = 20.0  # segundos de una pasada: lo que falte, al minuto siguiente (el reclamo dura 60 s)
-_now = time.monotonic  # separado para que una prueba mueva el reloj
-LABELS = {  # D-COEX-10: sin medios del historial, una frase fija
-    kind: f"{label} del historial, no disponible"
-    for kind, label in (("image", "Imagen"), ("audio", "Audio"), ("video", "Video"),
-                        ("sticker", "Sticker"), ("document", "Documento"),
-                        ("media_placeholder", "Archivo"))
-}  # fmt: skip
+LABELS = {kind: f"{label} del historial, no disponible" for kind, label in (  # D-COEX-10
+    ("image", "Imagen"), ("audio", "Audio"), ("video", "Video"), ("sticker", "Sticker"),
+    ("document", "Documento"), ("media_placeholder", "Archivo"))}  # fmt: skip
 GENERIC = "Mensaje del historial, no disponible"
 STATUSES = {"SENT": "SENT", "PENDING": "SENT", "DELIVERED": "DELIVERED", "READ": "READ",
             "PLAYED": "READ", "ERROR": "FAILED"}  # fmt: skip
@@ -70,8 +53,8 @@ def _account(ctx: TenantContext, account_id: UUID) -> ChannelAccount | None:
 def receive(
     ctx: TenantContext, account_id: UUID, kind: str, chunk: dict[str, Any], attempts: int
 ) -> tuple[str, str | None]:
-    """(estado, motivo) del ítem: `PROCESSED`, `IGNORED` o `FAILED` (`CHUNK_WAIT`, o
-    `RATE_LIMITED` si la pasada agotó `BUDGET`: la siguiente sigue donde quedó)."""
+    """(estado, motivo) del ítem: `PROCESSED`, `IGNORED` o `FAILED` (`CHUNK_WAIT`). El trozo, el
+    progreso y la auditoría solo se escriben al final: si algo falla antes, se reintenta entero."""
     if kind == "history_declined":
         return _declined(ctx, account_id, chunk)
     meta, counts = chunk["metadata"], Counter[str]()
@@ -84,25 +67,21 @@ def receive(
     with tenant_scope(ctx):
         if _account(ctx, account_id) is None:
             return "IGNORED", "NOT_AUTHORIZED"
+        if attempts >= LAST_ATTEMPT:  # no se repite sin fin: queda `DEAD`, con su payload
+            logger.error("meta.webhook.history_chunk_failed", channel_account_id=str(account_id))
+            record(ctx, "channel_account.history_chunk_failed", Entity("channel_account",
+                   account_id), None, {"phase": phase, "chunk_order": order})  # fmt: skip
+            return "FAILED", "CHUNK_FAILED"
         mine = HistoryChunk.objects.filter(channel_account_id=account_id)
         previous = mine.filter(phase=phase, chunk_order=order - 1)
         if order > 1 and attempts <= WAIT_ATTEMPTS and not previous.exists():
             return "FAILED", "CHUNK_WAIT"
         room = CONTACTS_MAX - (mine.aggregate(n=Sum("contacts"))["n"] or 0)
-        ids = [s.external for said in threads.values() for s in said]
-        known = set(  # lo ya importado (o llegado en vivo): un trozo retomado no lo repasa
-            Message.objects.filter(channel_account_id=account_id, external_message_id__in=ids)
-            .values_list("external_message_id", flat=True)
-        )  # fmt: skip
-    began = _now()
-    for phone in sorted(threads):  # el orden de los bloqueos: ningún ciclo entre dos trozos
-        if not (said := [s for s in threads[phone] if s.external not in known]):
-            continue
-        if _now() - began > BUDGET:  # sigue en el siguiente minuto, sin gastar un intento
-            logger.info("meta.webhook.history_paused", channel_account_id=str(account_id))
-            return "FAILED", "RATE_LIMITED"
+    # Un hilo por transacción (un fallo a medias se reintenta: lo ya escrito no se repite). Los
+    # teléfonos en orden: dos trozos nunca toman en orden inverso los bloqueos de sus teléfonos.
+    for phone in sorted(threads):
         with tenant_scope(ctx):  # la base repite la puerta en cada mensaje (su disparador)
-            room -= _thread(ctx, account_id, phone, said, room, counts)
+            room -= _thread(ctx, account_id, phone, threads[phone], room, counts)
     if counts["no_phone"]:  # sin teléfono: solo el BSUID (#1344); nada se guarda
         logger.info("meta.webhook.history_no_phone", channel_account_id=str(account_id),
                     threads=counts["no_phone"])  # fmt: skip
@@ -139,7 +118,11 @@ def _said(phone: str, message: dict[str, Any]) -> commands.Said | None:
     kind = message.get("type")
     if at is None or not isinstance(kind, str) or not isinstance(external, str):
         return None
-    if not 1 <= len(external) <= 200 or external != external.strip() or not external.isprintable():
+    if (
+        not 1 <= len(external) <= ID_MAX
+        or external != external.strip()
+        or not external.isprintable()
+    ):
         return None
     mine = "from_user_id" in message or inbound.normalize_phone(message.get("from")) == phone
     text = message.get("text")
@@ -206,9 +189,7 @@ def _finish(
     logger.info("meta.webhook.history_chunk", channel_account_id=str(account.pk), **metadata)
 
 
-def _declined(
-    ctx: TenantContext, account_id: UUID, chunk: dict[str, Any]
-) -> tuple[str, str | None]:
+def _declined(ctx: TenantContext, account_id: UUID, chunk: dict[str, Any]) -> tuple[str, Any]:
     """`2593109`: el negocio no compartió el historial; la cuenta queda `DECLINED`, visible."""
     errors = chunk.get("errors")
     listed = errors if isinstance(errors, list) else []
