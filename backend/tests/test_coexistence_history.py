@@ -12,6 +12,7 @@ from uuid import UUID
 import psycopg
 import pytest
 from django.db import IntegrityError, ProgrammingError, connection, transaction
+from django.utils import timezone
 
 from apps.contacts.models import Contact
 from apps.conversations import commands, history, ingress, selectors
@@ -21,7 +22,7 @@ from tests.meta_sim import coexistence as sim
 from tests.meta_sim import webhooks
 from tests.meta_sim.webhooks import BSUID, CUSTOMER, PHONE_NUMBER_ID, WABA_ID
 from tests.test_coexistence_echoes import insert, talk
-from tests.test_coexistence_webhook import coex, events
+from tests.test_coexistence_webhook import ask, coex, events
 from tests.test_contacts_api import crm, real_stack
 from tests.test_memberships import ctx
 from tests.test_meta_webhook import channel, post
@@ -146,7 +147,7 @@ def test_the_live_conversation_keeps_its_window_state_and_seller_and_a_live_id_i
     talk: SimpleNamespace, migrator: DB
 ) -> None:
     org = talk.crm.a
-    migrator.execute("UPDATE channel_accounts SET history_sync_state = 'REQUESTED'")
+    ask(migrator.execute)
     with tenant_scope(ctx(org)):
         before = Conversation.objects.get(pk=talk.conversation.pk)
         window = selectors.messaging_decision(before).as_json() | {"evaluated_at": 0}
@@ -195,7 +196,7 @@ def test_a_live_message_after_its_history_copy_still_opens_the_window_and_counts
 def test_a_live_echo_after_its_history_copy_answers_and_a_status_never_reaches_history(
     talk: SimpleNamespace, migrator: DB
 ) -> None:
-    migrator.execute("UPDATE channel_accounts SET history_sync_state = 'REQUESTED'")
+    ask(migrator.execute)
     at = int(time.time()) - 30
     reply = sim.said("Sí", wamid="wamid.ECHO1", business=True, status="SENT", at=at)
     old = sim.said("Antes", wamid="wamid.OLD2", business=True, status="SENT", at=at - 99)
@@ -339,6 +340,18 @@ def test_new_contacts_stop_at_the_import_cap_and_known_ones_still_import(
 # --- El rechazo del negocio -------------------------------------------------------------------
 
 
+def test_a_refusal_after_some_chunks_passes_the_sync_guard_unchanged(
+    asked: SimpleNamespace,
+) -> None:
+    """F7-13d2 (ADR-033 §7): `IN_PROGRESS` → `DECLINED`, como lo escribe este procesador."""
+    assert send(sim.chunk(sim.conversation(1), progress=40)) == {"PROCESSED": 1}
+    assert account(asked.a, asked.account).history_sync_state == "IN_PROGRESS"
+    refusal = {"errors": [{"code": 2593109}]}
+    done = history.receive(ctx(asked.a), asked.account, "history_declined", refusal, 1)
+    assert done == ("PROCESSED", None)
+    assert account(asked.a, asked.account).history_sync_state == "DECLINED"
+
+
 def test_a_refusal_leaves_declined_once_and_only_where_history_was_asked_for(
     asked: SimpleNamespace, migrator: DB
 ) -> None:
@@ -356,12 +369,12 @@ def test_a_refusal_leaves_declined_once_and_only_where_history_was_asked_for(
     assert history.receive(ctx(asked.a), asked.account, "history_declined", other, 1) == (
         "IGNORED", "HISTORY_ERROR",
     )  # fmt: skip
-    migrator.execute("UPDATE channel_accounts SET history_sync_state = 'NOT_REQUESTED'")
+    unasked = coex(asked.a, number="100000000000077", waba="100000000000076")
     refusal = {"errors": [{"code": 2593109}]}
-    assert history.receive(ctx(asked.a), asked.account, "history_declined", refusal, 1) == (
+    assert history.receive(ctx(asked.a), unasked, "history_declined", refusal, 1) == (
         "IGNORED", "NOT_AUTHORIZED",
     )  # fmt: skip
-    assert account(asked.a, asked.account).history_sync_state == "NOT_REQUESTED"
+    assert account(asked.a, unasked).history_sync_state == "NOT_REQUESTED"
 
 
 # --- La base protege lo que la aplicación promete -----------------------------------------------
@@ -373,14 +386,19 @@ def test_the_database_keeps_history_out_of_live_and_unasked_conversations(
     org, convo = talk.crm.a, talk.conversation
     shape = {"origin": "HISTORY", "direction": "INBOUND", "sender_type": "CONTACT",
              "delivery_status": None, "external_message_id": "hist:wamid.X"}  # fmt: skip
-    migrator.execute("UPDATE channel_accounts SET history_sync_state = 'REQUESTED'")
+    ask(migrator.execute)
     assert insert(org, convo, **shape) == "messages_history_guard"  # la conversación viva
     migrator.execute("UPDATE conversations SET status = 'CLOSED', closed_at = now()"
                      " WHERE id = %s", [convo.pk])  # fmt: skip
-    for state in ("NOT_REQUESTED", "DECLINED", "EXPIRED"):  # sin pedir, tampoco en una cerrada
-        migrator.execute("UPDATE channel_accounts SET history_sync_state = %s", [state])
-        assert insert(org, convo, **shape) == "messages_history_guard", state
-    migrator.execute("UPDATE channel_accounts SET history_sync_state = 'IN_PROGRESS'")
+    sync_guard = "channel_accounts_history_sync_guard"  # F7-13d2: aquí solo importa la otra
+    migrator.execute(f"ALTER TABLE channel_accounts DISABLE TRIGGER {sync_guard}")
+    try:
+        for state in ("NOT_REQUESTED", "DECLINED", "EXPIRED"):  # sin pedir, tampoco cerrada
+            migrator.execute("UPDATE channel_accounts SET history_sync_state = %s", [state])
+            assert insert(org, convo, **shape) == "messages_history_guard", state
+        migrator.execute("UPDATE channel_accounts SET history_sync_state = 'IN_PROGRESS'")
+    finally:
+        migrator.execute(f"ALTER TABLE channel_accounts ENABLE TRIGGER {sync_guard}")
     for wrong in (
         {"sender_type": "SYSTEM", "direction": "OUTBOUND", "delivery_status": "SENT"},
         {"direction": "INTERNAL", "sender_type": "SYSTEM", "message_type": "NOTE"},
@@ -403,7 +421,10 @@ def test_the_history_state_is_coexistence_only_and_the_chunks_are_insert_only(
     with tenant_scope(ctx(asked.b)):
         assert not HistoryChunk.objects.exists()  # RLS: lo de A no se ve desde B
         with pytest.raises(IntegrityError) as refused, transaction.atomic():
-            ChannelAccount.objects.filter(pk=account_cloud).update(history_sync_state="REQUESTED")
+            ChannelAccount.objects.filter(pk=account_cloud).update(
+                history_sync_state="REQUESTED", history_sync_requested_by=asked.a,
+                history_sync_requested_at=timezone.now(),
+            )  # fmt: skip
     cause: Any = refused.value.__cause__
     assert cause.diag.constraint_name == "channel_accounts_history_ck"  # como `crm_app`
     for sql in ("UPDATE history_chunks SET progress = 1", "DELETE FROM history_chunks"):

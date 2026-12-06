@@ -485,6 +485,7 @@ allowed_importers = [
     "apps.conversations.coexistence",  # F7-13d: el alta en coexistencia, como `accounts`
     "apps.conversations.ingress",  # F7-13f: `account_update` cambia el estado de la cuenta
     "apps.conversations.history",  # F7-13j: `record_history`
+    "apps.conversations.syncs",  # F7-13d2: `credentials.open_token` para `smb_app_data`
 ]
 
 [[tool.importlinter.contracts]]
