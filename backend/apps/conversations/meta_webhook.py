@@ -266,8 +266,10 @@ def _chunk(waba: str, number: str, chunk: dict[str, Any], at: Any) -> Item:
 
 
 def _contact(waba: str, number: str, row: dict[str, Any], at: Any) -> Item:
-    """Un contacto de la libreta y su acción. El BSUID va resumido en la clave: es un dato
-    personal y la clave sale en el listado de la ingesta (ADR-032 §10)."""
+    """Un contacto de la libreta y su acción, minimizado antes de guardarlo (F7-13d5, D-COEX-03):
+    solo el teléfono y el usuario; nombres y alias nunca llegan a la base ni a un registro. El
+    BSUID va resumido en la clave: es un dato personal y la clave sale en el listado de la ingesta
+    (ADR-032 §10)."""
     person, meta, action = row.get("contact"), row.get("metadata"), row.get("action")
     user = person.get("user_id") if isinstance(person, dict) else None
     when = meta.get("timestamp") if isinstance(meta, dict) else None
@@ -277,6 +279,9 @@ def _contact(waba: str, number: str, row: dict[str, Any], at: Any) -> Item:
         raise Invalid("contact")
     who = hashlib.sha256(user.encode("utf-8", "surrogatepass")).hexdigest()[:32]
     key = f"wa:contact:{number}:{who}:{action}:{when}"  # por número (ADR-040)
+    assert isinstance(person, dict)  # noqa: S101 — con `user_id` de texto, es un objeto
+    kept = {k: person[k] for k in ("phone_number", "user_id") if k in person}
+    row = {"type": "contact", "action": action, "metadata": {"timestamp": when}, "contact": kept}
     return Item("contact_sync", key, waba, number, row)
 
 

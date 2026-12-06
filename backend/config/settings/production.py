@@ -19,6 +19,7 @@ from config.settings.base import (
     APP_ORIGIN,
     CELERY_BROKER_URL,
     CHANNEL_CHECK_THROTTLE,
+    CHANNEL_COEX_SEND_LIMIT,
     CHANNEL_SEND_LIMIT,
     DEFAULT_FROM_EMAIL,
     EMAIL_HOST,
@@ -124,6 +125,7 @@ if META_ENABLED:
         CHANNEL_CHECK_THROTTLE,
         CHANNEL_SEND_LIMIT,
         CELERY_BROKER_URL,
+        CHANNEL_COEX_SEND_LIMIT,
     )
 
 env.check_floor_throttle(QUOTE_FLOOR_THROTTLE)  # el tope del oráculo del costo (F5-09e2)

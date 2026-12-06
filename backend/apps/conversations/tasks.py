@@ -424,22 +424,23 @@ def check_account(organization_id: UUID, account_id: UUID) -> str:
     transacción** con el token abierto solo durante la llamada y guarda en otro scope. Meta que
     rechaza el token deja la cuenta en `ERROR`; Meta caída no cambia nada. En Messenger e Instagram
     (F7b-06g) lee las apps suscritas de la página: solo un `190` es un token rechazado; otro rechazo
-    (sin rol en la página) no cambia el estado y solo guarda la hora (`KEPT`). Devuelve un resultado
-    corto (`OK`, `REJECTED`, `KEPT`, `UNAVAILABLE`, `SKIPPED`)."""
+    (sin rol en la página) no cambia el estado y solo guarda la hora (`KEPT`). Una cuenta de la
+    coexistencia que Meta ya no ve en la app queda `DEGRADED` (`APP_LEFT`, F7-13d5). Devuelve un
+    resultado corto (`OK`, `REJECTED`, `KEPT`, `UNAVAILABLE`, `SKIPPED`, `APP_LEFT`, `APP_GONE`)."""
     ctx = TenantContext(organization_id, "celery")
     with tenant_scope(ctx):
         syncs.close_stale(ctx, account_id)  # F7-13d2: una petición sin datos no queda abierta
         target = accounts.health_target(ctx, channel_account_id=account_id)
     if target is None:
         return "SKIPPED"
-    platform, parent, number, credential, app = target
+    platform, parent, number, credential, app, coexistence = target
     whatsapp, result = platform == "WHATSAPP", "OK"
     try:
         token = credentials.open_token(credential)
         try:
             if whatsapp:
                 seen = graph.phone_number(token, parent, number)
-                if app:  # F7-13f: ¿sigue el número en la coexistencia? (ADR-032 §3)
+                if app or coexistence:  # ¿sigue en la coexistencia? (F7-13f, F7-13d5)
                     graph.business_app(token, number)
             else:
                 subscribed = graph.subscription(token, parent)
@@ -461,6 +462,10 @@ def check_account(organization_id: UUID, account_id: UUID) -> str:
             if gone:
                 _tell_app_gone(ctx, account_id)
             return "APP_GONE"
+        if isinstance(error, graph.NotOnBusinessApp):  # F7-13d5: se degrada; confirma `confirm_app`
+            with tenant_scope(ctx):
+                accounts.app_left(ctx, channel_account_id=account_id, credential_id=credential.pk)
+            return "APP_LEFT"
         if whatsapp or isinstance(error, graph.TokenRejected):
             return _reject(ctx, account_id, credential)
         subscribed, result = None, "KEPT"
@@ -591,7 +596,7 @@ def healthcheck_accounts(batch_size: int = 50) -> dict[str, int]:
 
 # F7b-06h: lo que no guarda la hora de la comprobación. Sin el intento, esas cuentas seguirían al
 # frente de la cola y dejarían sin turno a las demás. `REJECTED` no: ya deja la cuenta en `ERROR`.
-UNFINISHED = ("SKIPPED", "UNAVAILABLE", "ERROR")
+UNFINISHED = ("SKIPPED", "UNAVAILABLE", "ERROR", "APP_LEFT")
 
 
 def _attempted(organization_id: UUID, account_id: UUID) -> None:

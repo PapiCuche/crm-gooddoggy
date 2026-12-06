@@ -288,6 +288,82 @@ def test_a_confirmed_disconnect_disconnects_without_deregistering_and_tells_the_
     assert len(django_mail.outbox) == 1 and state(world.a, mine)[0] == "DISCONNECTED"
 
 
+# --- F7-13d5 (ADR-032 §9): cada comprobación lee la app; nada se desconecta con una sola lectura --
+
+
+def biz_reads(graph: FakeGraph) -> int:
+    return sum("is_on_biz_app" in ",".join(c["query"].get("fields", [])) for c in graph.calls)
+
+
+def test_a_number_that_left_the_app_is_caught_by_the_next_check_and_only_confirmed_by_another(
+    world: SimpleNamespace, migrator: DB, caplog: pytest.LogCaptureFixture
+) -> None:
+    mine = coex(world.a)
+    world.graph.on_biz_app.clear()
+    caplog.set_level(logging.INFO)
+    assert tasks.check_account(world.a, mine) == "APP_LEFT"
+    assert state(world.a, mine) == ("DEGRADED", "APP_DISCONNECTED")  # aún no desconectada
+    assert events(migrator) == ["channel_account.app_disconnected"]  # pide `confirm_app`
+    assert django_mail.outbox == [] and "channel.alert.app_disconnected" not in caplog.text
+    assert tasks.check_account(world.a, mine) == "APP_GONE"  # la segunda lectura confirma
+    assert state(world.a, mine) == ("DISCONNECTED", "APP_DISCONNECTED")
+    assert [m.to for m in django_mail.outbox] == [["vera@example.com"]]
+    assert all(m == "GET" for m, _ in world.graph.requests) and biz_reads(world.graph) == 2
+
+
+def test_a_single_flaky_read_degrades_and_the_confirmation_restores_without_mail(
+    world: SimpleNamespace, migrator: DB
+) -> None:
+    mine = coex(world.a)
+    world.graph.on_biz_app.clear()
+    assert tasks.check_account(world.a, mine) == "APP_LEFT"
+    world.graph.on_biz_app.add(PHONE_NUMBER_ID)  # la lectura de `confirm_app` lo ve en la app
+    assert tasks.check_account(world.a, mine) == "OK"
+    assert state(world.a, mine) == ("CONNECTED", None) and django_mail.outbox == []
+
+
+@pytest.mark.parametrize("error", [graph_api.GraphUnavailable, graph_api.ChannelNotEnabled])
+def test_meta_unsure_about_the_app_never_degrades(
+    error: type[Exception], world: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = coex(world.a)
+
+    def unsure(*_: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(graph_api, "business_app", unsure)
+    assert tasks.check_account(world.a, mine) == "UNAVAILABLE"
+    assert state(world.a, mine) == ("CONNECTED", None) and events(migrator) == []
+
+
+@pytest.mark.parametrize("status", ["PENDING", "ERROR"])
+def test_the_app_read_never_moves_an_account_that_is_not_working(
+    status: str, world: SimpleNamespace, migrator: DB
+) -> None:
+    mine = coex(world.a, status=status, status_detail="WEBHOOK_NOT_SEEN")
+    world.graph.on_biz_app.clear()
+    tasks.check_account(world.a, mine)
+    assert state(world.a, mine) == (status, "WEBHOOK_NOT_SEEN") and events(migrator) == []
+
+
+def test_a_cloud_api_number_is_never_asked(world: SimpleNamespace, migrator: DB) -> None:
+    plain = account(world.a)
+    world.graph.on_biz_app.clear()
+    assert tasks.check_account(world.a, plain) == "OK" and biz_reads(world.graph) == 0
+    assert state(world.a, plain) == ("CONNECTED", None)
+
+
+def test_a_read_with_a_rotated_credential_is_not_demoted(
+    world: SimpleNamespace, migrator: DB
+) -> None:
+    mine = coex(world.a)
+    world.graph.on_biz_app.clear()
+    with tenant_scope(ctx(world.a)) as tenant:  # leída con otra credencial: ya no vale
+        assert not accounts.app_left(tenant, channel_account_id=mine, credential_id=mine)
+    assert state(world.a, mine) == ("CONNECTED", None)
+    assert tasks.check_account(world.a, mine) == "APP_LEFT"  # y con la suya, sí
+
+
 def test_a_reconnect_needs_the_graph(world: SimpleNamespace, migrator: DB) -> None:
     gone = coex(world.a, status="DISCONNECTED", status_detail="APP_DISCONNECTED")
     world.graph.on_biz_app.clear()

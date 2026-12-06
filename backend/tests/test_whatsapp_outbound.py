@@ -95,7 +95,7 @@ def graph(monkeypatch: pytest.MonkeyPatch, settings: Any) -> FakeGraph:
     return fake
 
 
-def talk(world: SimpleNamespace) -> Conversation:
+def talk(world: SimpleNamespace, **over: Any) -> Conversation:
     """Una conversación de WhatsApp conectada, a la que el cliente escribió hace una hora."""
     mine = new_id()
     with tenant_scope(ctx(world.a)) as tenant:
@@ -103,7 +103,7 @@ def talk(world: SimpleNamespace) -> Conversation:
         made = ChannelAccount.objects.create(
             id=mine, platform="WHATSAPP", name="WA", status="CONNECTED", credential_id=stored.pk,
             external_account_id=PHONE_NUMBER_ID, external_parent_id=WABA_ID,
-            last_healthcheck_at=timezone.now(),
+            last_healthcheck_at=timezone.now(), **over,
         )  # fmt: skip
         Contact.objects.filter(pk=world.contact_a.pk).update(primary_phone_e164=PHONE)
     return tables.conversation(  # type: ignore[no-any-return]
@@ -256,6 +256,42 @@ def test_the_limiter_window_is_fixed_when_the_key_is_created_and_never_extended(
     account = new_id()
     assert [limiter.allow(account) for _ in range(4)] == [True] * 4
     assert expired == [f"chn:send:{account}"]  # una vez: otra más alargaría la ventana sin fin
+
+
+@pytest.mark.parametrize("redis_down", [False, True])
+def test_a_coexistence_burst_never_passes_its_own_ceiling_and_gives_up_without_sending(
+    world: SimpleNamespace, graph: FakeGraph, settings: Any, redis: FakeRedis,
+    monkeypatch: pytest.MonkeyPatch, redis_down: bool,
+) -> None:  # fmt: skip
+    """F7-13d5 (ADR-032 §9): la cuenta de la coexistencia, con su tope; sin cupo o sin Redis, el
+    reintento de siempre (acotado y con espera) y al final `FAILED`, nunca un envío."""
+    settings.CHANNEL_SEND_LIMIT, settings.CHANNEL_COEX_SEND_LIMIT = (20, 60), (2, 60)
+    convo = talk(world, connection_mode="COEXISTENCE", coexistence_onboarded_at=timezone.now())
+    if redis_down:
+        monkeypatch.setattr(limiter, "client", lambda: (_ for _ in ()).throw(ConnectionError()))
+    else:
+        assert [send(world, convo)[1].delivery_status for _ in range(2)] == ["SENT"] * 2
+    message, _ = outbound(world, convo)
+    task = Retrying(0)
+    with pytest.raises(RuntimeError, match="retry"):
+        tasks.deliver(task, world.a, message.pk)
+    assert (
+        task.asked == [tasks.BACKOFF_SECONDS] and state(world, message).delivery_status == "QUEUED"
+    )
+    with tenant_scope(ctx(world.a)):  # pasada la espera, con los reintentos agotados
+        type(message).objects.filter(pk=message.pk).update(not_before=None)
+    tasks.deliver(Retrying(tasks.MAX_RETRIES), world.a, message.pk)
+    assert state(world, message).delivery_status == "FAILED"
+    assert len(graph.sent) == (0 if redis_down else 2)
+
+
+def test_only_a_coexistence_account_uses_the_coexistence_ceiling(
+    settings: Any, redis: FakeRedis
+) -> None:
+    settings.CHANNEL_SEND_LIMIT, settings.CHANNEL_COEX_SEND_LIMIT = (3, 1), (2, 1)
+    coexistence, plain = new_id(), new_id()
+    assert [limiter.allow(coexistence, True) for _ in range(3)] == [True, True, False]
+    assert [limiter.allow(plain) for _ in range(4)] == [True, True, True, False]
 
 
 def test_a_limiter_key_that_lost_its_expiry_gets_one_again(settings: Any, redis: FakeRedis) -> None:

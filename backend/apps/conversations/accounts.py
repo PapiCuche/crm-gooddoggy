@@ -429,14 +429,24 @@ def app_gone(ctx: TenantContext, *, channel_account_id: UUID, credential_id: UUI
                    credential_id=credential_id, was="APP_DISCONNECTED")  # fmt: skip
 
 
+def app_left(ctx: TenantContext, *, channel_account_id: UUID, credential_id: UUID) -> bool:
+    """La comprobación de salud leyó con la credencial vigente que el número ya no está en la
+    coexistencia (F7-13d5; ADR-032 §9): como un `account_update` de baja, una cuenta `CONNECTED` o
+    `DEGRADED` pasa a `DEGRADED` (`APP_DISCONNECTED`) y su evento pide la segunda lectura
+    (`confirm_app`); solo esa la desconecta y avisa."""
+    return _demote(ctx, channel_account_id, only=("CONNECTED", "DEGRADED"), to="DEGRADED",
+                   detail="APP_DISCONNECTED", action="channel_account.app_disconnected",
+                   credential_id=credential_id)  # fmt: skip
+
+
 def health_target(
     ctx: TenantContext, *, channel_account_id: UUID
-) -> tuple[str, str, str, Credential, bool] | None:
+) -> tuple[str, str, str, Credential, bool, bool] | None:
     """Lo que la comprobación de salud necesita de una cuenta viva `PENDING`, `CONNECTED` o
     `DEGRADED`: su plataforma, su WABA (o su página en Messenger e Instagram, F7b-06g), su número
     (o su cuenta) y su credencial viva (la fila cifrada: el token se abre solo durante la llamada a
-    Meta), y si está en `APP_DISCONNECTED` (F7-13f: también `DISCONNECTED`, viva). `None` si ya no
-    se comprueba o no tiene credencial."""
+    Meta), si está en `APP_DISCONNECTED` (F7-13f: también `DISCONNECTED`, viva) y si está en la
+    coexistencia (F7-13d5). `None` si ya no se comprueba o no tiene credencial."""
     alias = require_scope(ctx)
     real = ChannelAccount.objects.filter(platform__in=REAL, deleted_at__isnull=True)
     checked = Q(status__in=CHECKED) | APP
@@ -449,8 +459,9 @@ def health_target(
         return None
     page = account.external_account_id if account.platform == Platform.MESSENGER else None
     parent = page or account.external_parent_id or ""
-    app = account.status_detail == "APP_DISCONNECTED"
-    return account.platform, parent, account.external_account_id, credential, app
+    app, coexistence = account.status_detail == "APP_DISCONNECTED", account.connection_mode
+    number = account.external_account_id
+    return account.platform, parent, number, credential, app, coexistence == "COEXISTENCE"
 
 
 def apply_subscription(

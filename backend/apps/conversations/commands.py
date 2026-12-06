@@ -1221,6 +1221,7 @@ def claim_outbound(ctx: TenantContext, *, message_id: UUID) -> Claim | None:
             credential=live.first() if account.credential_id else None, media=shown,
             parent_id=account.external_parent_id,
             human_agent=decision.mode == HUMAN_AGENT_TAG, echo_token=token,
+            coexistence=account.connection_mode == "COEXISTENCE",
         )  # fmt: skip
 
 

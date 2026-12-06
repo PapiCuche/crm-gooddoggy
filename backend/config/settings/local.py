@@ -31,6 +31,7 @@ CSRF_TRUSTED_ORIGINS = [
 if META_ENABLED:  # noqa: F405
     _meta: list[Any] = [META_APP_SECRETS, META_WEBHOOK_VERIFY_TOKEN, META_GRAPH_VERSION]  # noqa: F405
     _meta += [CHANNEL_CHECK_THROTTLE, CHANNEL_SEND_LIMIT, CELERY_BROKER_URL]  # noqa: F405
+    _meta.append(CHANNEL_COEX_SEND_LIMIT)  # noqa: F405 — F7-13d5
     env.check_meta(*_meta)
 
 # Sin `SECRETS_KEKS`, una clave de desarrollo derivada de la SECRET_KEY local (ADR-022 §6): el
