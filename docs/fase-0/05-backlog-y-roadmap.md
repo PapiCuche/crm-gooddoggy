@@ -277,6 +277,8 @@
 | E19-01 | Investigación de disponibilidad de la API de mensajería de TikTok en Perú + prueba de concepto | P2 |
 | E19-02 | TikTokAdapter (si E19-01 es viable) | P3 |
 
+*Nota (2026-12-05, F12-00 [#1298](https://github.com/PapiCuche/crm-gooddoggy/issues/1298)): Instagram y Messenger se hicieron en la serie F7b ([phase-7.md](../phases/phase-7.md), ADR-035), no en una Fase 12. La Fase 12 pasa a ser la del correo empresarial de Google (Gmail API), propuesta en [ADR-052](../adr/ADR-052-gmail-business-mailbox.md) y planificada en [phase-12.md](../phases/phase-12.md). Si el propietario prefiere otro número (D-F12-13), se renombra allí.*
+
 ### E20 · SaaS comercial y servicio técnico (Fase 14+)
 
 | ID | Historia | Prio |
@@ -309,7 +311,7 @@
 | **9** | Handoff + autonomía controlada | `handoff_to_human` (siempre habilitada), resúmenes de transferencia, cola humana, devolución a IA, detector de "quiero un humano", **habilitación de AI_AUTONOMOUS niveles 2–3 de solo lectura** (responder precio, stock y FAQ), base de conocimiento (pgvector) y memoria larga | `ai_handoffs`, `ai_summaries`, `kb_documents`, `kb_document_agents`, `kb_chunks` (+ extensión pgvector) | IA autónoma en lectura con handoff probado, kill switch y guardrails; piloto real |
 | **10** | Acciones IA sobre entidades comerciales | Tools de escritura sobre entidades **ya existentes** (Fases 4–6): `create_lead`, `update_lead`, `create_task`, `add_customer_note`, `create_opportunity`, `create_quote_draft` (siempre con aprobación humana), extracción con `data_provenance`; dashboards básicos y búsqueda global; estabilización | (sin tablas nuevas de dominio; `search_documents`) | **MVP en producción** (flujo §125 completo) |
 | **11** | Automatizaciones | Motor cuando/si/entonces, plantillas de reglas, anti-bucles | `automation_rules`, `automation_runs` | Reglas plantilla operativas |
-| **12** | Instagram + Facebook | Adapters, OAuth de Meta, capacidades en `MessagingPolicyService`, sugerencia de fusión de identidades | — (usa las tablas de canales) | |
+| **12** | Instagram + Facebook (hecho en F7b; la Fase 12 es ahora el correo empresarial, ver la nota de E18 y [phase-12.md](../phases/phase-12.md)) | Adapters, OAuth de Meta, capacidades en `MessagingPolicyService`, sugerencia de fusión de identidades | — (usa las tablas de canales) | |
 | **13** | TikTok | Condicionado a la investigación de viabilidad de la API | — | |
 | **14** | Analytics y optimización | Reportes avanzados, vistas materializadas, evaluación de agentes, Supervisor IA, SaaS comercial (planes), servicio técnico, IMEI | `analytics`, … | |
 
