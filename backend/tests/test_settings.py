@@ -675,7 +675,8 @@ def test_both_settings_files_hand_the_coexistence_limit_to_the_boot_check(
     la coexistencia; si un archivo de ajustes dejara de pasarlo, no validaría el del código."""
     from config import env
 
-    assert inspect.signature(env.check_meta).parameters["coex_limit"].default is inspect.Parameter.empty
+    coex = inspect.signature(env.check_meta).parameters["coex_limit"]
+    assert coex.default is inspect.Parameter.empty
     seen: list[tuple[Any, ...]] = []
     real = env.check_meta
 

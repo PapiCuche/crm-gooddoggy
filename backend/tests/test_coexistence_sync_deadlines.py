@@ -14,7 +14,7 @@ import psycopg
 import pytest
 from django.conf import settings as django_settings
 from django.core.management import call_command
-from django.db import connection, connections
+from django.db import IntegrityError, connection, connections
 
 from apps.conversations import accounts, graph, history, ingress, syncs, tasks
 from apps.conversations.models import ChannelAccount, Conversation
@@ -238,6 +238,54 @@ def test_after_a_stalled_import_expires_late_chunks_and_book_items_end_ignored_o
     shape = {"origin": "HISTORY", "direction": "INBOUND", "sender_type": "CONTACT",
              "delivery_status": None, "external_message_id": "hist:wamid.LATE"}  # fmt: skip
     assert insert(org, convo, **shape) == "messages_history_guard"  # la base también
+
+
+def test_an_import_closed_in_the_middle_of_a_chunk_stops_there_without_a_retry(
+    orgs: dict[str, UUID], migrator: DB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Con la pasada propia del historial (#1367): el hilo siguiente al cierre lo rechaza la base
+    (`messages_history_guard`) y el trozo termina `IGNORED`; lo escrito antes del cierre queda."""
+    org = orgs["A"]
+    coex(org, history_sync_state="REQUESTED")
+    real, calls = history._thread, []
+
+    def closing(*args: Any) -> int:
+        calls.append(1)
+        if len(calls) == 2:  # la pasada de los plazos cierra la cuenta entre dos hilos
+            migrator.execute("UPDATE channel_accounts SET history_sync_state = 'EXPIRED'")
+        return real(*args)
+
+    monkeypatch.setattr(history, "_thread", closing)
+    chunk = sim.chunk(customer("51900000021", 1), customer("51900000022", 2))
+    assert send_chunks(chunk) == {"IGNORED": 1}
+    ((status, reason, attempts),) = {(r["status"], r["ignored_reason"], r["attempts"])
+                                     for r in rows(migrator).values()}  # fmt: skip
+    assert (status, reason, attempts) == ("IGNORED", "NOT_AUTHORIZED", 1)
+    tally = (
+        "SELECT (SELECT count(*) FROM conversations), (SELECT count(*) FROM history_chunks),"
+        " (SELECT count(*) FROM webhook_failures)"
+    )
+    assert migrator.execute(tally).fetchone() == (1, 0, 0)  # solo el primer hilo
+    assert ingress.process() == {}
+
+
+@pytest.mark.parametrize(("name", "state"), [("messages_history_guard", "REQUESTED"),
+                                             ("otra", "EXPIRED")])  # fmt: skip
+def test_any_other_refusal_of_a_thread_stays_a_failure_that_is_retried(
+    name: str, state: str, orgs: dict[str, UUID], migrator: DB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = coex(orgs["A"], history_sync_state="REQUESTED")
+    refused = IntegrityError("x")
+    refused.__cause__ = SimpleNamespace(diag=SimpleNamespace(constraint_name=name))  # type: ignore[assignment]
+
+    def failing(*args: Any) -> int:
+        if state == "EXPIRED":
+            migrator.execute("UPDATE channel_accounts SET history_sync_state = 'EXPIRED'")
+        raise refused
+
+    monkeypatch.setattr(history, "_thread", failing)
+    assert send_chunks(sim.chunk(sim.conversation(1))) == {"FAILED": 1}
+    assert states(orgs["A"], mine)[1] == state
 
 
 # --- Concurrencia: una sola vez, y nunca encima de un trozo que termina ------------------------
