@@ -40,6 +40,7 @@ class Flags(TypedDict, total=False):
 
 
 BOTH: Flags = {"sync_contacts": True, "sync_history": True}
+SYNC_REFUSED = (403, "CHANNEL_SYNC_NOT_ALLOWED")  # F7-13e2: solo tras `channels.manage`
 STATES = "SELECT contacts_sync_state, history_sync_state FROM channel_accounts"
 SMB = f"/v23.0/{PHONE_NUMBER_ID}/smb_app_data"
 
@@ -100,7 +101,7 @@ def test_a_sync_without_its_setting_or_an_owner_is_refused_before_meta_and_store
 ) -> None:  # fmt: skip
     if off:
         setattr(settings, off, False)
-    assert reply(signup(signed(getattr(crm, who)), **flags)) == DENIED
+    assert code(signup(signed(getattr(crm, who)), **flags)) == SYNC_REFUSED
     assert code(signup(plain(crm.ana), state="x", **BOTH)) == (403, STEP_UP_REQUIRED)
     assert on.calls == [] and migrator.execute(COUNTS).fetchone() == (0, 0)
     assert migrator.execute("SELECT count(*) FROM outbox_events").fetchone() == (0,)
@@ -120,7 +121,8 @@ def test_get_offers_each_sync_with_the_same_rule_the_signup_applies(
     assert offered("ana") == (True, True)
     assert offered("vera") == (True, False)  # `channels.manage` sin el rol Owner
     assert code(signup(plain(crm.ana), state="x", sync_history=True)) == (403, STEP_UP_REQUIRED)
-    assert reply(signup(signed(crm.vera), sync_history=True)) == DENIED  # lo oculto, rechazado
+    assert code(signup(signed(crm.vera), sync_history=True)) == SYNC_REFUSED  # oculto y rechazado
+    assert reply(signup(signed(crm.sam), state="x", sync_history=True)) == DENIED  # sin el permiso
     settings.META_COEX_HISTORY_SYNC_ALLOWED = False
     assert offered("ana") == (True, False)
     settings.META_COEX_CONTACTS_SYNC_ALLOWED = False

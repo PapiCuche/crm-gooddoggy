@@ -641,7 +641,7 @@ describe("Canales (F7-07b)", () => {
     const shown = await screen.findByText("Modo");
     expect(shown.nextElementSibling).toHaveTextContent(new RegExp(`^${text}$`));
     expect(screen.queryAllByRole("note")).toHaveLength(notes);
-    expect(screen.queryAllByText(/Contactos de la libreta/)).toHaveLength(notes);
+    expect(screen.queryAllByText(/Libreta del teléfono/)).toHaveLength(notes);
   });
 });
 

@@ -48,6 +48,14 @@ FAILURES: tuple[tuple[type[Exception], str], ...] = (
 )  # fmt: skip
 
 
+class SyncNotAllowed(AccessDenied):
+    """Quien da el alta no puede pedir lo que eligió (su ajuste o, el historial, el rol Owner): un
+    403 propio, para que la pantalla lo explique (F7-13e2). `channels.manage` va antes."""
+
+    def __init__(self) -> None:
+        super().__init__(Denied.PERMISSION)
+
+
 def _may(ctx: TenantContext, kind: str, user_id: UUID | None) -> bool:
     """Su ajuste encendido y, el historial, un miembro activo con el rol Owner (E2; el rol, por su
     marca, nunca por el código): `channels.manage` solo no basta."""
@@ -67,10 +75,10 @@ def offered(ctx: TenantContext) -> dict[str, bool]:
 
 
 def check(ctx: TenantContext, *, contacts: bool, history: bool) -> None:
-    """`AccessDenied` si quien da el alta no puede pedir lo que eligió: antes de llamar a Meta."""
+    """`SyncNotAllowed` si quien da el alta no puede pedir lo que eligió: antes de llamar a Meta."""
     for kind, wanted in (("contacts", contacts), ("history", history)):
         if wanted and not _may(ctx, kind, ctx.user_id):
-            raise AccessDenied(Denied.PERMISSION)
+            raise SyncNotAllowed
 
 
 def enqueue(ctx: TenantContext, account_id: UUID, *, contacts: bool, history: bool) -> None:

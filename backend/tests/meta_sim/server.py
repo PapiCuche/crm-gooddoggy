@@ -20,7 +20,6 @@ from urllib.parse import urlsplit
 
 from tests.meta_sim.graph import TEST_TOKEN, Cut, FakeGraph, Response, Timeout
 from tests.meta_sim.page_graph import FakePageGraph
-from tests.meta_sim.send_webhook import DEV_APP_SECRET
 
 HANG_SECONDS = 20.0  # un `timeout` del guion: más que la lectura de `core.http` (15 s)
 BODY_MAX = 32 << 20  # más que un medio de WhatsApp; un cuerpo mayor es 413 sin leerlo
@@ -34,8 +33,8 @@ class Simulator:
 
     def __init__(self, token: str = TEST_TOKEN, on_biz_app: bool = False) -> None:
         self.page, self.whatsapp = FakePageGraph(token=token), FakeGraph(token=token)
-        # F7-13e: el secreto de `send_webhook` (local-stack.md); `--on-biz-app`, número en la app.
-        self.whatsapp.app_secret = DEV_APP_SECRET
+        # F7-13e: el secreto de docs/runbooks/local-stack.md; `--on-biz-app`, número en la app.
+        self.whatsapp.app_secret = "metasimdevappsecretnotreal0000"  # noqa: S105 — ficticio
         if on_biz_app:
             self.whatsapp.on_biz_app |= set(self.whatsapp.numbers)
         self.lock = threading.Lock()

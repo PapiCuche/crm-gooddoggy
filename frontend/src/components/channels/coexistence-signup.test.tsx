@@ -66,7 +66,7 @@ const show = (routes: Parameters<typeof mockApi>[0]) => {
   return api;
 };
 const HISTORY = /Pedir el historial de los chats/;
-const CONTACTS = /Pedir los contactos de la libreta/;
+const CONTACTS = /Pedir la libreta del teléfono/;
 const sentBody = (api: ReturnType<typeof mockApi>) =>
   api.mock.calls
     .filter(([url, init]) => init?.method === "POST" && url === BASE)
@@ -203,16 +203,17 @@ describe("Alta con la app WhatsApp Business (F7-13e)", () => {
     [NONE, []],
   ])("ofrece %j y explica que es una sola vez en 24 h", async (offer, labels) => {
     show({ [AVAILABLE]: { status: 200, body: { enabled: true, ...offer } } });
-    const group = await screen.findByRole("group", { name: "Qué traer del teléfono (opcional)" });
+    const group = await screen.findByRole("group", { name: "Qué pedir del teléfono (opcional)" });
     expect(group).toHaveTextContent(/una vez y dentro de las 24 horas desde el alta/);
     const boxes = screen.queryAllByRole("checkbox").slice(1); // la primera, aceptar el aviso
     expect(boxes.map((box) => (box.closest("label") as HTMLElement).textContent)).toEqual(
       labels.map((label) => expect.stringMatching(label)),
     );
-    expect(group.textContent!.includes("no se pueden pedir el historial ni los contactos")).toBe(
+    expect(group.textContent!.includes("no se pueden pedir el historial ni la libreta")).toBe(
       labels.length === 0,
     );
     expect(document.body.textContent).not.toContain("Esta versión no importa el historial");
+    if (labels.includes(CONTACTS)) expect(group).toHaveTextContent(/no crea ni cambia contactos/);
   });
 
   it("envía lo elegido; lo que no se ofrece va en `false`", async () => {
@@ -232,18 +233,22 @@ describe("Alta con la app WhatsApp Business (F7-13e)", () => {
     expect(sentBody(api)).toMatchObject([{ sync_contacts: true, sync_history: false }]);
   });
 
-  it("un 403 con el historial elegido lo explica, vuelve al principio y no repite el alta", async () => {
-    loginGives(CODE);
-    const denied = { status: 403, body: { code: "PERMISSION_DENIED" } };
-    const api = await start({ [AVAILABLE]: ON, [START]: started, [SIGNUP]: denied }, [HISTORY]);
-    await openMeta();
-    post(META, { ...FINISH, data: IDS });
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      /el historial solo lo pide el propietario/,
-    );
-    expect(sentBody(api)).toMatchObject([{ sync_history: true, sync_contacts: false }]);
-    expect(button("Continuar")).toBeEnabled();
-  });
+  it.each([
+    ["CHANNEL_SYNC_NOT_ALLOWED", /el historial solo lo pide el propietario/],
+    ["PERMISSION_DENIED", /^No se pudo conectar\. Vuelve a empezar\.$/], // otro 403: el genérico
+  ])(
+    "un 403 %s con el historial elegido: su texto, al principio y sin repetir",
+    async (c, text) => {
+      loginGives(CODE);
+      const denied = { status: 403, body: { code: c } };
+      const api = await start({ [AVAILABLE]: ON, [START]: started, [SIGNUP]: denied }, [HISTORY]);
+      await openMeta();
+      post(META, { ...FINISH, data: IDS });
+      expect(await screen.findByRole("alert")).toHaveTextContent(text);
+      expect(sentBody(api)).toMatchObject([{ sync_history: true, sync_contacts: false }]);
+      expect(button("Continuar")).toBeEnabled();
+    },
+  );
 
   it("un CANCEL tardío después de conectar no devuelve la pantalla al principio", async () => {
     const done: ((response: { authResponse: { code: string } | null }) => void)[] = [];

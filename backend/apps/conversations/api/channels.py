@@ -46,6 +46,7 @@ TOKEN_EXPIRY = ("UNKNOWN", "NEVER", "AT")  # F7b-12b, `selectors.channel_account
 COEX_DISABLED = "El alta con la app WhatsApp Business no está habilitada en este despliegue."
 RESTART = "No se pudo completar el alta con Meta. Vuelve a iniciar el alta."
 NOT_ON_APP = "Ese número no está en la app WhatsApp Business del teléfono."
+SYNC_REFUSED = "No puedes pedir esa sincronización en este alta."
 PASTED = "Este número usa la app WhatsApp Business: su token no se cambia pegando otro."
 FIELD = {"MESSENGER": "page_id", "INSTAGRAM": "instagram_account_id"}  # la cuenta que se registra
 
@@ -387,6 +388,8 @@ def signup_errors() -> Iterator[None]:
             raise ApiError("CHANNEL_NOT_ON_BUSINESS_APP", 400, NOT_ON_APP) from None
         except graph.ChannelNotEnabled:
             raise ApiError("CHANNEL_NOT_ENABLED", 409, COEX_DISABLED) from None
+        except syncs.SyncNotAllowed:  # tras `channels.manage`: su ajuste o el Owner (F7-13e2)
+            raise ApiError("CHANNEL_SYNC_NOT_ALLOWED", 403, SYNC_REFUSED) from None
 
 
 @extend_schema_view(
@@ -435,8 +438,9 @@ class SignupAvailableSerializer(serializers.Serializer[Any]):
         "servidor cambia el código por el token, comprueba el número, su WABA y la app del "
         "teléfono, suscribe la app al WABA y guarda la cuenta `PENDING`. 400 en "
         "`phone_number_id` sin oráculo, `CHANNEL_CREDENTIALS_REJECTED` o "
-        "`CHANNEL_NOT_ON_BUSINESS_APP`; 409 `CHANNEL_SIGNUP_RESTART` (se vuelve a iniciar el "
-        "alta) o `CHANNEL_NOT_ENABLED`.",
+        "`CHANNEL_NOT_ON_BUSINESS_APP`; 403 `CHANNEL_SYNC_NOT_ALLOWED` (una sincronización "
+        "elegida sin su ajuste o, el historial, sin el rol Owner); 409 "
+        "`CHANNEL_SIGNUP_RESTART` (se vuelve a iniciar el alta) o `CHANNEL_NOT_ENABLED`.",
     ),
 )
 class SignupView(APIView):

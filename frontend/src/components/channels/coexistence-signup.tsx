@@ -21,7 +21,7 @@ import { loadSdk, openSignup, readSignupMessage, type Sdk } from "./meta-signup"
 type Step = "notice" | "preparing" | "ready" | "waiting" | "sending" | "done";
 const NOTICE = ["disappearing", "viewOnce", "broadcast", "groups", "companions", "inactive"];
 const RULES = ["window", "echoes", "consent"];
-// `syncDenied`: un 403 del alta con algo elegido (el historial o la libreta); `TIMEOUT`: abajo.
+// `syncDenied`: el 403 `CHANNEL_SYNC_NOT_ALLOWED` (lo elegido del teléfono); `TIMEOUT`: abajo.
 const OWN = [
   "CANCEL",
   "ERROR",
@@ -43,7 +43,8 @@ export const GIVE_UP_MS = 60_000;
 // teléfono (D-COEX-08); «Continuar» pide el segundo factor, el `state` y el SDK; «Abrir» abre Meta
 // dentro del clic. Código y `state` solo en memoria; el código sale en cuanto llegan los ids.
 // F7-13e2: el historial y la libreta se eligen aquí (una sola vez, dentro de las 24 h del alta), solo
-// si la API dice que quien mira puede pedirlos; el alta lo vuelve a comprobar (la frontera).
+// si la API dice que quien mira puede pedirlos; el alta lo vuelve a comprobar (la frontera). La libreta
+// no se importa: solo se cruza con los números que ya tienen conversación (D-COEX-03).
 export function CoexistenceSignup() {
   const slug = useTenant().organization.slug;
   const t = useTranslations("channels.coexistence");
@@ -80,11 +81,10 @@ export function CoexistenceSignup() {
     const code = error instanceof ApiError ? error.code : own;
     const known = error instanceof ApiError ? channelError(error, errors)?.text : null;
     if (code === "CHANNEL_NOT_ENABLED") setOff(true);
-    const asked = chosen.sync_history || chosen.sync_contacts; // un 403 del alta: lo elegido
     const mine =
       code === "CHANNEL_NOT_ON_BUSINESS_APP"
         ? "notOnApp"
-        : code === "PERMISSION_DENIED" && asked
+        : code === "CHANNEL_SYNC_NOT_ALLOWED"
           ? "syncDenied"
           : code;
     reset(OWN.includes(mine) ? t(`errors.${mine}`) : (known ?? t("errors.failed")));
