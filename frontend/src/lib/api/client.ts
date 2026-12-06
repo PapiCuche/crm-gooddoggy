@@ -6379,7 +6379,7 @@ export const getChannelsWhatsappSignupAvailableUrl = (orgSlug: string) => {
 };
 
 /**
- * Si este despliegue tiene encendida y configurada el alta en coexistencia (`channels.manage`; F7-13e). Solo un booleano: ni ids ni ajustes.
+ * Si este despliegue tiene encendida y configurada el alta en coexistencia (`channels.manage`; F7-13e) y qué sincronizaciones podría pedir quien pregunta (F7-13e2; `false` con el alta apagada). Solo booleanos, ningún id.
  */
 export const channelsWhatsappSignupAvailable = async (
   orgSlug: string,

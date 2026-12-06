@@ -9,4 +9,8 @@
 export interface SignupAvailable {
   /** El alta en coexistencia está encendida. */
   enabled: boolean;
+  /** Puede pedir la libreta (su ajuste). */
+  sync_contacts: boolean;
+  /** Puede pedir el historial (su ajuste y el rol Owner, E2). Solo para mostrar: el alta lo vuelve a comprobar. */
+  sync_history: boolean;
 }

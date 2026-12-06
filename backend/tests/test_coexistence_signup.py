@@ -376,18 +376,21 @@ def test_the_database_keeps_the_mode_fixed_and_accepts_every_write_of_the_previo
 def test_get_says_only_whether_the_signup_is_on_to_whom_may_manage_channels(
     crm: SimpleNamespace, coex: FakeGraph, settings: Any
 ) -> None:
-    """F7-13e: la pantalla esconde el botón con el alta apagada; el mismo 403 que los demás."""
+    """F7-13e: la pantalla esconde el botón con el alta apagada; el mismo 403 que los demás. Con
+    los ajustes de las sincronizaciones encendidos, el alta apagada tampoco ofrece ninguna."""
+    settings.META_COEX_HISTORY_SYNC_ALLOWED = settings.META_COEX_CONTACTS_SYNC_ALLOWED = True
     for who in (crm.sam, crm.bea):
         assert reply(signed(who).get(BASE)) == DENIED
     assert reply(signed(crm.ana).get(B)) == NOT_FOUND
     ana = plain(crm.ana)  # leer no pide el segundo factor
-    assert reply(ana.get(BASE)) == (200, b'{"enabled":true}')
+    off = b'{"enabled":false,"sync_contacts":false,"sync_history":false}'
+    assert reply(ana.get(BASE)) == (200, off.replace(b"false", b"true"))
     for attr, value in [
         ("META_COEXISTENCE_ENABLED", False),
         ("META_EMBEDDED_SIGNUP_CONFIG_ID", ""),
     ]:
         was = getattr(settings, attr)
         setattr(settings, attr, value)
-        assert reply(ana.get(BASE)) == (200, b'{"enabled":false}')
+        assert reply(ana.get(BASE)) == (200, off)
         setattr(settings, attr, was)
     assert coex.calls == [] and ana.session.get(coexistence.NONCE) is None  # ni Meta ni `state`

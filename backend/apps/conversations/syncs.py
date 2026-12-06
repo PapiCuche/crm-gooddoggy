@@ -60,6 +60,12 @@ def _may(ctx: TenantContext, kind: str, user_id: UUID | None) -> bool:
     return kind == "contacts" or (user_id is not None and owners.exists())
 
 
+def offered(ctx: TenantContext) -> dict[str, bool]:
+    """Lo que quien mira podría elegir ahora en el alta (F7-13e2): el mismo `_may` que `check`,
+    para que la pantalla no ofrezca lo que el alta rechaza. La frontera sigue siendo `check`."""
+    return {f"sync_{kind}": _may(ctx, kind, ctx.user_id) for kind in KINDS}
+
+
 def check(ctx: TenantContext, *, contacts: bool, history: bool) -> None:
     """`AccessDenied` si quien da el alta no puede pedir lo que eligió: antes de llamar a Meta."""
     for kind, wanted in (("contacts", contacts), ("history", history)):

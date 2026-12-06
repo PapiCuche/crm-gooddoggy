@@ -628,6 +628,21 @@ describe("Canales (F7-07b)", () => {
     expect(await screen.findByRole("button", { name: "Desconectar" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "Rotar token" })).toBeNull();
   });
+
+  // F7-13e2: el modo con texto, también uno desconocido; el aviso del teléfono, solo en coexistencia.
+  it.each([
+    ["COEXISTENCE", "Coexistencia con la app WhatsApp Business", 1],
+    ["CLOUD_API", "Solo Cloud API", 0],
+    ["constructor", "Desconocido", 0],
+  ])("modo %s: «%s»", async (mode, text, notes) => {
+    const coexistence = { history_sync_state: "NOT_REQUESTED", contacts_sync_state: "COMPLETE" };
+    mockApi({ [LIST]: page([account("a1", { connection_mode: mode, ...coexistence } as never)]) });
+    show();
+    const shown = await screen.findByText("Modo");
+    expect(shown.nextElementSibling).toHaveTextContent(new RegExp(`^${text}$`));
+    expect(screen.queryAllByRole("note")).toHaveLength(notes);
+    expect(screen.queryAllByText(/Contactos de la libreta/)).toHaveLength(notes);
+  });
 });
 
 // F7-13e: el botón del alta en coexistencia, solo si el backend la dice encendida; un `<a>` normal.

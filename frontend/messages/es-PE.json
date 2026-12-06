@@ -2825,7 +2825,8 @@
       "checked": "Última comprobación",
       "neverChecked": "Todavía no se comprobó",
       "page": "Página de Facebook (ID)",
-      "igAccount": "Cuenta de Instagram (ID)"
+      "igAccount": "Cuenta de Instagram (ID)",
+      "mode": "Modo"
     },
     "expiry": {
       "label": "Caduca",
@@ -2849,6 +2850,31 @@
       "TIER_UNLIMITED": "Sin límite",
       "TIER_NOT_SET": "Sin definir"
     },
+    "mode": {
+      "CLOUD_API": "Solo Cloud API",
+      "COEXISTENCE": "Coexistencia con la app WhatsApp Business",
+      "UNKNOWN": "Desconocido"
+    },
+    "coexistenceStatus": {
+      "title": "Este número sigue en la app WhatsApp Business",
+      "inactive": "Si el teléfono principal pasa unos 14 días sin usarse, Meta desconecta el número.",
+      "offboard": "Desconectarlo aquí no lo quita del teléfono: la desconexión real se hace en la app (Ajustes > Cuenta > Business Platform).",
+      "consent": "Las bajas registradas en el CRM no se aplican en la app del teléfono.",
+      "syncs": "Lo que se trae del teléfono",
+      "history": "Historial de chats",
+      "contacts": "Contactos de la libreta",
+      "state": {
+        "NOT_REQUESTED": "No se pidió.",
+        "REQUESTED": "Pedido a Meta; esperando los datos.",
+        "IN_PROGRESS": "Importando.",
+        "IN_PROGRESS_PERCENT": "Importando: {percent} %.",
+        "COMPLETE": "Completo.",
+        "DECLINED": "Rechazado en el teléfono.",
+        "EXPIRED": "Caducó: ya no se puede pedir sin desconectar el número y repetir el alta.",
+        "UNKNOWN": "Estado desconocido."
+      },
+      "window": "Se piden dentro de las 24 horas del alta: hasta el {date}."
+    },
     "coexistence": {
       "entry": "Conectar con la app WhatsApp Business",
       "intro": "El mismo número sigue en la app WhatsApp Business del teléfono y además se atiende desde el CRM.",
@@ -2868,11 +2894,17 @@
         "rules": {
           "window": "Desde el CRM solo se responde dentro de las 24 horas desde el último mensaje del cliente; lo que se envía desde el teléfono no abre ni alarga esa ventana.",
           "echoes": "Lo que se envíe desde el teléfono aparecerá en el CRM marcado «Enviado desde WhatsApp Business App».",
-          "consent": "Las bajas registradas en el CRM no se aplican en la app del teléfono.",
-          "syncs": "Esta versión no importa el historial ni los contactos del teléfono. Meta solo deja pedirlos una vez y dentro de las 24 horas del alta: si los vas a querer, espera a que estén disponibles."
+          "consent": "Las bajas registradas en el CRM no se aplican en la app del teléfono."
         },
         "requirements": "Necesitas la app WhatsApp Business 2.24.17 o superior, abierta en el teléfono durante el alta, y confirmar tu identidad con el segundo factor.",
         "accept": "Leí lo que cambia en el teléfono y lo acepto."
+      },
+      "syncs": {
+        "title": "Qué traer del teléfono (opcional)",
+        "once": "Meta solo deja pedirlos una vez y dentro de las 24 horas desde el alta. Si no los eliges ahora, después no se pueden pedir sin desconectar el número y repetir el alta.",
+        "sync_history": "Pedir el historial de los chats individuales (hasta 180 días). Solo el propietario de la organización puede pedirlo.",
+        "sync_contacts": "Pedir los contactos de la libreta del teléfono.",
+        "none": "En este alta no se pueden pedir el historial ni los contactos del teléfono."
       },
       "name": "Nombre de la cuenta en el CRM",
       "continue": "Continuar",
@@ -2892,7 +2924,9 @@
         "SDK": "No se pudo cargar el alta de Meta. Revisa tu conexión y vuelve a probar.",
         "CHANNEL_SIGNUP_RESTART": "El alta caducó o ya se usó. Vuelve a empezar desde el principio.",
         "notOnApp": "Meta dice que ese número no está en la app WhatsApp Business. Revisa que la app esté actualizada y vuelve a empezar.",
-        "failed": "No se pudo conectar. Vuelve a empezar."
+        "failed": "No se pudo conectar. Vuelve a empezar.",
+        "TIMEOUT": "Meta no confirmó el número de la app WhatsApp Business. No se conectó nada; vuelve a empezar.",
+        "syncDenied": "No puedes pedir lo que elegiste del teléfono: el historial solo lo pide el propietario y cada uno necesita estar habilitado. No se conectó nada; vuelve a empezar sin esa opción."
       }
     },
     "connect": {
@@ -3070,12 +3104,18 @@
       "intro": "Apagarla corta las siguientes llamadas de {organization} al proveedor de IA; la que ya estaba en curso termina. No afecta a los canales ni al Inbox.",
       "loading": "Cargando el estado de la IA…",
       "denied": "No tienes permiso para ver el estado de la IA.",
-      "effective": { "ON": "La IA está encendida.", "OFF": "La IA está apagada." },
+      "effective": {
+        "ON": "La IA está encendida.",
+        "OFF": "La IA está apagada."
+      },
       "organization": "Esta organización",
       "system": "Todo el sistema",
       "changed": "Último cambio",
       "never": "Nunca",
-      "state": { "ON": "Encendida", "OFF": "Apagada" },
+      "state": {
+        "ON": "Encendida",
+        "OFF": "Apagada"
+      },
       "globalOff": "La IA está apagada en todo el sistema. Se enciende en el servidor, no desde esta pantalla: mientras siga apagada, la IA no funciona aunque esta organización esté encendida.",
       "turnOff": {
         "open": "Apagar la IA",
@@ -3101,8 +3141,15 @@
       },
       "readFailed": "Si es urgente, puedes apagarla igualmente."
     },
-    "provider": { "ANTHROPIC": "Anthropic", "UNKNOWN": "Otro proveedor" },
-    "status": { "ACTIVE": "Activa", "DISABLED": "Borrada", "UNKNOWN": "Estado desconocido" },
+    "provider": {
+      "ANTHROPIC": "Anthropic",
+      "UNKNOWN": "Otro proveedor"
+    },
+    "status": {
+      "ACTIVE": "Activa",
+      "DISABLED": "Borrada",
+      "UNKNOWN": "Estado desconocido"
+    },
     "fields": {
       "key": "Clave",
       "configured": "Guardada",
@@ -3713,7 +3760,10 @@
       "empty": "Todavía no hay ejecuciones.",
       "more": "Cargar más",
       "loadingMore": "Cargando…",
-      "step": { "1": "Aviso", "2": "Escalado" },
+      "step": {
+        "1": "Aviso",
+        "2": "Escalado"
+      },
       "status": {
         "DONE": "Hecha",
         "SKIPPED": "Omitida",
@@ -3729,7 +3779,10 @@
         "DB_ERROR": "error de base de datos",
         "RESOLVED": "resuelta"
       },
-      "subject": { "conversation": "Conversación {number}", "quote": "Cotización {number}" },
+      "subject": {
+        "conversation": "Conversación {number}",
+        "quote": "Cotización {number}"
+      },
       "noAccess": "sin acceso",
       "tasks": "{count, plural, =0 {Sin tareas} one {# tarea creada} other {# tareas creadas}}",
       "would": "{count, plural, =0 {No habría creado tareas} one {Habría creado # tarea} other {Habría creado # tareas}}",

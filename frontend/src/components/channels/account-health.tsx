@@ -3,6 +3,7 @@ import { useTranslations } from "next-intl";
 
 import type { ChannelAccount } from "@/lib/api/model";
 import {
+  ConnectionModeEnum,
   MessagingLimitTierEnum,
   PlatformEnum,
   QualityRatingEnum,
@@ -35,6 +36,7 @@ const CODES = {
   quality: [QualityRatingEnum, "UNKNOWN"],
   tier: [MessagingLimitTierEnum, "TIER_NOT_SET"],
   platform: [PlatformEnum, "UNKNOWN"],
+  mode: [ConnectionModeEnum, "UNKNOWN"], // F7-13e2
 } as const;
 export function useCodeLabel() {
   const t = useTranslations("channels");

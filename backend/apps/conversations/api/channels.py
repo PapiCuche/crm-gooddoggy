@@ -7,6 +7,7 @@ rotar o desconectar, también la Sandbox). Ninguna respuesta lleva el token ni s
 últimas cuatro letras, las fechas y el estado.
 """
 
+import datetime as dt
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from typing import Any
@@ -19,7 +20,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.access.permissions import rbac_errors
-from apps.conversations import accounts, coexistence, graph, selectors
+from apps.conversations import accounts, coexistence, graph, selectors, syncs
 from apps.conversations.api import inputs
 from apps.conversations.models import (
     HISTORY_STATES,
@@ -56,6 +57,14 @@ class SyncStates(serializers.Serializer[Any]):
     contacts_sync_state = serializers.ChoiceField(choices=HISTORY_STATES)
     history_sync_state = serializers.ChoiceField(choices=HISTORY_STATES)
     history_sync_progress = serializers.IntegerField(help_text="0 a 100.")
+    sync_window_ends_at = serializers.SerializerMethodField(
+        help_text="Coexistencia: hasta cuándo se pueden pedir las sincronizaciones (24 h desde el "
+        "alta). Solo para mostrar: decide la base. `null` fuera de la coexistencia."
+    )
+
+    def get_sync_window_ends_at(self, account: ChannelAccount) -> dt.datetime | None:
+        start = account.coexistence_onboarded_at
+        return None if start is None else start + syncs.WINDOW
 
 
 PLATFORM = OpenApiParameter("platform", str, OpenApiParameter.PATH, enum=["messenger", "instagram"])
@@ -362,6 +371,7 @@ class SignupStartSerializer(serializers.Serializer[Any]):
     config_id = serializers.CharField()
     state = serializers.CharField()  # vale una vez, en esta sesión y organización
     expires_in = serializers.IntegerField()
+    graph_version = serializers.CharField(help_text="La de `META_GRAPH_VERSION`, para el SDK.")
 
 
 @contextmanager
@@ -400,6 +410,11 @@ class SignupStartView(APIView):
 
 class SignupAvailableSerializer(serializers.Serializer[Any]):
     enabled = serializers.BooleanField(help_text="El alta en coexistencia está encendida.")
+    sync_contacts = serializers.BooleanField(help_text="Puede pedir la libreta (su ajuste).")
+    sync_history = serializers.BooleanField(
+        help_text="Puede pedir el historial (su ajuste y el rol Owner, E2). Solo para mostrar: el "
+        "alta lo vuelve a comprobar."
+    )
 
 
 @extend_schema_view(
@@ -408,7 +423,8 @@ class SignupAvailableSerializer(serializers.Serializer[Any]):
         tags=["conversations"],
         responses={200: SignupAvailableSerializer, **errors(401, 403)},
         description="Si este despliegue tiene encendida y configurada el alta en coexistencia "
-        "(`channels.manage`; F7-13e). Solo un booleano: ni ids ni ajustes.",
+        "(`channels.manage`; F7-13e) y qué sincronizaciones podría pedir quien pregunta (F7-13e2; "
+        "`false` con el alta apagada). Solo booleanos, ningún id.",
     ),
     post=extend_schema(
         operation_id="channels_whatsapp_signup",
@@ -430,8 +446,8 @@ class SignupView(APIView):
     def get(self, request: Request, **kwargs: Any) -> Response:  # el permiso, como en la lista
         with suppress(graph.ChannelNotEnabled):
             coexistence.enabled()  # apagada o sin configurar, lanza
-            return Response({"enabled": True})
-        return Response({"enabled": False})
+            return Response({"enabled": True, **syncs.offered(context.require())})
+        return Response({"enabled": False, "sync_contacts": False, "sync_history": False})
 
     def post(self, request: Request, **kwargs: Any) -> Response:
         body = inputs.EmbeddedSignupSerializer(data=request.data)  # el cuerpo, antes de lo demás
