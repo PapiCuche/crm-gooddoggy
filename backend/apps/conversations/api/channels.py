@@ -22,6 +22,7 @@ from apps.access.permissions import rbac_errors
 from apps.conversations import accounts, coexistence, graph, selectors
 from apps.conversations.api import inputs
 from apps.conversations.models import (
+    HISTORY_STATES,
     LIMIT_TIERS,
     PAGE_SUBSCRIPTIONS,
     QUALITY_RATINGS,
@@ -45,6 +46,17 @@ COEX_DISABLED = "El alta con la app WhatsApp Business no está habilitada en est
 RESTART = "No se pudo completar el alta con Meta. Vuelve a iniciar el alta."
 NOT_ON_APP = "Ese número no está en la app WhatsApp Business del teléfono."
 FIELD = {"MESSENGER": "page_id", "INSTAGRAM": "instagram_account_id"}  # la cuenta que se registra
+
+
+class SyncStates(serializers.Serializer[Any]):
+    # F7-13d2 (#1322): el modo y las dos sincronizaciones (`NOT_REQUESTED` fuera de la coexistencia
+    # o sin pedir). Comentario y no docstring: drf-spectacular la pondría como descripción.
+    connection_mode = serializers.ChoiceField(choices=["CLOUD_API", "COEXISTENCE"])
+    contacts_sync_state = serializers.ChoiceField(choices=HISTORY_STATES)
+    history_sync_state = serializers.ChoiceField(choices=HISTORY_STATES)
+    history_sync_progress = serializers.IntegerField(help_text="0 a 100.")
+
+
 PLATFORM = OpenApiParameter("platform", str, OpenApiParameter.PATH, enum=["messenger", "instagram"])
 
 
@@ -83,7 +95,7 @@ class SocialAccountSerializer(serializers.Serializer[Any]):
     created_at = serializers.DateTimeField()
 
 
-class ChannelAccountSerializer(serializers.Serializer[Any]):
+class ChannelAccountSerializer(SyncStates):
     id = serializers.UUIDField()
     platform = serializers.ChoiceField(choices=Platform.choices)
     name = serializers.CharField()

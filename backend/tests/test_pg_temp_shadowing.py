@@ -72,6 +72,7 @@ FUNCTIONS = (
     "public.messages_phone_change()",  # F7-13h, INVOKER
     "public.messages_history_guard()",  # F7-13j, INVOKER
     "public.channel_accounts_contacts_sync_guard()",  # F7-13i, INVOKER
+    "public.channel_accounts_history_sync_guard()",  # F7-13d2, INVOKER
     "public.credentials_stamped()",
     "public.automation_runs_retention()",  # F11-10, INVOKER
     "public.automation_runs_purged()",
