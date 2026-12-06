@@ -42,7 +42,7 @@ REFUSABLE = ("22023", "22P05")  # el rechazo de la propia función y un carácte
 UNKNOWN_AFTER = 3  # intentos tras los que un estado sin mensaje se cierra como `IGNORED`
 WAKE_EVERY = 1.0  # segundos entre dos avisos de un mismo proceso: el resto lo recoge el barrido
 _last_wake = 0.0
-# F7-13f (ADR-032 §3): sin procesador hasta F7-13h…j; esperan (`NO_PROCESSOR`) sin vaciarse.
+# F7-13f (ADR-032 §3): sin procesador hasta F7-13i…j; esperan (`NO_PROCESSOR`) sin vaciarse.
 COEXISTENCE = ("echo", "history", "history_declined", "contact_sync")
 # F7-13g: un eco espera a un envío del CRM que sigue `SENDING` estos intentos (30 s, 2, 10 y 60 min
 # de espera: más que el plazo de `SENDING`, 15 min); después se registra.

@@ -166,6 +166,9 @@ def claim(ctx: TenantContext, attachment_id: UUID) -> Claim | int | None:
         mine.update(updated_at=now)  # su tarea sigue viva: el barredor no la toma por abandonada
         return BUSY_WAIT
     message = Message.objects.using(alias).get(pk=row.message_id)
+    if message.revoked_at is not None:  # eliminado en el teléfono (F7-13h): ya no se baja
+        _close(alias, row.pk, "FAILED", "UNAVAILABLE")
+        return None
     account = ChannelAccount.objects.using(alias).filter(
         pk=message.channel_account_id, platform="WHATSAPP", status="CONNECTED",
         deleted_at__isnull=True,

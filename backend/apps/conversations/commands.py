@@ -44,6 +44,7 @@ from apps.conversations import attention, media, outbound_media
 from apps.conversations.channels import REASONS, Claim, Media, SendResult
 from apps.conversations.limits import fits, takes_media
 from apps.conversations.models import (
+    EDITS_MAX,
     META_ERROR,
     META_ID,
     NOT_FAILED,
@@ -72,6 +73,7 @@ from apps.conversations.selectors import messaging_decision
 from apps.conversations.text import clean_body as _body
 from apps.files.models import File
 from apps.organizations.selectors import lock_active_member
+from core.observability.logging import get_logger
 from core.outbox import emit
 from core.sequences import allocate
 from core.tenancy.context import TenantContext
@@ -90,6 +92,12 @@ STAMPS = {
 }  # fmt: skip
 EXTERNAL_MAX = 200
 NAME_MAX = 100
+# F7-13h: lo que el teléfono edita, el cuerpo de su medio sin pie de foto (como
+# `outbound_media.LABELS`) y la frase de lo que eliminó allí.
+PHONE_EDITABLE = (MessageType.TEXT, MessageType.IMAGE, MessageType.VIDEO)
+PHONE_LABELS: dict[str, str] = {"IMAGE": "Imagen", "VIDEO": "Video"}
+REVOKED = "Mensaje eliminado desde el teléfono"
+logger = get_logger(__name__)
 EDITABLE = ("name", "display_identifier")  # la plataforma y el id externo no cambian
 
 
@@ -417,14 +425,21 @@ def record_inbound(
 def record_echo(
     ctx: TenantContext, *, contact_id: UUID, channel_account_id: UUID, external_message_id: str,
     body: str, message_type: str, provider_at: dt.datetime | None, alert: str | None,
+    attachment: tuple[str, str] | None = None,
 ) -> tuple[Message, bool]:  # fmt: skip
     """Un eco de la app del teléfono (ADR-032 §4, F7-13g), idempotente por `external_message_id`:
     saliente `SENT` de `BUSINESS_APP` (sin vendedor, D-COEX-04) y `PHONE_APP`. Sin política, sin
     ventana (`last_inbound_at` no cambia), sin `message.received` (ni IA ni aviso). `PENDING` u
-    `OPEN` pasan a `WAITING_CUSTOMER` sin tocar la asignación. `alert`: bloqueado o de baja."""
+    `OPEN` pasan a `WAITING_CUSTOMER` sin tocar la asignación. `alert`: bloqueado o de baja. F7-13h:
+    `attachment` (imagen o video) nace `PENDING`; un eco `UNSUPPORTED` o anterior al último del
+    cliente no toca la conversación (no acaba «Sin responder»)."""
     alias = require_scope(ctx)
-    if message_type not in (MessageType.TEXT, MessageType.UNSUPPORTED):
-        raise ValueError("tipo: TEXT o UNSUPPORTED")
+    allowed: tuple[str, ...] = (MessageType.TEXT, MessageType.UNSUPPORTED)
+    if attachment is not None:  # solo imagen o video, con un id de solo dígitos
+        ok = attachment[0] in PHONE_LABELS and re.fullmatch(META_ID, str(attachment[1]))
+        allowed = (attachment[0],) if ok else ()
+    if message_type not in allowed:
+        raise ValueError("tipo: TEXT o UNSUPPORTED, o el de su medio")
     if alert is not None and alert not in PHONE_ALERTS:
         raise ValueError("aviso: " + ", ".join(PHONE_ALERTS))
     contact_id, account_id = _uuid(contact_id, "contacto"), _uuid(channel_account_id, "cuenta")
@@ -452,9 +467,16 @@ def record_echo(
             ):
                 raise
             return same.get(), False  # el mismo id, a la vez
+        if attachment is not None:
+            media.attach(ctx, message, *attachment)
+        late = convo.last_inbound_at is not None and at < convo.last_inbound_at
         last = {"last_message_at": now, "last_message_preview": _preview(text)}
         last["last_message_direction"] = "OUTBOUND"
-        if convo.status in (Status.PENDING, Status.OPEN):
+        if late or message_type == MessageType.UNSUPPORTED:  # la métrica: la cuenta y el motivo
+            reason = "LATE" if late else "UNSUPPORTED"
+            logger.info("meta.webhook.echo_not_reply", channel_account_id=str(account_id),
+                        reason=reason)  # fmt: skip
+        elif convo.status in (Status.PENDING, Status.OPEN):
             _status(ctx, alias, convo, Status.WAITING_CUSTOMER, "conversation.waiting", **last)
         else:
             for field, value in last.items():
@@ -469,6 +491,74 @@ def record_echo(
             payload={"conversation_id": str(convo.pk)},
         )  # fmt: skip
         return message, True
+
+
+def change_echo(
+    ctx: TenantContext, *, channel_account_id: UUID, external_message_id: str, change_id: str,
+    action: str, text: str | None, provider_at: dt.datetime | None,
+) -> str | None:  # fmt: skip
+    """Un `edit` o `revoke` del teléfono (ADR-032 §4, F7-13h) sobre el mensaje de **esa** cuenta
+    con ese id: `None` si quedó (o ya estaba), o el motivo para ignorarlo. El cuerpo sustituido
+    queda en `edits` (la base exige ese rastro); eliminar pone una frase fija y nunca borra la fila
+    ni su adjunto. `text`: el texto o pie de foto nuevo."""
+    alias = require_scope(ctx)
+    if action not in ("edit", "revoke"):
+        raise ValueError("acción: edit o revoke")
+    account_id = _uuid(channel_account_id, "cuenta")
+    target, change = _external(external_message_id), _external(change_id)
+    mine = Message.objects.using(alias).filter(
+        channel_account_id=account_id, external_message_id=target
+    )
+    with transaction.atomic(using=alias):
+        if (convo_id := mine.values_list("conversation_id", flat=True).first()) is None:
+            return "UNKNOWN_MESSAGE"
+        convo = _locked(alias, convo_id)  # el orden de siempre: conversación, luego mensaje
+        found = mine.select_for_update().get()
+        history = list(found.edits or [])
+        if found.origin != "PHONE_APP":
+            return "NOT_PHONE_APP"
+        if found.revoked_at is not None:
+            return None if action == "revoke" else "REVOKED"
+        if any(entry.get("id") == change for entry in history):
+            return None  # el mismo cambio otra vez
+        now = timezone.now()
+        at = min(provider_at, now) if provider_at is not None else now
+        new = REVOKED
+        if action == "edit":
+            if found.message_type not in PHONE_EDITABLE:
+                return "NOT_EDITABLE"
+            if len(history) >= EDITS_MAX - 1:  # la última plaza es para la eliminación
+                return "EDIT_LIMIT"
+            if found.edited_at is not None and at < found.edited_at:
+                return "STALE_EDIT"
+            if (shown := _body(text) if text else PHONE_LABELS.get(found.message_type)) is None:
+                return "UNREADABLE"
+            new = shown
+        old, stamp = found.body, "edited_at" if action == "edit" else "revoked_at"
+        entry = {"id": change, "action": action, "at": at.isoformat(), "body": old}
+        found.edits = [*history, entry]
+        found.body = new
+        setattr(found, stamp, at)
+        found.save(using=alias, update_fields=["body", "edits", stamp])
+        # Lo eliminado nunca queda en la lista; lo editado, si nada posterior la cambió.
+        quiet = Q(message_type=MessageType.UNSUPPORTED)
+        if convo.last_inbound_at is not None:
+            quiet |= Q(provider_timestamp__lt=convo.last_inbound_at)
+        later = Message.objects.using(alias).filter(
+            conversation_id=convo.pk, created_at__gt=found.created_at
+        ).exclude(direction="INTERNAL").exclude(Q(origin="PHONE_APP") & quiet)  # fmt: skip
+        listed = convo.last_message_preview == _preview(old)
+        if listed and (action == "revoke" or not later.exists()):
+            convo.last_message_preview = _preview(new)
+            convo.save(using=alias, update_fields=["last_message_preview", "updated_at"])
+            emit(ctx, "conversation.updated", aggregate_type="conversation", aggregate_id=convo.pk)
+        verb = "edited" if action == "edit" else "revoked"
+        record(ctx, f"message.{verb}", Entity("message", found.pk), None, _sent(found))
+        emit(  # solo para la pantalla: ids, nunca el texto
+            ctx, "message.updated", aggregate_type="message", aggregate_id=found.pk,
+            payload={"conversation_id": str(convo.pk)},
+        )  # fmt: skip
+        return None
 
 
 def _insert(

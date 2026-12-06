@@ -2383,6 +2383,8 @@
     "noAccessContact": "No tienes permiso para ver a este cliente, o ya no está disponible.",
     "customerCard": "Ver ficha del cliente",
     "bodyHidden": "Sin permiso para ver el contenido de este mensaje.",
+    "edited": "Editado en el teléfono",
+    "revoked": "Eliminado desde el teléfono",
     "note": "Nota interna · solo la ve tu equipo",
     "unsupported": "Mensaje de un tipo que todavía no se puede mostrar",
     "media": {

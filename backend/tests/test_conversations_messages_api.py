@@ -32,7 +32,7 @@ MESSAGE = {
     "id", "direction", "sender_type", "sender_user_id", "message_type", "body",
     "client_message_id", "delivery_status", "created_at", "sent_at", "delivered_at", "read_at",
     "failed_at", "provider_error_code", "provider_error_detail", "dispatch_attempts", "attachment",
-    "origin", "phone_alert",
+    "origin", "phone_alert", "edited_at", "revoked_at",
 }  # fmt: skip
 
 
