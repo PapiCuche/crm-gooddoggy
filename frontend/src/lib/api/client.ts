@@ -6269,7 +6269,7 @@ export const getChannelsWhatsappRotateTokenUrl = (orgSlug: string, accountId: st
 };
 
 /**
- * Cambia el token de la cuenta (`channels.manage`): se comprueba con Meta contra el mismo número y WABA, sustituye al anterior (que se invalida y pierde su cifrado). 404: no existe, es de otra organización o ya está desconectada.
+ * Cambia el token de la cuenta (`channels.manage`): se comprueba con Meta contra el mismo número y WABA, sustituye al anterior (que se invalida y pierde su cifrado). 404: no existe, es de otra organización o ya está desconectada. 409 `CHANNEL_COEXISTENCE_TOKEN`: está en coexistencia (su token no se pega).
  */
 export const channelsWhatsappRotateToken = async (
   orgSlug: string,

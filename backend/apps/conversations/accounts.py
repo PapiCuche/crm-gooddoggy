@@ -27,6 +27,7 @@ from apps.conversations.models import (
     PAGE_OWNER,
     SOCIAL,
     TOKEN_FORMAT,
+    WABA_OWNER,
     ChannelAccount,
     Credential,
     Platform,
@@ -39,6 +40,7 @@ from core.tenancy.scope import require_scope
 NAME_MAX = 100
 NUMBER_REFUSED = "No se puede registrar ese número."  # el mismo texto, sea cual sea el motivo
 ACCOUNT_REFUSED = "No se puede registrar esa cuenta."  # lo mismo para una página o una cuenta
+TAKEN = ("channel_accounts_external_uq", WABA_OWNER)  # el número, o su WABA en otra organización
 ACCOUNT_FIELDS = ["credential_id", "last_healthcheck_at", "quality_rating", "messaging_limit_tier"]
 
 
@@ -47,10 +49,24 @@ class BadNumber(ValueError):  # noqa: N818 — un valor, no un fallo
     que ya existe (en esta organización o en otra): quien conecta no sabe cuál de los dos fue."""
 
 
+class PastedTokenRefused(Exception):  # noqa: N818 — un estado, no un fallo
+    """La cuenta está en coexistencia: un token pegado no le sirve (ADR-032), no se rota así."""
+
+
 def _allowed(ctx: TenantContext) -> None:
     ectx = execution_context(ctx)  # `AccessDenied` si no es un miembro activo
     if not has_permission(ectx, "channels.manage"):
         raise AccessDenied(Denied.PERMISSION)
+
+
+def lock_waba(alias: str, waba: str) -> None:
+    """De una en una por WABA, en cualquier modo y ya sin llamadas a Meta (F7-13d3): dos
+    organizaciones que guardan a la vez se esperarían la una a la otra en la `EXCLUDE` (un deadlock,
+    un 500); así, la segunda ve la primera y recibe `BadNumber`. Dos WABA cuyo hash coincide solo se
+    esperan un momento. Dentro de la transacción que guarda, antes de nada más."""
+    with connections[alias].cursor() as cursor:
+        key = f"channel_waba:{waba}"
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [key])
 
 
 def _db_now(alias: str) -> Any:
@@ -147,8 +163,9 @@ def connect_whatsapp(
 ) -> tuple[ChannelAccount, Credential]:
     """Registra un número de WhatsApp: valida el formato, comprueba con Meta que el token abre ese
     número en ese WABA y guarda la cuenta `PENDING` con su credencial cifrada. `BadNumber` (mal
-    formado, o ya registrado en cualquier organización: el mismo error), `ValueError`,
-    `graph.GraphRejected`, `graph.GraphUnavailable`, `graph.ChannelNotEnabled`, `AccessDenied`."""
+    formado, ya registrado en cualquier organización o su WABA en otra: el mismo error),
+    `ValueError`, `graph.GraphRejected`, `graph.GraphUnavailable`, `graph.ChannelNotEnabled`,
+    `AccessDenied`."""
     alias = require_scope(ctx)
     number, waba, token = _id(phone_number_id, "número"), _id(waba_id, "WABA"), _token(access_token)
     _name(name)
@@ -157,6 +174,7 @@ def connect_whatsapp(
     account_id = new_id()
     try:
         with transaction.atomic(using=alias):
+            lock_waba(alias, waba)
             now = _db_now(alias)
             credential = credentials.store(ctx, account_id, token)
             account = ChannelAccount.objects.using(alias).create(
@@ -168,9 +186,7 @@ def connect_whatsapp(
             )  # fmt: skip
             _announce(ctx, "channel_account.connected", account, None, str(credential.pk))
     except IntegrityError as error:
-        if getattr(getattr(error.__cause__, "diag", None), "constraint_name", "") != (
-            "channel_accounts_external_uq"
-        ):
+        if getattr(getattr(error.__cause__, "diag", None), "constraint_name", "") not in TAKEN:
             raise
         raise BadNumber(NUMBER_REFUSED) from None  # sin el nombre del índice ni el valor
     return account, credential
@@ -249,6 +265,13 @@ def _by_quality(account: ChannelAccount, quality: str | None) -> None:
         account.status_detail = "QUALITY_LOW" if account.status == "DEGRADED" else None
 
 
+def _pasted[A: ChannelAccount](account: A) -> A:
+    """La cuenta, si su token se cambia pegando otro: no en coexistencia (el modo no cambia)."""
+    if account.connection_mode == "COEXISTENCE":
+        raise PastedTokenRefused
+    return account
+
+
 def rotate_token(
     ctx: TenantContext, *, channel_account_id: UUID, access_token: str,
     platform: str = Platform.WHATSAPP,
@@ -264,18 +287,19 @@ def rotate_token(
     `PENDING`. Ninguna vuelve a `PENDING` desde otro estado (lo prohíbe el disparador
     `channel_accounts_identity_fixed`). En Messenger e Instagram (F7b-06a) se comprueba la misma
     página con `graph.page` y no hay calidad ni nivel.
-    `DoesNotExist` si no es una cuenta viva de `platform` de esta organización."""
+    `DoesNotExist` si no es una cuenta viva de `platform` de esta organización;
+    `PastedTokenRefused` si es suya y está en coexistencia (F7-13d3), antes de llamar a Meta."""
     alias = require_scope(ctx)
     token = _token(access_token)
     _allowed(ctx)
-    account = _live(platform).using(alias).get(pk=channel_account_id)
+    account = _pasted(_live(platform).using(alias).get(pk=channel_account_id))
     seen = _check(token, account)
     social = account.platform in SOCIAL
     ids = {"channel_account_id": str(account.pk)}  # F7b-12c: el registro, con la cuenta
     known = expiry.read(account.platform, token, **ids) if social else None  # F7b-12
     with transaction.atomic(using=alias):
         found = _live(platform).using(alias).select_for_update(no_key=True).annotate(db_now=Now())
-        account = found.get(pk=channel_account_id)
+        account = _pasted(found.get(pk=channel_account_id))
         old, status, detail = account.credential_id, account.status, account.status_detail
         credentials.revoke(ctx, old)  # antes de guardar la nueva: una viva por cuenta
         credential = credentials.store(ctx, account.pk, token, rotated=True, expiry=known)

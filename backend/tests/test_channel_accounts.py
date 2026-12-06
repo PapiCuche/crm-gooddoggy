@@ -31,6 +31,7 @@ pytestmark = pytest.mark.usefixtures("tenant_db")
 DB = psycopg.Connection[Any]
 NEW_TOKEN = "meta-sim-rotated-access-token-not-real-0000"  # noqa: S105 — ficticio
 SECOND = "100000000000003"
+THEIRS = {"phone_number_id": "100000000000013", "waba_id": "100000000000014"}  # de B (F7-13d3)
 
 
 class Down(FakeGraph):
@@ -46,6 +47,7 @@ def meta(crm: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, settings: Any) -
     ana (Owner de A) y para luis (de B)."""
     settings.META_ENABLED, settings.HTTP_ALLOWED_HOSTS = True, [transport.GRAPH_HOST]
     fake = FakeGraph(numbers={PHONE_NUMBER_ID: WABA_ID, SECOND: WABA_ID})
+    fake.numbers[THEIRS["phone_number_id"]] = THEIRS["waba_id"]
     transport.install(monkeypatch, fake)
     give(crm.b, crm.m_luis, {"channels.manage": None})
     return fake
@@ -229,7 +231,7 @@ def test_rotating_an_account_in_error_audits_the_way_back_and_low_quality_degrad
 def test_an_account_that_is_not_a_live_whatsapp_account_of_the_organization_does_not_exist(
     crm: SimpleNamespace, meta: FakeGraph
 ) -> None:
-    other, _ = connect(crm, "b", phone_number_id=SECOND)
+    other, _ = connect(crm, "b", **THEIRS)
     gone, _ = connect(crm)
     run(crm.a, crm.ana, accounts.disconnect, channel_account_id=gone.pk)
     sandbox = run(crm.a, crm.ana, commands.ensure_sandbox_account)

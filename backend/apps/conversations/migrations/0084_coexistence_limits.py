@@ -33,7 +33,7 @@ def quiet(body: str) -> str:
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("conversations", "0082_coexistence_sync_requests"),
+        ("conversations", "0083_channel_accounts_waba_owner"),
     ]
 
     operations = [
