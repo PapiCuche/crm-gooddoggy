@@ -405,9 +405,11 @@ allowed_importers = ["apps.deals.api", "apps.deals.opportunities", "apps.deals.o
 [[tool.importlinter.contracts]]
 name = "Entrantes y estados de WhatsApp: solo el procesador los importa (F7-04a, F7-06a; actor de sistema)"
 type = "protected"
-protected_modules = ["apps.conversations.inbound", "apps.conversations.delivery", "apps.conversations.history"]
-# `delivery` usa el instante creíble de `inbound` (`inbound.instant`)
-allowed_importers = ["apps.conversations.ingress", "apps.conversations.delivery", "apps.conversations.history"]
+protected_modules = ["apps.conversations.inbound", "apps.conversations.delivery", "apps.conversations.history",
+    "apps.conversations.contacts_sync"]
+# `delivery` usa el instante creíble de `inbound` (`inbound.instant`); F7-13i: la libreta, su bloqueo
+allowed_importers = ["apps.conversations.ingress", "apps.conversations.delivery", "apps.conversations.history",
+    "apps.conversations.contacts_sync"]
 
 [[tool.importlinter.contracts]]
 name = "Comandos de cotizaciones: solo su API los importa (F5-09a)"

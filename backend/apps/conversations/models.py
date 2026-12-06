@@ -210,6 +210,10 @@ class ChannelAccount(TenantModel):
         max_length=16, default="NOT_REQUESTED", db_default="NOT_REQUESTED"
     )
     history_sync_progress = models.SmallIntegerField(default=0, db_default=0)
+    # F7-13i (ADR-032 §7, D-COEX-03): la libreta; solo se lee si el alta la pidió (#1322).
+    contacts_sync_state = models.CharField(
+        max_length=16, default="NOT_REQUESTED", db_default="NOT_REQUESTED"
+    )
     created_by_user_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -336,6 +340,14 @@ class ChannelAccount(TenantModel):
                     | models.Q(history_sync_state="NOT_REQUESTED", history_sync_progress=0)
                 ),
                 name="channel_accounts_history_ck",
+            ),
+            models.CheckConstraint(  # F7-13i: la libreta, solo en la coexistencia
+                condition=models.Q(contacts_sync_state__in=HISTORY_STATES)
+                & (
+                    models.Q(connection_mode="COEXISTENCE")
+                    | models.Q(contacts_sync_state="NOT_REQUESTED")
+                ),
+                name="channel_accounts_contacts_ck",
             ),
             ExclusionConstraint(  # F7-13d: el WABA de una coexistencia, de una sola organización
                 name=COEX_WABA_OWNER,
