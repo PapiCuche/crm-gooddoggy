@@ -626,13 +626,13 @@ def test_the_whatsapp_channel_on_needs_a_send_limit_and_a_broker_for_it(
         env.check_meta([META_SECRET], META_VERIFY, "v23.0", (5, 600), send, broker)
 
 
-@pytest.mark.parametrize(("coex", "ok"), [((19, 1), True), ((39, 2), True), ((1, 60), True),
-                                          ((20, 1), False), ((40, 2), False), ((0, 1), False),
-                                          ((5, 0), False), ((5, 61), False)])  # fmt: skip
+@pytest.mark.parametrize(("coex", "ok"), [((19, 1), True), ((1, 1), True), ((20, 1), False),
+                                          ((39, 2), False), ((1, 60), False), ((0, 1), False),
+                                          ((5, 0), False)])  # fmt: skip
 def test_the_coexistence_send_limit_stays_under_meta_twenty_per_second(
     coex: tuple[int, int], ok: bool
 ) -> None:
-    """F7-13d5 (ADR-032 §9): 19,5 por segundo arranca; 20, no."""
+    """F7-13d5 (ADR-032 §9): de 1 a 19 por ventana de 1 s; 20, o una ventana más larga, no."""
     from config import env
     from config.settings import base
 

@@ -186,9 +186,9 @@ def check_meta(
             "CHANNEL_SEND_LIMIT (1 a 60 envíos, ventana de 1 a 60 s) y CELERY_BROKER_URL"
         )
     # F7-13d5 (ADR-032 §9): la coexistencia tiene un rendimiento fijo de 20 por segundo; su tope,
-    # por debajo (menos de 20 envíos por cada segundo de la ventana).
-    if not (1 <= coex_limit[0] < 20 * coex_limit[1] and 1 <= coex_limit[1] <= 60):
-        raise ImproperlyConfigured("CHANNEL_COEX_SEND_LIMIT: menos de 20 envíos por segundo")
+    # por debajo en cada segundo: ventana de 1 s (una más larga dejaría ráfagas de más de 20).
+    if not (1 <= coex_limit[0] < 20 and coex_limit[1] == 1):
+        raise ImproperlyConfigured("CHANNEL_COEX_SEND_LIMIT: de 1 a 19 envíos por ventana de 1 s")
 
 
 def check_ai_throttle(throttle: tuple[int, int]) -> None:

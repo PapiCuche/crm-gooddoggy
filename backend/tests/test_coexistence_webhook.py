@@ -328,18 +328,50 @@ def test_a_single_flaky_read_degrades_and_the_confirmation_restores_without_mail
     assert state(world.a, mine) == ("CONNECTED", None) and django_mail.outbox == []
 
 
-@pytest.mark.parametrize("error", [graph_api.GraphUnavailable, graph_api.ChannelNotEnabled])
+@pytest.mark.parametrize(("error", "outcome"), [
+    (graph_api.GraphUnavailable, "UNAVAILABLE"), (graph_api.ChannelNotEnabled, "UNAVAILABLE"),
+    (graph_api.GraphRejected, "APP_UNKNOWN"),  # p. ej., `is_on_biz_app` ya no existe (código 100)
+])  # fmt: skip
 def test_meta_unsure_about_the_app_never_degrades(
-    error: type[Exception], world: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
-) -> None:
+    error: type[Exception], outcome: str, world: SimpleNamespace, migrator: DB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
     mine = coex(world.a)
 
-    def unsure(*_: Any) -> None:
+    def unsure(*_: Any, **__: Any) -> None:
         raise error
 
     monkeypatch.setattr(graph_api, "business_app", unsure)
-    assert tasks.check_account(world.a, mine) == "UNAVAILABLE"
+    assert tasks.check_account(world.a, mine) == outcome
     assert state(world.a, mine) == ("CONNECTED", None) and events(migrator) == []
+
+
+def test_a_rejected_token_on_the_app_read_is_still_a_rejected_token(
+    world: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = coex(world.a)
+
+    def expired(*_: Any, **__: Any) -> None:
+        raise graph_api.TokenRejected
+
+    monkeypatch.setattr(graph_api, "business_app", expired)
+    assert tasks.check_account(world.a, mine) == "REJECTED"
+    assert state(world.a, mine) == ("ERROR", "TOKEN_INVALID")
+
+
+@pytest.mark.parametrize("body", [{}, {"platform_type": "CLOUD_API"},
+                                  {"is_on_biz_app": "false", "platform_type": "CLOUD_API"},
+                                  {"is_on_biz_app": None, "platform_type": "CLOUD_API"},
+                                  {"is_on_biz_app": True, "platform_type": "SMB"}])  # fmt: skip
+def test_only_an_explicit_false_is_a_definite_answer(
+    body: dict[str, Any], world: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = coex(world.a)
+    monkeypatch.setattr(graph_api, "_ask", lambda *_, **__: body)  # un 200 sin un «no» claro
+    for _ in range(2):
+        assert tasks.check_account(world.a, mine) == "UNAVAILABLE"
+    assert state(world.a, mine) == ("CONNECTED", None) and events(migrator) == []
+    assert django_mail.outbox == []
 
 
 @pytest.mark.parametrize("status", ["PENDING", "ERROR"])
