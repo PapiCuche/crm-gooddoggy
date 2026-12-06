@@ -21,7 +21,7 @@ import datetime as dt
 import re
 import secrets
 import unicodedata
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from django.conf import settings
@@ -559,6 +559,87 @@ def change_echo(
             payload={"conversation_id": str(convo.pk)},
         )  # fmt: skip
         return None
+
+
+class Said(NamedTuple):
+    """Un mensaje del historial ya leído (F7-13j): `delivery`, solo si lo envió el negocio."""
+
+    external: str
+    at: dt.datetime
+    inbound: bool
+    body: str
+    message_type: str
+    delivery: str | None
+
+
+def _history_id(at: dt.datetime, n: int) -> UUID:
+    """Un UUIDv7 con la hora del mensaje (y su puesto en el hilo): el chat, que ordena por id, lo
+    pone en su sitio aunque llegue en otro trozo, antes o después."""
+    ms, rand = int(at.timestamp()) * 1000 + min(n, 999), secrets.randbits(74)
+    return UUID(int=ms << 80 | 7 << 76 | (rand >> 62) << 64 | 2 << 62 | rand & (2**62 - 1))
+
+
+def record_history(
+    ctx: TenantContext, *, contact_id: UUID, channel_account_id: UUID, said: list[Said]
+) -> int:
+    """El hilo de un contacto en el historial importado (ADR-032 §8, F7-13j): sus mensajes
+    `HISTORY` en la conversación del historial de ese contacto en la cuenta, `CLOSED` (nunca la
+    viva: una no cerrada por contacto y cuenta), creada si no existe, sin asignación ni ventana
+    (`last_inbound_at` nulo). Un id que ya está en la cuenta (también uno llegado en vivo) no se
+    repite. Sin auditoría por mensaje ni eventos (ni IA, ni avisos, ni pantalla). Devuelve
+    cuántos mensajes nuevos escribió."""
+    alias = require_scope(ctx)
+    contact_id, account_id = _uuid(contact_id, "contacto"), _uuid(channel_account_id, "cuenta")
+    now = timezone.now()
+    rows = {s.external: s._replace(at=min(s.at, now)) for s in said if _external(s.external)}
+    mine = Message.objects.using(alias).filter(channel_account_id=account_id)
+    known = set(
+        mine.filter(external_message_id__in=list(rows)).values_list(
+            "external_message_id", flat=True
+        )
+    )
+    fresh = sorted((s for k, s in rows.items() if k not in known), key=lambda s: s.at)
+    if not fresh:
+        return 0
+    last = fresh[-1]
+    with transaction.atomic(using=alias):
+        found = (
+            mine.filter(origin="HISTORY", conversation__contact_id=contact_id)
+            .values_list("conversation_id", flat=True)
+            .first()
+        )
+        if found is None:
+            convo: Conversation = Conversation.objects.using(alias).create(
+                number=allocate(ctx, KEY, width=5, using=alias), contact_id=contact_id,
+                channel_account_id=account_id, status=Status.CLOSED, closed_at=last.at,
+                last_message_at=last.at, last_message_preview=_preview(last.body),
+                last_message_direction="INBOUND" if last.inbound else "OUTBOUND",
+            )  # fmt: skip
+        else:
+            convo = _locked(alias, found)
+            if last.at > convo.last_message_at:
+                convo.last_message_at, convo.last_message_preview = last.at, _preview(last.body)
+                convo.last_message_direction = "INBOUND" if last.inbound else "OUTBOUND"
+                convo.save(using=alias, update_fields=[*LAST, "updated_at"])
+        Message.objects.using(alias).bulk_create(
+            [_history_message(ctx, convo, n, s) for n, s in enumerate(fresh)],
+            batch_size=500, ignore_conflicts=True,
+        )  # fmt: skip
+    return len(fresh)
+
+
+def _history_message(ctx: TenantContext, convo: Conversation, n: int, said: Said) -> Message:
+    out = {} if said.inbound else {"delivery_status": said.delivery, "sent_at": said.at}
+    if said.delivery == "FAILED":
+        out |= {"failed_at": said.at, "provider_error_code": "PROVIDER_REJECTED"}
+    return Message(
+        id=_history_id(said.at, n), organization_id=ctx.organization_id, conversation_id=convo.pk,
+        channel_account_id=convo.channel_account_id, origin="HISTORY",
+        direction="INBOUND" if said.inbound else "OUTBOUND",
+        sender_type="CONTACT" if said.inbound else "BUSINESS_APP", body=_body(said.body),
+        external_message_id=said.external, message_type=said.message_type,
+        provider_timestamp=said.at, **out,
+    )  # fmt: skip
 
 
 def _insert(
