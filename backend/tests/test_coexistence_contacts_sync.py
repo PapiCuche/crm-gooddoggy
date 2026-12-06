@@ -5,12 +5,14 @@ para números con conversación en esa cuenta, sin escribir nada del contacto. P
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
 import psycopg
 import pytest
+from django.core.management import call_command
 from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
@@ -20,13 +22,14 @@ from apps.conversations.models import ChannelAccount
 from core.tenancy.scope import tenant_scope
 from tests.meta_sim import coexistence as sim
 from tests.meta_sim import webhooks
-from tests.meta_sim.webhooks import BSUID, CUSTOMER
+from tests.meta_sim.webhooks import BSUID, CUSTOMER, PHONE_NUMBER_ID, WABA_ID
 from tests.test_coexistence_echoes import talk, webhook
 from tests.test_coexistence_webhook import account, coex, events
 from tests.test_coexistence_webhook import ask as reach
 from tests.test_contacts_api import crm, real_stack
 from tests.test_memberships import ctx
 from tests.test_meta_webhook import channel, post
+from tests.test_pipelines_tables import as_migrator
 from tests.test_webhook_ingress import deliver, force, rows
 
 __all__ = ["channel", "crm", "real_stack", "talk"]  # las fixtures, para pytest
@@ -164,10 +167,12 @@ def test_an_unrelated_add_waits_for_a_running_history_and_then_matches_its_impor
 ) -> None:
     ask(migrator)
     reach(migrator.execute, "history", "IN_PROGRESS")
-    post(sim.contacts(sim.contact(phone=OTHER)))
+    post(sim.contacts(sim.contact(phone=OTHER, name=NAME, username="cliente.sim")))
     assert ingress.process() == {"FAILED": 1}
     (item,) = book(migrator)
     assert (item["payload"] is not None, item["attempts"]) == (True, 1)  # espera con su payload
+    assert item["payload"]["contact"] == {"phone_number": OTHER, "user_id": BSUID}  # sin nombres
+    assert traces(migrator, NAME, "cliente.sim") == []  # F7-13d5: en ninguna tabla
     said = sim.said("Antes", wamid="wamid.O1", phone=OTHER)
     post(sim.history(sim.chunk(sim.thread(said, phone=OTHER), progress=40)))
     assert ingress.process() == {"PROCESSED": 1}  # el historial, mientras la libreta espera
@@ -181,6 +186,66 @@ def test_an_unrelated_add_waits_for_a_running_history_and_then_matches_its_impor
     assert ingress.process() == {"IGNORED": 1}
     with tenant_scope(ctx(talk.crm.a)):
         assert not Contact.objects.filter(primary_phone_e164="+51900000078").exists()
+    assert migrator.execute("SELECT count(*) FROM webhook_failures").fetchone() == (0,)
+
+
+def traces(migrator: DB, *private: str) -> list[str]:
+    """Las tablas del esquema en las que aparece alguno de esos textos."""
+    tables = migrator.execute(
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+    ).fetchall()
+    return [t for (t,) in tables for text in private if migrator.execute(
+        f"SELECT 1 FROM {t} r WHERE strpos(r::text, %s) > 0 LIMIT 1", [text]  # noqa: S608
+    ).fetchone()]  # fmt: skip
+
+
+def test_history_wait_leaves_a_failure_row_only_for_its_own_kind(migrator: DB) -> None:
+    """La base: `HISTORY_WAIT` sin fila solo en la libreta; en otra clase es un fallo normal."""
+    for kind, key in (("contact_sync", "wa:contact:x"), ("message", "wa:msg:x")):
+        ingress.insert(kind, key, WABA_ID, PHONE_NUMBER_ID, {"id": "x"})
+        (item,) = ingress.claim()
+        assert ingress.mark(item, "FAILED", reason="HISTORY_WAIT") == "FAILED"
+    found = migrator.execute(
+        "SELECT w.kind, w.attempts, f.reason FROM webhook_ingress w"
+        " LEFT JOIN webhook_failures f ON f.ingress_id = w.id ORDER BY w.kind"
+    ).fetchall()
+    assert found == [("contact_sync", 1, None), ("message", 1, "HISTORY_WAIT")]  # gasta intento
+
+
+def test_rolling_back_restores_the_exact_previous_function(migrator: DB) -> None:
+    """ADR-033 §7: volver atrás deja el cuerpo de la `0073` tal cual, con su dueño y permisos."""
+    sql = (
+        "SELECT p.prosrc, p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig::text,"
+        " has_function_privilege('crm_app', p.oid, 'EXECUTE'),"
+        " has_function_privilege('public', p.oid, 'EXECUTE')"
+        " FROM pg_proc p WHERE p.proname = 'webhook_ingress_mark'"
+    )
+    now = migrator.execute(sql).fetchone()
+    before = import_module("apps.conversations.migrations.0084_coexistence_limits")
+    with as_migrator():
+        call_command("migrate", "conversations", before.Migration.dependencies[0][1], verbosity=0)
+        old = migrator.execute(sql).fetchone()
+        call_command("migrate", verbosity=0)
+    assert old is not None and now is not None and migrator.execute(sql).fetchone() == now
+    assert old[0].strip() == before._0073.Migration.operations[3].body.strip()
+    assert old[1:] == now[1:] == (True, "crm_migrator", now[3], True, False) and old[0] != now[0]
+
+
+@pytest.mark.parametrize("stored", ["+5215512345678", "+5491112345678"])
+@pytest.mark.parametrize("trunk", [True, False])
+def test_mexican_and_argentine_forms_of_the_same_number_are_related(
+    stored: str, trunk: bool, talk: SimpleNamespace, migrator: DB
+) -> None:
+    """Las rarezas de México (`1` tras `52`) y Argentina (`9` tras `54`): un contacto guardado con
+    la forma larga se relaciona con las dos formas que puede mandar la libreta."""
+    ask(migrator)
+    short = stored[:3] + stored[4:]
+    deliver(webhooks.text_message("Hola", wamid="wamid.V1", sender=short[1:]))
+    assert ingress.process() == {"PROCESSED": 1}
+    with tenant_scope(ctx(talk.crm.a)):
+        Contact.objects.filter(primary_phone_e164=short).update(primary_phone_e164=stored)
+    assert send(sim.contact(phone=(stored if trunk else short)[1:])) == {"PROCESSED": 1}
+    assert send(sim.contact(phone=stored[1:-1] + "9", at=sim.AT + 1)) == {"IGNORED": 1}
 
 
 # --- Concurrencia: el mismo resultado, una transición, ningún contacto ---------------------------

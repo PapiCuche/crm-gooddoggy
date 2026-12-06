@@ -19,12 +19,13 @@ def client() -> redis.Redis:
     )
 
 
-def allow(account_id: UUID) -> bool:
-    """¿Cabe otro envío de la cuenta en la ventana actual? Todo intento cuenta. Fija el plazo de la
+def allow(account_id: UUID, coexistence: bool = False) -> bool:
+    """¿Cabe otro envío de la cuenta en la ventana actual? Todo intento cuenta; una cuenta de la
+    coexistencia, con su propio tope (`CHANNEL_COEX_SEND_LIMIT`, F7-13d5). Fija el plazo de la
     clave al crearla y **también si no lo tiene** (`TTL < 0`: una clave que perdió su `EXPIRE`
     bloquearía la cuenta para siempre). Lanza si Redis no contesta: quien llama lo trata como un
     fallo pasajero (el mensaje no sale)."""
-    limit, window = settings.CHANNEL_SEND_LIMIT
+    limit, window = settings.CHANNEL_COEX_SEND_LIMIT if coexistence else settings.CHANNEL_SEND_LIMIT
     key, server = f"chn:send:{account_id}", client()
     with server.pipeline(transaction=True) as pipe:
         pipe.incr(key)

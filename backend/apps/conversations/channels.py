@@ -66,6 +66,7 @@ class Claim:
     parent_id: str | None = None  # el `external_parent_id`: la página por la que envía Instagram
     human_agent: bool = False  # la política decidió `HUMAN_AGENT_TAG` (ADR-035 §7)
     echo_token: str | None = field(default=None, repr=False)  # `message.metadata` (ADR-035 §6)
+    coexistence: bool = False  # la cuenta está en la coexistencia: su tope de envíos (F7-13d5)
 
 
 @dataclass(frozen=True, slots=True)
