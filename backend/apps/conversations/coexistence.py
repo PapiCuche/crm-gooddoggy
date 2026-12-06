@@ -14,11 +14,11 @@ from typing import Any
 
 from django.conf import settings
 from django.core import signing
-from django.db import IntegrityError, connections, transaction
+from django.db import IntegrityError, transaction
 
 from apps.conversations import accounts, credentials, graph, syncs
-from apps.conversations.accounts import NUMBER_REFUSED, BadNumber
-from apps.conversations.models import COEX_WABA_OWNER, META_ID, ChannelAccount, Credential, Platform
+from apps.conversations.accounts import NUMBER_REFUSED, TAKEN, BadNumber
+from apps.conversations.models import META_ID, ChannelAccount, Credential, Platform
 from core.ids import new_id
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
@@ -26,7 +26,6 @@ from core.tenancy.scope import require_scope
 STATE_SECONDS = 15 * 60  # como el segundo factor reciente que pide la ruta
 STATE_SALT = "conversations.coexistence.signup"
 NONCE = "coex_signup_nonce"  # la clave en la sesión del servidor
-TAKEN = ("channel_accounts_external_uq", COEX_WABA_OWNER)
 
 
 class StateRejected(Exception):  # noqa: N818 — un valor, no un fallo
@@ -93,11 +92,7 @@ def connect(
     account_id = new_id()
     try:
         with transaction.atomic(using=alias):
-            # De una en una por WABA, como las páginas (F7b-06e): dos organizaciones que guardan a
-            # la vez se esperarían en la `EXCLUDE` (un deadlock); así la segunda ve la primera.
-            with connections[alias].cursor() as cursor:
-                key = f"channel_waba:{waba}"
-                cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [key])
+            accounts.lock_waba(alias, waba)  # el mismo cerrojo que `connect_whatsapp`
             now = accounts._db_now(alias)
             credential = credentials.store(ctx, account_id, token)
             account = ChannelAccount.objects.using(alias).create(

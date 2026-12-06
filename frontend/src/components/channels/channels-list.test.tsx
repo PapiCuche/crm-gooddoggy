@@ -621,6 +621,13 @@ describe("Canales (F7-07b)", () => {
     expect(screen.queryByRole("button", { name: "Rotar token" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Desconectar" })).toBeNull();
   });
+
+  it("una cuenta en coexistencia no ofrece rotar un token pegado, sí desconectar (F7-13d3)", async () => {
+    mockApi({ [LIST]: page([account("a1", { connection_mode: "COEXISTENCE" })]) });
+    show();
+    expect(await screen.findByRole("button", { name: "Desconectar" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Rotar token" })).toBeNull();
+  });
 });
 
 // F7-13e: el botón del alta en coexistencia, solo si el backend la dice encendida; un `<a>` normal.

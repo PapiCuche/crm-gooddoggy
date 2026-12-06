@@ -2,9 +2,9 @@
 
 > **Estado: BORRADOR. No se ha enviado nada.** Ningún formulario se llena ni se envía sin la autorización escrita del propietario (D-TT-02 de [ADR-039](../adr/ADR-039-tiktok-channel.md#13-decisiones-del-propietario)). Este archivo vive en un repositorio **público**: no lleva ni llevará el nombre de la empresa, el RUC, dominios, correos, ids, nombres de personas ni datos de la tienda. Donde hacen falta, hay marcadores `<…>` que el propietario completa **fuera del repositorio**.
 
-- **Work item:** F7b-08 ([#863](https://github.com/PapiCuche/crm-gooddoggy/issues/863)).
+- **Work items:** F7b-08 ([#863](https://github.com/PapiCuche/crm-gooddoggy/issues/863)); F7b-TT-R1 ([#1274](https://github.com/PapiCuche/crm-gooddoggy/issues/1274), estado de las brechas y preguntas 4, 5, 6 y 14).
 - **Investigación de base:** [tiktok-business-messaging.md](tiktok-business-messaging.md) (fuentes [T…], [P…] y [L1] de su §13, leídas el 2026-11-16).
-- **Fecha del borrador:** 2026-11-16; revisado el 2026-11-22 sin cambios en [T2], [T5], [T14], [T18] ni [T19]-[T21]. Antes de enviarlo, releer [T2], [T14] y [T19]-[T21]: el portal puede haber cambiado.
+- **Fecha del borrador:** 2026-11-16; revisado el 2026-11-22 sin cambios en [T2], [T5], [T14], [T18] ni [T19]-[T21], y el 2026-12-06 (F7b-TT-R1) sin cambios en [T2], [T4], [T13], [T14], [T18] ni [T21]. Antes de enviarlo, releer [T2], [T14] y [T19]-[T21]: el portal puede haber cambiado.
 
 ## 1. Orden de los trámites
 
@@ -97,6 +97,8 @@ Cada fila: el control que pide TikTok [T14], la respuesta propuesta, la evidenci
 
 Antes de **contestar el cuestionario** (paso 5) conviene cerrar las marcadas «antes»; las demás pueden declararse como planificadas con fecha.
 
+**Estado al 2026-12-06 (F7b-TT-R1).** Nada se ha enviado a TikTok. B5 está hecha en el código: `clamd` corre en `infra/prod` en los dos modos de host (F7b-TT-D3, [#1278](https://github.com/PapiCuche/crm-gooddoggy/issues/1278)) y llega a producción con el próximo despliegue autorizado. Tienen work item abierto B3 (plantillas de políticas, F7b-TT-D1 [#1276](https://github.com/PapiCuche/crm-gooddoggy/issues/1276)), B6 (escaneo con OWASP ZAP y runbook, F7b-TT-D2 [#1277](https://github.com/PapiCuche/crm-gooddoggy/issues/1277)) y B9 (purga al desconectar, F7b-TT4b [#1287](https://github.com/PapiCuche/crm-gooddoggy/issues/1287)); B3 y B6 no dependen de ADR-039, y B9 va en la serie de ADR-039 tras la conexión OAuth (F7b-TT4a, [#1286](https://github.com/PapiCuche/crm-gooddoggy/issues/1286)). B1, B2, B4, B7, B8, B10 y B11 siguen en manos del propietario, sin cambios. Dos requisitos nuevos de ADR-039 §14 para la respuesta de seguridad: el servidor con el reloj sincronizado por NTP (la firma del webhook tiene un margen corto) y que la URL de consulta del webhook, que lleva el secreto de la app, nunca se registre.
+
 | #   | Brecha                                                             | Cierre propuesto                                                                                                                                       | Quién                      | Cuándo             |
 | --- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------- | ------------------ |
 | B1  | Dominio, correo de la empresa y sitio web                          | Registrar o confirmar el dominio de la empresa                                                                                                         | Propietario                | Antes del paso 1   |
@@ -120,9 +122,9 @@ Van con el formulario de admisión o en la respuesta al cuestionario:
 1. ¿Aprueban la Business Messaging API para un **anunciante directo** con un CRM propio de **uso interno** que gestiona solo su propia cuenta?
 2. ¿Confirman por escrito que una cuenta registrada en **Perú** entra en «Rest of World» y solo necesita la DSPR?
 3. ¿Aceptan la DSPR sin ISO 27001 ni SOC 2, con las políticas firmadas y un informe de escaneo de vulnerabilidades?
-4. ¿Necesita la mensajería el alcance «TikTok Accounts» y, por tanto, el Accounts API Access Application Form?
-5. ¿Cuál es el esquema de firma del webhook de la Business Messaging API (cabecera, secreto, margen de tiempo) y su política de reintentos?
-6. ¿Cuánto vive el token de acceso de una cuenta de empresa y cómo se renueva?
+4. ¿Necesita la mensajería el alcance «TikTok Accounts» de la app y, por tanto, el Accounts API Access Application Form (obligatorio desde el 2026-03-20 [T21])? Un integrador pide a la cuenta `message.list.read`, `message.list.send` y `message.list.manage`, más varios `user.info.*` y `user.insights` [P23]: ¿cuáles son los mínimos para solo recibir y responder mensajes?
+5. ¿Firma el webhook `DIRECT_MESSAGE` con `Tiktok-Signature: t=<segundos>,s=<hex>`, HMAC-SHA256 del secreto de la app sobre `t.cuerpo`, como TikTok for Developers [T12] y un integrador [P23]? ¿Qué margen de tiempo recomiendan? ¿Cuánto duran los reintentos (¿72 h, como [T17]?), y un reintento lleva una marca de tiempo nueva o la original? ¿Hay eventos distintos de `im_receive_msg`, `im_send_msg` e `im_mark_read_msg`?
+6. ¿Cuánto viven el token de acceso y el de renovación de una cuenta de empresa? Un integrador publica unas 24 h y unos 30 días [P2]. ¿La renovación devuelve siempre un token de renovación nuevo e invalida el anterior? ¿Qué pasa si la cuenta pasa más de 30 días sin renovar: hay que volver a autorizarla?
 7. ¿Las reglas de [T18] valen también para las conversaciones con seguimiento mutuo? ¿Existe un tope diario de conversaciones por cuenta?
 8. ¿Se pueden recibir videos o notas de voz, aunque no se puedan enviar? ¿Las imágenes funcionan para cuentas de Perú?
 9. ¿Hay costo por uso de la API?
@@ -130,3 +132,4 @@ Van con el formulario de admisión o en la respuesta al cuestionario:
 11. ¿Qué plazo de borrado esperan tras la desconexión de la cuenta?
 12. ¿Hay fecha de disponibilidad general, o un aviso previo de los cambios mientras siga en beta?
 13. ¿Pueden omitirse los alcances «Ad Account Management», «CTX Events Management» y «Measurement» si la app solo usa la mensajería?
+14. La consulta del webhook (`GET …/business/webhook/list/`) lleva el secreto de la app en la query string [T5]: ¿se puede consultar y configurar sin poner el secreto en la URL (en el cuerpo o en una cabecera)? Y para responder: ¿el `conversation_id` de un mismo cliente es estable en el tiempo, o puede cambiar (por ejemplo, tras 48 h sin mensajes)? Un integrador lo usa como destinatario del envío [P23].

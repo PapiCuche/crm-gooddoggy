@@ -347,7 +347,12 @@ def test_the_counts_function_gives_only_counts_and_closed_codes_and_is_locked_do
     failed_sends(world, migrator, now - 1, "PROVIDER_ERROR")
     failed_sends(world, migrator, now - 1, "RATE_LIMITED", when=at(now, 0))  # al cerrar: siguiente
     token_invalid(world.a, migrator, now - 1, "555000000099")  # cuenta, pero sin código
-    other = make(world.b, status="ERROR", status_detail="PROVIDER_ERROR")  # otro motivo: no cuenta
+    other = make(  # otro motivo: no cuenta. Con su WABA: uno es de una sola organización
+        world.b,
+        status="ERROR",
+        status_detail="PROVIDER_ERROR",
+        external_parent_id="100000000000005",
+    )
     migrator.execute(
         "UPDATE channel_accounts SET updated_at = %s WHERE id = %s", [at(now - 1), other.pk]
     )
