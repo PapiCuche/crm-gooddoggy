@@ -192,7 +192,7 @@ def test_an_unknown_number_or_a_cloud_api_account_ignores_the_item(
     )
 
 
-@pytest.mark.parametrize("name", ("echo_no_phone", "contact_add"))  # sin teléfono: #1344
+@pytest.mark.parametrize("name", ("echo_no_phone",))  # sin teléfono: #1344 (la libreta: F7-13i)
 def test_a_routed_coexistence_item_waits_for_its_processor_and_is_never_lost_or_acted_on(
     name: str, world: SimpleNamespace, migrator: DB
 ) -> None:
