@@ -8,8 +8,10 @@ y `COEXISTENCE` de un WABA conviven; una cuenta borrada no cuenta.
 
 Una `EXCLUDE` no admite `NOT VALID`: si ya hubiera un WABA vivo en dos organizaciones, la migración
 se niega antes de crearla y dice **cuántos**, sin ids; se desconecta una cuenta de cada par y se
-repite. Nunca borra nada. Necesita BYPASSRLS (crm_migrator), como la `0049`. Antes de contar bloquea
-la tabla frente a escrituras (`SHARE ROW EXCLUSIVE`) con `lock_timeout` de 5 s en los dos sentidos.
+repite. Nunca borra nada. Necesita BYPASSRLS (crm_migrator), como la `0049`. Antes de contar toma
+de una vez el bloqueo que pide la `EXCLUDE` (`ACCESS EXCLUSIVE`), también hacia atrás: subirlo
+después desde uno menor podía chocar en un deadlock con una transacción de la imagen anterior que ya
+leyó la tabla. `lock_timeout` de 5 s en los dos sentidos.
 `btree_gist` ya está (`0049`).
 
 Imagen anterior sobre el esquema nuevo (ADR-033 §7): toda escritura suya sigue valiendo salvo la
@@ -23,6 +25,7 @@ import django.contrib.postgres.constraints
 from django.db import migrations, models
 
 LOCK = "SET LOCAL lock_timeout = '5s'"
+TAKE = "LOCK TABLE public.channel_accounts IN ACCESS EXCLUSIVE MODE"  # el que pide la `EXCLUDE`
 SHARED = """
 SELECT count(DISTINCT a.external_parent_id) FROM public.channel_accounts a
 WHERE a.deleted_at IS NULL AND a.platform = 'WHATSAPP' AND EXISTS (
@@ -40,7 +43,7 @@ def refuse_shared_wabas(cursor: Any) -> None:
             "conversations 0083: run as crm_migrator with BYPASSRLS (RLS hides rows)"
         )
     # nadie conecta otro número hasta que exista la `EXCLUDE`: lo contado no cambia por detrás
-    cursor.execute("LOCK TABLE public.channel_accounts IN SHARE ROW EXCLUSIVE MODE")
+    cursor.execute(TAKE)
     cursor.execute(SHARED)
     count = cursor.fetchone()[0]
     if count:
@@ -76,5 +79,5 @@ class Migration(migrations.Migration):
                 name="channel_accounts_waba_owner_ex",
             ),
         ),
-        migrations.RunSQL(migrations.RunSQL.noop, LOCK),  # hacia atrás corre primero
+        migrations.RunSQL(migrations.RunSQL.noop, [LOCK, TAKE]),  # hacia atrás corre primero
     ]

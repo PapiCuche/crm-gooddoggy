@@ -14,6 +14,7 @@ import pytest
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import connections
 
+from apps.access.selectors import AccessDenied
 from apps.conversations import accounts, coexistence, graph
 from apps.conversations.models import WABA_OWNER
 from tests.meta_sim.graph import FakeGraph
@@ -30,6 +31,7 @@ from tests.test_channel_accounts import (
 )
 from tests.test_channel_accounts_api import BASE, signed
 from tests.test_coexistence_signup import COEXIST, COUNTS, coex, inside_alone
+from tests.test_member_branch import DENIED
 from tests.test_self_context import NOT_FOUND, reply
 from tests.test_social_page_owner import INSERT as OLD_WRITE  # la forma de la imagen anterior
 from tests.test_social_page_owner import app
@@ -155,7 +157,11 @@ def test_a_coexistence_account_refuses_a_pasted_token_and_others_do_not_exist(
 ) -> None:
     mine = connect_as(crm, "COEXISTENCE", "a", PHONE_NUMBER_ID)
     both.calls.clear()
-    before = everything(migrator)
+    before, token = everything(migrator), {"access_token": NEW_TOKEN}
+    for who in (crm.sam, crm.bea):  # sin `channels.manage`: el permiso antes que el modo
+        with pytest.raises(AccessDenied):
+            run(crm.a, who, accounts.rotate_token, channel_account_id=mine.pk, **token)
+        assert reply(send(signed(who), "post", f"{BASE}{mine.pk}/token/", token)) == DENIED
     with pytest.raises(accounts.PastedTokenRefused):  # suya: un estado, no un 404
         run(crm.a, crm.ana, accounts.rotate_token, channel_account_id=mine.pk,
             access_token=NEW_TOKEN)  # fmt: skip
@@ -163,7 +169,6 @@ def test_a_coexistence_account_refuses_a_pasted_token_and_others_do_not_exist(
         with pytest.raises(ObjectDoesNotExist):
             run(crm.b, crm.luis, accounts.rotate_token, channel_account_id=target,
                 access_token=NEW_TOKEN)  # fmt: skip
-    token = {"access_token": NEW_TOKEN}
     answer = send(signed(crm.ana), "post", f"{BASE}{mine.pk}/token/", token)
     assert (answer.status_code, answer.json()["code"]) == (409, "CHANNEL_COEXISTENCE_TOKEN")
     luis, theirs = signed(crm.luis), BASE.replace("org-a", "org-b")
@@ -183,7 +188,7 @@ def test_the_migration_refuses_wabas_already_shared_and_says_only_how_many(
         cursor.execute(COEXIST, [uuid4(), crm.a, "WHATSAPP", SECOND, WABA_ID, "COEXISTENCE", AT])
         step.refuse_shared_wabas(cursor)  # un WABA en una sola organización: pasa
         held = "SELECT mode FROM pg_locks WHERE pid = pg_backend_pid() AND relation = %s::regclass"
-        assert ("ShareRowExclusiveLock",) in cursor.execute(held, ["channel_accounts"]).fetchall()
+        assert ("AccessExclusiveLock",) in cursor.execute(held, ["channel_accounts"]).fetchall()
         cursor.execute(f"ALTER TABLE channel_accounts DROP CONSTRAINT {WABA_OWNER}")
         theirs = uuid4()
         cursor.execute(OLD_WRITE, [theirs, crm.b, "WHATSAPP", "100000000000446", WABA_ID])
