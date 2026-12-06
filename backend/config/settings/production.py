@@ -19,6 +19,7 @@ from config.settings.base import (
     APP_ORIGIN,
     CELERY_BROKER_URL,
     CHANNEL_CHECK_THROTTLE,
+    CHANNEL_COEX_SEND_LIMIT,
     CHANNEL_SEND_LIMIT,
     DEFAULT_FROM_EMAIL,
     EMAIL_HOST,
@@ -110,12 +111,12 @@ if MAIL_BACKEND != "smtp":
 # no se arranca. Aquí nunca se deriva una de desarrollo.
 if not SECRETS_KEKS:
     raise ImproperlyConfigured("SECRETS_KEKS es obligatorio en production (ADR-022 §6)")
-# ADR-029: con el canal de WhatsApp encendido, sus ajustes son obligatorios y válidos. Apagado
-# (el valor por omisión) no se exige nada.
 # F7-13d (ADR-032 §1.6): solo la activación del propietario (F7-13k) cambia esta comprobación.
 # Sin importarla por nombre: apagada no se configura (no va en la plantilla del entorno).
 if META_COEXISTENCE_ENABLED or META_COEX_HISTORY_SYNC_ALLOWED:  # noqa: F405
     raise ImproperlyConfigured("La coexistencia de WhatsApp espera la activación (F7-13k)")
+# ADR-029: con el canal de WhatsApp encendido, sus ajustes son obligatorios y válidos. Apagado
+# (el valor por omisión) no se exige nada.
 if META_ENABLED:
     env.check_meta(
         META_APP_SECRETS,
@@ -124,6 +125,7 @@ if META_ENABLED:
         CHANNEL_CHECK_THROTTLE,
         CHANNEL_SEND_LIMIT,
         CELERY_BROKER_URL,
+        CHANNEL_COEX_SEND_LIMIT,
     )
 
 env.check_floor_throttle(QUOTE_FLOOR_THROTTLE)  # el tope del oráculo del costo (F5-09e2)

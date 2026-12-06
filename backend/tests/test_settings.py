@@ -626,6 +626,25 @@ def test_the_whatsapp_channel_on_needs_a_send_limit_and_a_broker_for_it(
         env.check_meta([META_SECRET], META_VERIFY, "v23.0", (5, 600), send, broker)
 
 
+@pytest.mark.parametrize(("coex", "ok"), [((19, 1), True), ((1, 1), True), ((20, 1), False),
+                                          ((39, 2), False), ((1, 60), False), ((0, 1), False),
+                                          ((5, 0), False)])  # fmt: skip
+def test_the_coexistence_send_limit_stays_under_meta_twenty_per_second(
+    coex: tuple[int, int], ok: bool
+) -> None:
+    """F7-13d5 (ADR-032 §9): de 1 a 19 por ventana de 1 s; 20, o una ventana más larga, no."""
+    from config import env
+    from config.settings import base
+
+    args = ([META_SECRET], META_VERIFY, "v23.0", (5, 600), (20, 1), "r")
+    env.check_meta(*args, base.CHANNEL_COEX_SEND_LIMIT)  # el del código, siempre válido
+    if ok:
+        env.check_meta(*args, coex)
+        return
+    with pytest.raises(ImproperlyConfigured, match="CHANNEL_COEX_SEND_LIMIT"):
+        env.check_meta(*args, coex)
+
+
 SIMULATOR = "http://meta-sim:8090"
 MIGRATE_ENV: dict[str, str | None] = {
     "DATABASE_URL": None, "DATABASE_MIGRATOR_URL": "postgres://crm_migrator:x@db:5432/crm",

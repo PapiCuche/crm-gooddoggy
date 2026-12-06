@@ -147,7 +147,7 @@ def admit(claim: Claim) -> str | SendResult:
     salvo que falte la clave en este despliegue (no es del token: se reintenta)."""
     assert claim.credential is not None  # noqa: S101 — quien llama ya lo comprobó
     try:
-        room = limiter.allow(claim.account_id)
+        room = limiter.allow(claim.account_id, claim.coexistence)
     except Exception:  # Redis caído: falla cerrado hacia el reintento, sin registrar el error
         logger.warning("channel.limiter_unavailable")
         raise TemporaryChannelError from None

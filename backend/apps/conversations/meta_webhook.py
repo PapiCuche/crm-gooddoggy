@@ -40,8 +40,8 @@ La coexistencia con la app WhatsApp Business (F7-13f, ADR-032 §3): un ítem por
 (`wa:echo:<id>`), por trozo de historial (`wa:history:<número>:<fase>:<orden>:<resumen>`, o
 `…:declined:<entry.time>`), por contacto y acción (`wa:contact:<número>:<resumen del BSUID>:
 <acción>:<hora>`) y por evento de cuenta (`account`, con el WABA de `waba_info`:
-`wa:account_update:<WABA>:<entry.time>:<resumen>`). Los demás `account_update` siguen como
-`other`, con su clave de siempre.
+`wa:account_update:<WABA>:<entry.time>:<resumen>`). Sin `entry.time` válido, la hora de recepción
+en segundos (F7-13d3). Los demás `account_update` siguen como `other`, con su clave de siempre.
 """
 
 import hashlib
@@ -49,6 +49,7 @@ import hmac
 import json
 import math
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
@@ -231,12 +232,12 @@ def _parent(waba: str, value: dict[str, Any]) -> str:
 
 def _at(value: Any) -> int:
     """`entry.time` para la clave de un evento de cuenta o de un rechazo del historial: dos eventos
-    iguales en otro momento son dos ítems. Sin él, `0` (la clave de siempre, por contenido)."""
-    if value is None:
-        return 0
-    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value < TIME_MAX:
-        raise Invalid("time")
-    return value
+    iguales en otro momento son dos ítems. Sin él o mal formado, la hora de recepción en segundos
+    (F7-13d3): lo peor es un duplicado inofensivo (otra degradación y otra lectura de Meta), no un
+    evento perdido como repetido ni descartado."""
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < TIME_MAX:
+        return value
+    return int(time.time())
 
 
 def _bounded(value: Any, high: int) -> int:
@@ -266,8 +267,10 @@ def _chunk(waba: str, number: str, chunk: dict[str, Any], at: Any) -> Item:
 
 
 def _contact(waba: str, number: str, row: dict[str, Any], at: Any) -> Item:
-    """Un contacto de la libreta y su acción. El BSUID va resumido en la clave: es un dato
-    personal y la clave sale en el listado de la ingesta (ADR-032 §10)."""
+    """Un contacto de la libreta y su acción, minimizado antes de guardarlo (F7-13d5, D-COEX-03):
+    solo el teléfono y el usuario; nombres y alias nunca llegan a la base ni a un registro. El
+    BSUID va resumido en la clave: es un dato personal y la clave sale en el listado de la ingesta
+    (ADR-032 §10)."""
     person, meta, action = row.get("contact"), row.get("metadata"), row.get("action")
     user = person.get("user_id") if isinstance(person, dict) else None
     when = meta.get("timestamp") if isinstance(meta, dict) else None
@@ -277,6 +280,9 @@ def _contact(waba: str, number: str, row: dict[str, Any], at: Any) -> Item:
         raise Invalid("contact")
     who = hashlib.sha256(user.encode("utf-8", "surrogatepass")).hexdigest()[:32]
     key = f"wa:contact:{number}:{who}:{action}:{when}"  # por número (ADR-040)
+    assert isinstance(person, dict)  # noqa: S101 — con `user_id` de texto, es un objeto
+    kept = {k: person[k] for k in ("phone_number", "user_id") if k in person}
+    row = {"type": "contact", "action": action, "metadata": {"timestamp": when}, "contact": kept}
     return Item("contact_sync", key, waba, number, row)
 
 

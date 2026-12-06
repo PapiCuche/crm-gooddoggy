@@ -394,7 +394,10 @@ def test_marking_closes_the_item_empties_the_payload_and_keeps_the_hash(
 def test_marking_refuses_a_status_or_a_route_it_cannot_trust(
     crm: SimpleNamespace, args: dict[str, Any]
 ) -> None:
-    mine, theirs = make(crm.a), make(crm.b, external_account_id=OTHER_NUMBER)
+    mine, theirs = (
+        make(crm.a),
+        make(crm.b, external_account_id=OTHER_NUMBER, external_parent_id=OTHER_WABA),
+    )
     put("k")
     [item] = ingress.claim(1)
     org = {True: (crm.a, mine.pk), "alone": (crm.a, None), "foreign": (crm.a, theirs.pk)}
@@ -501,7 +504,8 @@ def test_the_tenant_comes_from_the_registered_account_never_from_the_payload(
     crm: SimpleNamespace, migrator: DB
 ) -> None:
     """Prueba T11: un payload que dice ser de otra organización no cambia el enrutado."""
-    mine, theirs = account(crm.a), account(crm.b, external_account_id=OTHER_NUMBER)
+    mine = account(crm.a)  # B, con su WABA: un WABA es de una sola organización (F7-13d3)
+    theirs = account(crm.b, external_account_id=OTHER_NUMBER, external_parent_id=OTHER_WABA)
     lie = text("wamid.1") | {"organization_id": str(crm.b), "channel_account_id": str(theirs.pk)}
     assert deliver(lie).status_code == 200
     assert ingress.process() == {"PROCESSED": 1}
