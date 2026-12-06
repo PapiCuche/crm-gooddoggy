@@ -13,6 +13,7 @@ contacto (`contacts.view` y su alcance); si no, `null`. Los mensajes y el simula
 
 from collections.abc import Mapping
 from typing import Any
+from uuid import UUID
 
 from django.db.models import Case, Exists, F, OuterRef, Q, QuerySet, Subquery, When
 from drf_spectacular.utils import extend_schema, extend_schema_field, extend_schema_view
@@ -26,7 +27,7 @@ from apps.access.selectors import scoped
 from apps.contacts.selectors import contacts
 from apps.conversations import limits, selectors
 from apps.conversations.api.attention import human_request
-from apps.conversations.models import ChannelAccount, Conversation, Platform, Status
+from apps.conversations.models import ChannelAccount, Conversation, Message, Platform, Status
 from core.api.pagination import RecencyPagination
 from core.api.schema import errors
 from core.tenancy import context
@@ -113,6 +114,22 @@ class ConversationDetailSerializer(ConversationSerializer):
     closed_at = serializers.DateTimeField(allow_null=True)
     created_at = serializers.DateTimeField()
     updated_at = serializers.DateTimeField()
+    history_conversation_id = serializers.SerializerMethodField(
+        help_text="F7-13j2: la conversación del historial anterior a la conexión (WhatsApp, "
+        "coexistencia) del mismo contacto y cuenta, solo si quien consulta también la ve "
+        "(`conversations.view` y su alcance); si no, o si no hay, `null`."
+    )
+
+    @extend_schema_field(serializers.UUIDField(allow_null=True))
+    def get_history_conversation_id(self, convo: Conversation) -> UUID | None:
+        ectx = request_context(self.context["request"])
+        assert ectx is not None  # noqa: S101 — `HasPermission` ya lo comprobó
+        imported = Message.objects.filter(conversation_id=OuterRef("pk"), origin="HISTORY")
+        found = selectors.conversations().filter(
+            Exists(imported), contact_id=convo.contact_id, status=Status.CLOSED,
+            channel_account_id=convo.channel_account_id,
+        ).exclude(pk=convo.pk)  # fmt: skip
+        return scoped(ectx, "conversations.view", found).values_list("pk", flat=True).first()
 
 
 class BoxFilterSerializer(serializers.Serializer[Any]):

@@ -14934,6 +14934,15 @@ components:
         updated_at:
           type: string
           format: date-time
+        history_conversation_id:
+          type: string
+          format: uuid
+          nullable: true
+          readOnly: true
+          description: 'F7-13j2: la conversación del historial anterior a la conexión
+            (WhatsApp, coexistencia) del mismo contacto y cuenta, solo si quien consulta
+            también la ve (`conversations.view` y su alcance); si no, o si no hay,
+            `null`.'
       required:
       - ai_excluded_at
       - assigned_at
@@ -14946,6 +14955,7 @@ components:
       - closed_at
       - contact
       - created_at
+      - history_conversation_id
       - human_request
       - id
       - last_inbound_at

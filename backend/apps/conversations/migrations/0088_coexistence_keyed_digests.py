@@ -49,7 +49,7 @@ def legacy_seen(body: str) -> str:
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("conversations", "0084_coexistence_limits"),
+        ("conversations", "0087_validate_history_queue_and_guards"),
     ]
 
     operations = [

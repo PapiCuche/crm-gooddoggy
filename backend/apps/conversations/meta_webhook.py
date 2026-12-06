@@ -65,7 +65,7 @@ from django.http import Http404, HttpRequest, HttpResponse, HttpResponseNotAllow
 from django.views.decorators.csrf import csrf_exempt
 
 from apps.conversations import ingest_alerts, ingress
-from apps.conversations.models import EXTERNAL_ID, META_ID
+from apps.conversations.models import EXTERNAL_ID, HIST, META_ID
 from core import sealed
 from core.observability.logging import get_logger
 
@@ -149,6 +149,13 @@ def _mid(value: Any) -> Any:
     extremos, como exige `record_inbound`. Si no, se descarta aquí y no se reintenta en vano."""
     if isinstance(value, str) and (value != value.strip() or not value.isprintable()):
         raise Invalid("mid")
+    return _unreserved(value)
+
+
+def _unreserved(value: Any) -> Any:
+    """F7-13j2: `hist:` es el espacio de los ids importados (`HIST`); nada en vivo lo usa."""
+    if isinstance(value, str) and value.startswith(HIST):
+        raise Invalid("mid")
     return value
 
 
@@ -180,12 +187,14 @@ def _message(waba: str, number: str, message: dict[str, Any]) -> Item:
         # y uniones de emoji son normales. Aquí solo el tipo y el tamaño; limpiarlo es de F7-04.
         if not isinstance(body, str) or not 1 <= len(body) <= TEXT_MAX:
             raise Invalid("text")
-    return Item("message", f"wa:msg:{_quote(message.get('id'), ID_MAX)}", waba, number, message)
+    return Item(
+        "message", f"wa:msg:{_quote(_unreserved(message.get('id')), ID_MAX)}", waba, number, message
+    )
 
 
 def _status(waba: str, number: str, status: dict[str, Any]) -> Item:
     state = _quote(status.get("status"), 32)
-    key = f"wa:status:{_quote(status.get('id'), ID_MAX)}:{state}"
+    key = f"wa:status:{_quote(_unreserved(status.get('id')), ID_MAX)}:{state}"
     return Item("status", key, waba, number, status)
 
 
