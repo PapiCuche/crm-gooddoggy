@@ -45,6 +45,7 @@ TOKEN_EXPIRY = ("UNKNOWN", "NEVER", "AT")  # F7b-12b, `selectors.channel_account
 COEX_DISABLED = "El alta con la app WhatsApp Business no está habilitada en este despliegue."
 RESTART = "No se pudo completar el alta con Meta. Vuelve a iniciar el alta."
 NOT_ON_APP = "Ese número no está en la app WhatsApp Business del teléfono."
+PASTED = "Este número usa la app WhatsApp Business: su token no se cambia pegando otro."
 FIELD = {"MESSENGER": "page_id", "INSTAGRAM": "instagram_account_id"}  # la cuenta que se registra
 
 
@@ -181,6 +182,8 @@ def channel_errors(platform: str = Platform.WHATSAPP) -> Iterator[None]:
         raise ApiError("CHANNEL_CREDENTIALS_REJECTED", 400, refused) from None
     except graph.GraphUnavailable:
         raise ApiError("CHANNEL_PROVIDER_UNAVAILABLE", 503, UNAVAILABLE) from None
+    except accounts.PastedTokenRefused:  # F7-13d3: la cuenta es suya; un 404 sería falso
+        raise ApiError("CHANNEL_COEXISTENCE_TOKEN", 409, PASTED) from None
     except graph.ChannelNotEnabled:
         disabled = DISABLED if whatsapp else SOCIAL_DISABLED
         raise ApiError("CHANNEL_NOT_ENABLED", 409, disabled) from None
@@ -220,7 +223,8 @@ class ConnectView(APIView):
         responses={200: WhatsAppAccountSerializer, **errors(400, 401, 403, 404, 409, 429, 503)},
         description="Cambia el token de la cuenta (`channels.manage`): se comprueba con Meta "
         "contra el mismo número y WABA, sustituye al anterior (que se invalida y pierde su "
-        "cifrado). 404: no existe, es de otra organización o ya está desconectada.",
+        "cifrado). 404: no existe, es de otra organización o ya está desconectada. 409 "
+        "`CHANNEL_COEXISTENCE_TOKEN`: está en coexistencia (su token no se pega).",
     ),
 )
 class RotateTokenView(APIView):
