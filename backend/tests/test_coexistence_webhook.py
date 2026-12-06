@@ -10,6 +10,7 @@ from uuid import UUID
 import psycopg
 import pytest
 from django.core import mail as django_mail
+from django.db import connection
 from django.utils import timezone
 
 from apps.conversations import accounts, credentials, ingress, meta_webhook, tasks
@@ -65,9 +66,34 @@ def account(org: UUID, number: str = PHONE_NUMBER_ID, waba: str = WABA_ID, **ove
 
 
 def coex(org: UUID, number: str = PHONE_NUMBER_ID, waba: str = WABA_ID, **over: Any) -> UUID:
-    now = timezone.now()
-    return account(org, number, waba, connection_mode="COEXISTENCE", coexistence_onboarded_at=now,
+    """Con `history_sync_state` o `contacts_sync_state`, nace `NOT_REQUESTED` y llega por sus pasos
+    (la guardia de la `0082`, F7-13d2)."""
+    now, wanted = (
+        timezone.now(),
+        {k: over.pop(f"{k}_sync_state", None) for k in ("history", "contacts")},
+    )
+    mine = account(org, number, waba, connection_mode="COEXISTENCE", coexistence_onboarded_at=now,
                    **over)  # fmt: skip
+    with tenant_scope(ctx(org)), connection.cursor() as cursor:
+        for kind, state in wanted.items():
+            ask(cursor.execute, kind, state or "NOT_REQUESTED", f"id = '{mine}'")
+    return mine
+
+
+def ask(execute: Any, kind: str = "history", state: str = "REQUESTED", where: str = "TRUE") -> None:
+    """Lleva las cuentas `NOT_REQUESTED` a `state` por pasos que la guardia admite; `REQUESTED`,
+    con quién y cuándo, como la tarea de F7-13d2."""
+    path = {"NOT_REQUESTED": (), "IN_PROGRESS": ("REQUESTED", "IN_PROGRESS"),
+            "COMPLETE": ("REQUESTED", "COMPLETE")}.get(state, (state,))  # fmt: skip
+    if (kind, state) == ("history", "DECLINED"):  # solo de una petición
+        path = ("REQUESTED", "DECLINED")
+    was = "NOT_REQUESTED"
+    for step in path:
+        stamp = f", {kind}_sync_requested_by = gen_random_uuid(), {kind}_sync_requested_at = now()"
+        sets = f"{kind}_sync_state = %s{stamp * (step == 'REQUESTED')}"
+        execute(f"UPDATE channel_accounts SET {sets} WHERE {kind}_sync_state = %s AND {where}",  # noqa: S608
+                [step, was])  # fmt: skip
+        was = step
 
 
 def events(migrator: DB) -> list[str]:

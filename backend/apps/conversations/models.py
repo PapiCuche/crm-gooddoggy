@@ -214,6 +214,11 @@ class ChannelAccount(TenantModel):
     contacts_sync_state = models.CharField(
         max_length=16, default="NOT_REQUESTED", db_default="NOT_REQUESTED"
     )
+    # F7-13d2 (#1322): quién pidió cada una y cuándo, solo al pasar a `REQUESTED` (la `0082`).
+    contacts_sync_requested_by = models.UUIDField(null=True, blank=True)
+    contacts_sync_requested_at = models.DateTimeField(null=True, blank=True)
+    history_sync_requested_by = models.UUIDField(null=True, blank=True)
+    history_sync_requested_at = models.DateTimeField(null=True, blank=True)
     created_by_user_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

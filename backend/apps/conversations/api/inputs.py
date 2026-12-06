@@ -11,7 +11,7 @@ from apps.conversations import commands, graph, outbound_media
 from apps.conversations.accounts import ACCOUNT_REFUSED, NUMBER_REFUSED, _name
 from apps.conversations.models import BODY_MAX, META_ID, TOKEN_FORMAT, Platform
 from apps.conversations.text import clean_body
-from core.api.strict import Choice, Closed, Id, Text, Whole
+from core.api.strict import Choice, Closed, Flag, Id, Text, Whole
 
 
 class Checked(Text):
@@ -174,3 +174,11 @@ class EmbeddedSignupSerializer(Closed, serializers.Serializer[Any]):
     state = Text(max_length=1024, help_text="El `state` que dio el comienzo del alta.")
     phone_number_id = Pattern(META_ID, NUMBER_REFUSED, help_text="El número (`phone_number_id`).")
     waba_id = Pattern(META_ID, "Identificador no válido.", help_text="El WABA del evento.")
+    # F7-13d2 (#1322): las dos sincronizaciones de una sola vez, solo si se piden (`true`).
+    sync_contacts = Flag(
+        default=False, help_text="Pedir la libreta del teléfono (con su ajuste encendido)."
+    )
+    sync_history = Flag(
+        default=False,
+        help_text="Pedir el historial de 180 días: con su ajuste encendido y solo un Owner (E2).",
+    )
