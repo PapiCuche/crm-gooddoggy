@@ -19,7 +19,7 @@ from tests.meta_sim.graph import TEST_TOKEN, FakeGraph
 from tests.meta_sim.webhooks import PHONE_NUMBER_ID, WABA_ID
 from tests.test_channel_accounts import (
     NEW_TOKEN,
-    SECOND,
+    THEIRS,
     Down,
     connect,
     crm,
@@ -162,7 +162,7 @@ def test_a_malformed_taken_and_foreign_number_get_the_very_same_answer(
 def test_an_account_that_is_not_yours_is_not_found_the_same_way_whichever_it_is(
     crm: SimpleNamespace, meta: FakeGraph, path: str
 ) -> None:
-    other, _ = connect(crm, "b", phone_number_id=SECOND)
+    other, _ = connect(crm, "b", **THEIRS)
     gone, _ = connect(crm)
     ana = signed(crm.ana)
     assert send(ana, "delete", f"{BASE}{gone.pk}/", None).status_code == 204

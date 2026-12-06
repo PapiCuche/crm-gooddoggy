@@ -238,7 +238,11 @@ def test_going_back_with_connected_accounts_forgets_their_tokens_and_goes_forwar
     pasan a `ERROR`) y la migración vuelve a aplicarse; si no, la FK impediría volver adelante."""
     live = ready(crm.a)  # CONNECTED, con credencial
     pending = ready(
-        crm.b, status="PENDING", last_healthcheck_at=None, external_account_id="100000000000004"
+        crm.b,
+        status="PENDING",
+        last_healthcheck_at=None,
+        external_account_id="100000000000004",
+        external_parent_id="100000000000005",  # su WABA: de una sola organización (F7-13d3)
     )  # no conectada
     left = "SELECT status, status_detail, credential_id FROM channel_accounts WHERE id = %s"
     assert migrator.execute(left, [live.pk]).fetchone()[2] is not None  # type: ignore[index]
