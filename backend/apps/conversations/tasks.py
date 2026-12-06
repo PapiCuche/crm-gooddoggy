@@ -626,7 +626,14 @@ def reseal_credentials(max_orgs: int = 50, batch_size: int = 100) -> dict[str, i
 def process_webhook_ingress(batch_size: int = 50) -> dict[str, int]:
     """Enruta los ítems recibidos de los webhooks de Meta (F7-03b): reclama lotes, resuelve la
     cuenta y los cierra. Sin tenant al empezar: el de cada ítem sale de la cuenta registrada."""
-    return ingress.process(batch_size)
+    return ingress.process(batch_size, history=False)
+
+
+@platform_task(name="conversations.process_history_ingress", ignore_result=True)
+def process_history_ingress(rounds: int = 1) -> dict[str, int]:
+    """F7-13j2: los trozos del historial, de uno en uno y en otra cola (la lenta, de un proceso),
+    sin ocupar la del entrante en vivo; cada pasada dura como mucho `history.BUDGET`."""
+    return ingress.process(1, rounds, history=True)
 
 
 @platform_task(name="conversations.purge_webhook_ingress", ignore_result=True)
