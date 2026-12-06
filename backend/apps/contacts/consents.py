@@ -88,7 +88,7 @@ def _said(said_at: dt.datetime | None, status: str) -> dt.datetime | None:
 def _write(
     ctx: TenantContext, contact_id: UUID, channel: str, purpose: str, status: str, source: str,
     evidence: dict[str, str] | None, *, lift: bool = False,
-    said_at: dt.datetime | None = None,
+    said_at: dt.datetime | None = None, trusted: bool = False,
 ) -> tuple[ContactConsent, bool]:  # fmt: skip
     alias = require_scope(ctx)
     if channel not in Channel.values or purpose not in Purpose.values:
@@ -101,7 +101,8 @@ def _write(
     with transaction.atomic(using=alias):
         live = Contact.objects.using(alias).filter(deleted_at__isnull=True)
         live.select_for_update(no_key=True).get(pk=contact_id)
-        said_at = _said(said_at, status)  # con el reloj leído ya dentro del bloqueo
+        if not trusted:  # el historial (F7-13j2) trae su hora, de meses atrás, ya acotada
+            said_at = _said(said_at, status)  # con el reloj leído ya dentro del bloqueo
         if lift and said_at is None:  # decisión del propietario (#937): un alta sin hora no cuenta
             raise _AltaIgnored
         where = {"contact_id": contact_id, "channel": channel, "purpose": purpose}
@@ -209,3 +210,35 @@ def lift_keyword_stop(
         )[1]  # fmt: skip
     except _AltaIgnored:
         return False  # ni concede ni guarda una hora: nunca frena ni levanta una baja
+
+
+def history_keyword(
+    ctx: TenantContext, *, contact_id: UUID, channel: str, purpose: str, stop: bool,
+    said_at: dt.datetime, evidence: dict[str, str],
+) -> bool:  # fmt: skip
+    """D-COEX-05 (F7-13j2): la última palabra de un hilo del historial, con la hora del mensaje
+    (`said_at`, nunca futura; aquí no rige `KEYWORD_STALE`) y sin confirmación. Nunca pisa un
+    cambio posterior: la última palabra (`keyword_at`) si la fila salió de una, o si no su último
+    cambio (el del CRM). La baja revoca; el alta solo levanta una baja por palabra anterior y nunca
+    concede donde no había fila (pendiente del propietario). Devuelve si cambió algo."""
+    alias = require_scope(ctx)
+    with transaction.atomic(using=alias):
+        live = Contact.objects.using(alias).filter(deleted_at__isnull=True)
+        live.select_for_update(no_key=True).get(pk=contact_id)
+        where = {"contact_id": contact_id, "channel": channel, "purpose": purpose}
+        row = ContactConsent.objects.using(alias).filter(**where).first()
+        if row is None and not stop:
+            return False
+        if row is not None:
+            worded = row.keyword_at is not None and row.source in (
+                ConsentSource.KEYWORD_STOP, ConsentSource.CUSTOMER_MESSAGE)  # fmt: skip
+            stamps = [row.keyword_at, *(() if worded else (row.granted_at, row.revoked_at))]
+            last = max((at for at in stamps if at is not None), default=None)
+            if last is not None and (said_at < last or (said_at == last and not stop)):
+                return False  # el CRM o una palabra ya decidieron después
+            if not stop and row.source != ConsentSource.KEYWORD_STOP:
+                return False
+        status = ConsentStatus.REVOKED if stop else ConsentStatus.GRANTED
+        source = ConsentSource.KEYWORD_STOP if stop else ConsentSource.CUSTOMER_MESSAGE
+        return _write(ctx, contact_id, channel, purpose, status, source, evidence,
+                      lift=not stop, said_at=said_at, trusted=True)[1]  # fmt: skip

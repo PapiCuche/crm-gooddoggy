@@ -4,26 +4,37 @@ Solo si la cuenta lo pidió (`HISTORY_OPEN`; lo pone el alta de #1322 con un Own
 no, `NOT_AUTHORIZED` y el payload se vacía (la base lo repite: `messages_history_guard`). Por hilo
 y en su transacción: el contacto (`IMPORT`, solo el teléfono) y su conversación del historial
 `CLOSED` con los mensajes `HISTORY` (`commands.record_history`). Sin teléfono, solo una métrica
-(BSUID: #1344). Sin outbox, ventana, «Sin responder», confirmaciones ni palabras de baja. Solo
-cifras en registros y auditoría.
+(BSUID: #1344). Sin outbox, ventana, «Sin responder» ni confirmaciones. Solo cifras en registros y
+auditoría.
+
+F7-13j2: la última palabra de baja o de alta del cliente en cada hilo (D-COEX-05,
+`consents.history_keyword`); un contacto que la tienda borró no se vuelve a crear; cada pasada
+dura como mucho `BUDGET` (la cola propia: `ingress.process(history=True)`) y la siguiente sigue
+donde quedó, sin repasar los hilos ya escritos.
 """
 
 import json
+import time
 from collections import Counter, defaultdict
 from typing import Any
 from uuid import UUID
 
 from django.db.models import Exists, OuterRef
+from django.db.models.functions import Length
 
 from apps.audit.services import Entity, record
+from apps.contacts import keywords
 from apps.contacts.commands import create_contact
+from apps.contacts.consents import history_keyword
 from apps.contacts.models import Contact
-from apps.conversations import commands, inbound
+from apps.conversations import commands, inbound, policy
 from apps.conversations.models import (
+    HIST,
     HISTORY_OPEN,
     ChannelAccount,
     Conversation,
     HistoryChunk,
+    Message,
     MessageType,
 )
 from core.observability.logging import get_logger
@@ -36,9 +47,12 @@ KINDS = ("history", "history_declined")
 DECLINED = 2593109  # el negocio no compartió el historial [S7]
 BYTES_MAX, THREADS_MAX, MESSAGES_MAX = 4_000_000, 5_000, 30_000  # por trozo
 CONTACTS_MAX = 20_000  # contactos nuevos de toda la importación de una cuenta
-ID_MAX = 200 - len(commands.HIST)  # el id de Meta, con su espacio (`hist:`)
+ID_MAX = 200 - len(HIST)  # el id de Meta, con su espacio (`hist:`)
 LAST_ATTEMPT = 8  # el intento con el que la ingesta lo da por `DEAD` (0009): ese ya no importa
 WAIT_ATTEMPTS = 3  # 30 s, 2 min y 10 min esperando al trozo anterior; después, se importa igual
+BUDGET = 20.0  # segundos por pasada de un trozo, muy por debajo de su reclamo (`LEASE_SECONDS`)
+PREFILTER = 10_000  # ids por consulta al buscar lo ya escrito
+_now = time.monotonic  # separado para que una prueba mueva el reloj
 LABELS = {kind: f"{label} del historial, no disponible" for kind, label in (  # D-COEX-10
     ("image", "Imagen"), ("audio", "Audio"), ("video", "Video"), ("sticker", "Sticker"),
     ("document", "Documento"), ("media_placeholder", "Archivo"))}  # fmt: skip
@@ -70,7 +84,10 @@ def receive(
     ctx: TenantContext, account_id: UUID, kind: str, chunk: dict[str, Any], attempts: int
 ) -> tuple[str, str | None]:
     """(estado, motivo) del ítem: `PROCESSED`, `IGNORED` o `FAILED` (`CHUNK_WAIT`). El trozo, el
-    progreso y la auditoría solo se escriben al final: si algo falla antes, se reintenta entero."""
+    progreso y la auditoría solo se escriben al final: si algo falla antes, se reintenta entero.
+    Pasado `BUDGET`, cede (`RATE_LIMITED`: no gasta un intento) si escribió algún hilo; si no,
+    `CHUNK_STALLED`, que sí lo gasta: un trozo que no avanza acaba `DEAD` (nunca da vueltas)."""
+    started = _now()
     if kind == "history_declined":
         return _declined(ctx, account_id, chunk)
     meta, counts = chunk["metadata"], Counter[str]()
@@ -93,11 +110,16 @@ def receive(
         if order > 1 and attempts <= WAIT_ATTEMPTS and not previous.exists():
             return "FAILED", "CHUNK_WAIT"
         room = CONTACTS_MAX - _imported(ctx, account_id)
+        threads, words = _pending(ctx, account_id, threads), keywords.table(ctx)
     # Un hilo por transacción (un fallo a medias se reintenta: lo ya escrito no se repite). Los
     # teléfonos en orden: dos trozos nunca toman en orden inverso los bloqueos de sus teléfonos.
     for phone in sorted(threads):
+        if _now() - started > BUDGET:
+            logger.info("meta.webhook.history_chunk_paused", channel_account_id=str(account_id),
+                        threads=counts["threads"])  # fmt: skip
+            return "FAILED", "RATE_LIMITED" if counts["threads"] else "CHUNK_STALLED"
         with tenant_scope(ctx):  # la base repite la puerta en cada mensaje (su disparador)
-            room -= _thread(ctx, account_id, phone, threads[phone], room, counts)
+            room -= _thread(ctx, account_id, phone, threads[phone], room, counts, words)
     if counts["no_phone"]:  # sin teléfono: solo el BSUID (#1344); nada se guarda
         logger.info("meta.webhook.history_no_phone", channel_account_id=str(account_id),
                     threads=counts["no_phone"])  # fmt: skip
@@ -106,6 +128,22 @@ def receive(
             return "IGNORED", "NOT_AUTHORIZED"
         _finish(ctx, account, phase, order, progress, counts)
     return "PROCESSED", None
+
+
+def _pending(
+    ctx: TenantContext, account_id: UUID, threads: dict[str, list[commands.Said]]
+) -> dict[str, list[commands.Said]]:
+    """Los hilos con algún mensaje sin escribir, en vivo o importado (sus dos formas), sin tomar
+    los bloqueos de sus teléfonos: una pasada retomada no repasa lo hecho."""
+    ids = [said.external for found in threads.values() for said in found]
+    mine = Message.objects.using(require_scope(ctx)).filter(channel_account_id=account_id)
+    known: set[str] = set()
+    for at in range(0, len(ids), PREFILTER):
+        part = ids[at : at + PREFILTER]
+        found = mine.filter(external_message_id__in=[*part, *(HIST + k for k in part)])
+        known |= {k.removeprefix(HIST) for k in found.values_list(
+            "external_message_id", flat=True)}  # fmt: skip
+    return {p: said for p, said in threads.items() if any(s.external not in known for s in said)}
 
 
 def _threads(raw: list[Any], counts: Counter[str]) -> dict[str, list[commands.Said]]:
@@ -140,7 +178,8 @@ def _said(phone: str, message: dict[str, Any]) -> commands.Said | None:
         or not external.isprintable()
     ):
         return None
-    mine = "from_user_id" in message or inbound.normalize_phone(message.get("from")) == phone
+    sender = inbound.normalize_phone(message.get("from"))  # del negocio: solo un `from` que no
+    mine = "from_user_id" in message or sender in (None, phone)  # es el cliente (ADR-032 §8)
     text = message.get("text")
     raw = text.get("body") if kind == "text" and isinstance(text, dict) else None
     body = inbound.clean_text(raw) if isinstance(raw, str) else ""
@@ -157,13 +196,17 @@ def _said(phone: str, message: dict[str, Any]) -> commands.Said | None:
 
 def _thread(
     ctx: TenantContext, account_id: UUID, phone: str, said: list[commands.Said], room: int,
-    counts: Counter[str],
+    counts: Counter[str], words: dict[str, str],
 ) -> int:  # fmt: skip
     """Un hilo en la transacción del scope; devuelve cuántos contactos creó (0 o 1)."""
     alias = require_scope(ctx)
     inbound._lock(alias, f"wa:{ctx.organization_id}:{phone}")  # el mismo que el entrante en vivo
     contact, made = inbound._find(alias, account_id, inbound.variants(phone)), 0
     if contact is None:
+        gone = Contact.objects.using(alias).filter(deleted_at__isnull=False)
+        if gone.filter(primary_phone_e164__in=inbound.variants(phone)).exists():
+            counts["deleted"] += 1  # la tienda lo borró: lo importado no lo vuelve a crear
+            return 0
         if room <= 0:
             counts["contact_cap"] += 1
             return 0
@@ -175,7 +218,35 @@ def _thread(
         ctx, contact_id=contact.pk, channel_account_id=account_id, said=said
     )
     counts["threads"], counts["contacts"] = counts["threads"] + 1, counts["contacts"] + made
+    _consent(ctx, account_id, contact.pk, words)
     return made
+
+
+def _consent(ctx: TenantContext, account_id: UUID, contact_id: UUID, words: dict[str, str]) -> None:
+    """D-COEX-05: la última palabra de baja o de alta que escribió el cliente en todo lo importado
+    de esta cuenta (también de trozos anteriores o de otra fase: el orden es el de sus horas; en
+    un empate, la baja), con el id de ese mensaje como evidencia. Lo llegado en vivo ya la aplicó
+    el entrante, con su hora."""
+    said = Message.objects.using(require_scope(ctx)).filter(
+        conversation__contact_id=contact_id, channel_account_id=account_id, origin="HISTORY",
+        direction="INBOUND", message_type=MessageType.TEXT,
+    ).annotate(size=Length("body")).filter(size__lte=keywords.TEXT_MAX)  # fmt: skip
+    found: tuple[Any, ...] = ()
+    for pk, at, body in said.order_by("-provider_timestamp", "-pk").values_list(
+        "pk", "provider_timestamp", "body"
+    ).iterator():  # fmt: skip
+        if found and at < found[1]:
+            break
+        if (action := keywords.match(words, body)) and (not found or action == keywords.OPT_OUT):
+            found = (pk, at, action == keywords.OPT_OUT)
+    if not found:
+        return
+    changed = history_keyword(
+        ctx, contact_id=contact_id, channel=policy.CONSENT_CHANNELS["WHATSAPP"],
+        purpose="ALL_PROACTIVE", stop=found[2], said_at=found[1],
+        evidence={"message_id": str(found[0])},
+    )  # fmt: skip
+    logger.info("meta.webhook.history_consent_keyword", stop=found[2], changed=changed)  # sin quién
 
 
 def _finish(
@@ -198,8 +269,8 @@ def _finish(
             history_sync_state=state, history_sync_progress=new
         )
     changes = {"history_sync_state": [before[0], state], "history_sync_progress": [before[1], new]}
-    metadata = figures | {"phase": phase, "chunk_order": order, "no_phone": counts["no_phone"],
-                          "contact_cap": counts["contact_cap"]}  # fmt: skip
+    metadata = figures | {"phase": phase, "chunk_order": order} | {
+        k: counts[k] for k in ("no_phone", "contact_cap", "deleted")}  # fmt: skip
     record(ctx, "channel_account.history_chunk", Entity("channel_account", account.pk), changes,
            metadata)  # fmt: skip
     logger.info("meta.webhook.history_chunk", channel_account_id=str(account.pk), **metadata)

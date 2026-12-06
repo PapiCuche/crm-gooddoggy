@@ -57,6 +57,7 @@ STATUS_DETAILS = (
 WABA_OWNER = "channel_accounts_waba_owner_ex"
 # F7-13j: el estado del historial de la coexistencia; solo los pedidos (`HISTORY_OPEN`) importan.
 HISTORY_OPEN = ("REQUESTED", "IN_PROGRESS", "COMPLETE")
+HIST = "hist:"  # F7-13j: el espacio de los ids importados; nada en vivo lo usa (F7-13j2)
 HISTORY_STATES = ("NOT_REQUESTED", "DECLINED", "EXPIRED", *HISTORY_OPEN)
 QUALITY_RATINGS = ("GREEN", "YELLOW", "RED", "UNKNOWN")  # a confirmar con la documentación de Meta
 LIMIT_TIERS = (  # a confirmar con la documentación de Meta
@@ -924,6 +925,11 @@ class Message(TenantModel):
                     | models.Q(sender_type="BUSINESS_APP", direction="OUTBOUND")
                 ),
                 name="messages_origin_ck",
+            ),
+            models.CheckConstraint(  # `hist:`, solo lo importado (F7-13j2; `HIST`)
+                condition=models.Q(origin="HISTORY")
+                | ~models.Q(external_message_id__startswith="hist:"),
+                name="messages_hist_prefix_ck",
             ),
             models.CheckConstraint(
                 condition=models.Q(phone_alert__isnull=True)
