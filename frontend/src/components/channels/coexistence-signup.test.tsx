@@ -5,7 +5,7 @@ import { TenantProvider } from "@/components/app-shell/tenant-context";
 import type { SelfContext } from "@/lib/api/model";
 import { mockApi, renderApp } from "@/test-utils";
 
-import { CoexistenceSignup } from "./coexistence-signup";
+import { CoexistenceSignup, GIVE_UP_MS } from "./coexistence-signup";
 
 const BASE = "/api/v1/o/acme/channels/whatsapp/embedded-signup/";
 const [AVAILABLE, START, SIGNUP] = [`GET ${BASE}`, `POST ${BASE}start/`, `POST ${BASE}`];
@@ -13,8 +13,13 @@ const CODE = "sim-code-valid-0123456789";
 const META = "https://www.facebook.com";
 const IDS = { waba_id: "208765432109", phone_number_id: "109876543210" };
 const FINISH = { type: "WA_EMBEDDED_SIGNUP", event: "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING" };
-const ON = { status: 200, body: { enabled: true } };
-const started = { status: 200, body: { app_id: "1000001", config_id: "2000002", state: "st-1" } };
+const BOTH = { sync_contacts: true, sync_history: true };
+const ON = { status: 200, body: { enabled: true, ...BOTH } };
+const NONE = { sync_contacts: false, sync_history: false };
+const started = {
+  status: 200,
+  body: { app_id: "1000001", config_id: "2000002", state: "st-1", graph_version: "v24.0" },
+};
 const tenant = {
   user: { id: "u1" },
   organization: { id: "o1", slug: "acme", name: "Acme SAC" },
@@ -60,10 +65,17 @@ const show = (routes: Parameters<typeof mockApi>[0]) => {
   );
   return api;
 };
-// Monta la página, acepta el aviso, da un nombre y pulsa «Continuar».
-async function start(routes: Parameters<typeof mockApi>[0]) {
+const HISTORY = /Pedir el historial de los chats/;
+const CONTACTS = /Pedir la libreta del teléfono/;
+const sentBody = (api: ReturnType<typeof mockApi>) =>
+  api.mock.calls
+    .filter(([url, init]) => init?.method === "POST" && url === BASE)
+    .map(([, init]) => JSON.parse(String(init!.body)));
+// Monta la página, acepta el aviso, da un nombre, marca `pick` y pulsa «Continuar».
+async function start(routes: Parameters<typeof mockApi>[0], pick: RegExp[] = []) {
   const api = show(routes);
   fireEvent.click(await screen.findByLabelText(/Leí lo que cambia en el teléfono/));
+  for (const label of pick) fireEvent.click(screen.getByLabelText(label));
   fireEvent.change(screen.getByLabelText("Nombre de la cuenta en el CRM"), {
     target: { value: "Tienda" },
   });
@@ -115,7 +127,9 @@ describe("Alta con la app WhatsApp Business (F7-13e)", () => {
     fireEvent.click(button("Continuar"));
     await openMeta();
     expect(calls(api)).toEqual([AVAILABLE, START]);
-    expect(FB.init).toHaveBeenCalledWith(expect.objectContaining({ appId: "1000001" }));
+    expect(FB.init).toHaveBeenCalledWith(
+      expect.objectContaining({ appId: "1000001", version: "v24.0" }),
+    );
   });
 
   it("envía el código, el `state` y los ids en cuanto los tiene y no deja el código en el navegador", async () => {
@@ -131,7 +145,7 @@ describe("Alta con la app WhatsApp Business (F7-13e)", () => {
     expect(await screen.findByText(/quedó conectada en coexistencia/)).toHaveTextContent("Tienda");
     const sent = api.mock.calls.find(([url, init]) => init?.method === "POST" && url === BASE);
     expect(JSON.parse(String(sent![1]!.body))).toEqual({
-      ...{ name: "Tienda", code: CODE, state: "st-1", ...IDS },
+      ...{ name: "Tienda", code: CODE, state: "st-1", ...IDS, ...NONE },
     });
     const page = new XMLSerializer().serializeToString(document.body) + location.href;
     expect(page + JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(CODE);
@@ -180,5 +194,141 @@ describe("Alta con la app WhatsApp Business (F7-13e)", () => {
     });
     expect(await screen.findByText(/no está disponible en este despliegue/)).toBeVisible();
     expect(scripts).toEqual([]);
+  });
+
+  // F7-13e2: las dos elecciones, solo las que la API ofrece a quien mira; el alta decide.
+  it.each([
+    [BOTH, [HISTORY, CONTACTS]],
+    [{ sync_contacts: true, sync_history: false }, [CONTACTS]],
+    [NONE, []],
+  ])("ofrece %j y explica que es una sola vez en 24 h", async (offer, labels) => {
+    show({ [AVAILABLE]: { status: 200, body: { enabled: true, ...offer } } });
+    const group = await screen.findByRole("group", { name: "Qué pedir del teléfono (opcional)" });
+    expect(group).toHaveTextContent(/una vez y dentro de las 24 horas desde el alta/);
+    const boxes = screen.queryAllByRole("checkbox").slice(1); // la primera, aceptar el aviso
+    expect(boxes.map((box) => (box.closest("label") as HTMLElement).textContent)).toEqual(
+      labels.map((label) => expect.stringMatching(label)),
+    );
+    expect(group.textContent!.includes("no se pueden pedir el historial ni la libreta")).toBe(
+      labels.length === 0,
+    );
+    expect(document.body.textContent).not.toContain("Esta versión no importa el historial");
+    if (labels.includes(CONTACTS)) expect(group).toHaveTextContent(/no crea ni cambia contactos/);
+  });
+
+  it("envía lo elegido; lo que no se ofrece va en `false`", async () => {
+    loginGives(CODE);
+    const offer = {
+      status: 200,
+      body: { enabled: true, sync_contacts: true, sync_history: false },
+    };
+    const api = await start({ [AVAILABLE]: offer, [START]: started, [SIGNUP]: { status: 201 } }, [
+      CONTACTS,
+    ]);
+    expect(screen.getByLabelText(CONTACTS)).toBeDisabled(); // ni elegir ni el nombre, en el flujo
+    expect(screen.getByLabelText(/Leí lo que cambia/)).toBeDisabled();
+    await openMeta();
+    post(META, { ...FINISH, data: IDS });
+    await screen.findByText(/quedó conectada en coexistencia/);
+    expect(sentBody(api)).toMatchObject([{ sync_contacts: true, sync_history: false }]);
+  });
+
+  it.each([
+    ["CHANNEL_SYNC_NOT_ALLOWED", /el historial solo lo pide el propietario/],
+    ["PERMISSION_DENIED", /^No se pudo conectar\. Vuelve a empezar\.$/], // otro 403: el genérico
+  ])(
+    "un 403 %s con el historial elegido: su texto, al principio y sin repetir",
+    async (c, text) => {
+      loginGives(CODE);
+      const denied = { status: 403, body: { code: c } };
+      const api = await start({ [AVAILABLE]: ON, [START]: started, [SIGNUP]: denied }, [HISTORY]);
+      await openMeta();
+      post(META, { ...FINISH, data: IDS });
+      expect(await screen.findByRole("alert")).toHaveTextContent(text);
+      expect(sentBody(api)).toMatchObject([{ sync_history: true, sync_contacts: false }]);
+      expect(button("Continuar")).toBeEnabled();
+    },
+  );
+
+  it("un CANCEL tardío después de conectar no devuelve la pantalla al principio", async () => {
+    const done: ((response: { authResponse: { code: string } | null }) => void)[] = [];
+    FB.login = vi.fn((callback) => done.push(callback));
+    await start({ [AVAILABLE]: ON, [START]: started, [SIGNUP]: { status: 201 } });
+    await openMeta();
+    post(META, { ...FINISH, data: IDS });
+    act(() => done[0]!({ authResponse: { code: CODE } }));
+    await screen.findByText(/quedó conectada en coexistencia/);
+    act(() => done[0]!({ authResponse: null })); // el mismo intento, otra vez y sin código
+    post(META, { type: "WA_EMBEDDED_SIGNUP", event: "CANCEL" });
+    expect(screen.getByText(/quedó conectada en coexistencia/)).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("al dejar de esperar, la página deja de escuchar a Meta", async () => {
+    await start({ [AVAILABLE]: ON, [START]: started });
+    await openMeta();
+    post(META, { type: "WA_EMBEDDED_SIGNUP", event: "CANCEL" });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Cerraste la ventana de Meta");
+    post(META, { type: "WA_EMBEDDED_SIGNUP", event: "ERROR" }); // ya no escucha
+    expect(screen.getByRole("alert")).toHaveTextContent("Cerraste la ventana de Meta");
+  });
+
+  it("un nombre en blanco no deja empezar", async () => {
+    show({ [AVAILABLE]: ON });
+    fireEvent.click(await screen.findByLabelText(/Leí lo que cambia/));
+    fireEvent.change(screen.getByLabelText("Nombre de la cuenta en el CRM"), {
+      target: { value: "   " },
+    });
+    expect(button("Continuar")).toBeDisabled();
+  });
+
+  it("el código tardío de un intento abandonado no se envía; el del intento nuevo, sí", async () => {
+    const done: ((response: { authResponse: { code: string } }) => void)[] = [];
+    FB.login = vi.fn((callback) => done.push(callback));
+    const api = await start({ [AVAILABLE]: ON, [START]: started, [SIGNUP]: { status: 201 } });
+    await openMeta();
+    fireEvent.click(button("Volver a empezar"));
+    fireEvent.click(button("Continuar"));
+    await openMeta();
+    act(() => done[0]!({ authResponse: { code: "codigo-del-primero" } }));
+    post(META, { ...FINISH, data: IDS });
+    expect(calls(api)).not.toContain(SIGNUP); // el primero no cuenta: falta el código del nuevo
+    act(() => done[1]!({ authResponse: { code: CODE } }));
+    await screen.findByText(/quedó conectada en coexistencia/);
+    expect(sentBody(api)).toMatchObject([{ code: CODE }]);
+  });
+
+  it("con el código y sin los ids de Meta, al cabo del plazo lo olvida y vuelve a empezar", async () => {
+    loginGives(CODE);
+    const api = await start({ [AVAILABLE]: ON, [START]: started });
+    await screen.findByRole("button", { name: "Abrir el alta de Meta" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(button("Abrir el alta de Meta"));
+      post(META, { type: "WA_EMBEDDED_SIGNUP", event: "FINISH_ONLY_WABA", data: IDS });
+      act(() => vi.advanceTimersByTime(GIVE_UP_MS - 1));
+      expect(screen.queryByRole("alert")).toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.getByRole("alert")).toHaveTextContent("Meta no confirmó el número");
+    } finally {
+      vi.useRealTimers();
+    }
+    post(META, { ...FINISH, data: IDS }); // ya no espera: nada se envía
+    expect(calls(api)).not.toContain(SIGNUP);
+  });
+
+  it("volver a empezar con el código a medias apaga el plazo: no salta después", async () => {
+    loginGives(CODE);
+    await start({ [AVAILABLE]: ON, [START]: started });
+    await screen.findByRole("button", { name: "Abrir el alta de Meta" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(button("Abrir el alta de Meta")); // el código, sin los ids
+      fireEvent.click(button("Volver a empezar"));
+      act(() => vi.advanceTimersByTime(GIVE_UP_MS));
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

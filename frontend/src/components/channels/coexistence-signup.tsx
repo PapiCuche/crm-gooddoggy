@@ -20,13 +20,31 @@ import { loadSdk, openSignup, readSignupMessage, type Sdk } from "./meta-signup"
 
 type Step = "notice" | "preparing" | "ready" | "waiting" | "sending" | "done";
 const NOTICE = ["disappearing", "viewOnce", "broadcast", "groups", "companions", "inactive"];
-const RULES = ["window", "echoes", "consent", "syncs"];
-const OWN = ["CANCEL", "ERROR", "CLOUD", "SDK", "CHANNEL_SIGNUP_RESTART", "notOnApp"];
+const RULES = ["window", "echoes", "consent"];
+// `syncDenied`: el 403 `CHANNEL_SYNC_NOT_ALLOWED` (lo elegido del teléfono); `TIMEOUT`: abajo.
+const OWN = [
+  "CANCEL",
+  "ERROR",
+  "CLOUD",
+  "SDK",
+  "CHANNEL_SIGNUP_RESTART",
+  "notOnApp",
+  "TIMEOUT",
+  "syncDenied",
+];
+const SYNCS = ["sync_history", "sync_contacts"] as const;
+type Syncs = Record<(typeof SYNCS)[number], boolean>;
+// Con el código o los ids y sin el otro: Meta no terminó el alta de la app (p. ej., un `FINISH_*`
+// que esta versión no conoce). Pasado este tiempo, el código sale de la memoria y se vuelve a empezar.
+export const GIVE_UP_MS = 60_000;
 
 // El alta en coexistencia con la app WhatsApp Business (F7-13e, ADR-032 §2), en la única ruta con
 // excepción de CSP y COOP y la única que pide el SDK de Meta. Primero se acepta lo que cambia en el
 // teléfono (D-COEX-08); «Continuar» pide el segundo factor, el `state` y el SDK; «Abrir» abre Meta
 // dentro del clic. Código y `state` solo en memoria; el código sale en cuanto llegan los ids.
+// F7-13e2: el historial y la libreta se eligen aquí (una sola vez, dentro de las 24 h del alta), solo
+// si la API dice que quien mira puede pedirlos; el alta lo vuelve a comprobar (la frontera). La libreta
+// no se importa: solo se cruza con los números que ya tienen conversación (D-COEX-03).
 export function CoexistenceSignup() {
   const slug = useTenant().organization.slug;
   const t = useTranslations("channels.coexistence");
@@ -39,10 +57,20 @@ export function CoexistenceSignup() {
   const [name, setName] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [off, setOff] = useState(false);
+  const [chosen, setChosen] = useState<Syncs>({ sync_history: false, sync_contacts: false });
+  // Cada intento tiene su número: lo que llegue tarde de un intento abandonado no se usa.
+  const attempt = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const ready = useRef<{ configId: string; state: string; sdk: Sdk } | null>(null);
   const got = useRef<{ code?: string; ids?: { waba_id: string; phone_number_id: string } }>({});
 
+  const stop = () => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+  };
   const reset = (text: string | null = null) => {
+    attempt.current += 1;
+    stop();
     ready.current = null;
     got.current = {};
     setStep("notice");
@@ -53,7 +81,12 @@ export function CoexistenceSignup() {
     const code = error instanceof ApiError ? error.code : own;
     const known = error instanceof ApiError ? channelError(error, errors)?.text : null;
     if (code === "CHANNEL_NOT_ENABLED") setOff(true);
-    const mine = code === "CHANNEL_NOT_ON_BUSINESS_APP" ? "notOnApp" : code;
+    const mine =
+      code === "CHANNEL_NOT_ON_BUSINESS_APP"
+        ? "notOnApp"
+        : code === "CHANNEL_SYNC_NOT_ALLOWED"
+          ? "syncDenied"
+          : code;
     reset(OWN.includes(mine) ? t(`errors.${mine}`) : (known ?? t("errors.failed")));
   };
 
@@ -61,11 +94,20 @@ export function CoexistenceSignup() {
   const send = () => {
     const { code, ids } = got.current;
     const now = ready.current;
-    if (!code || !ids || !now) return;
+    if (!now || !(code || ids)) return;
+    if (!code || !ids) {
+      timer.current ??= setTimeout(() => fail("TIMEOUT"), GIVE_UP_MS);
+      return;
+    }
+    attempt.current += 1; // lo que llegue después de este intento ya no cuenta
+    stop();
     got.current = {};
     ready.current = null;
     setStep("sending");
-    withStepUp(() => channelsWhatsappSignup(slug, { name, code, state: now.state, ...ids })).then(
+    const wanted = (key: (typeof SYNCS)[number]) => chosen[key] && available.data?.[key] === true;
+    const syncs = { sync_history: wanted("sync_history"), sync_contacts: wanted("sync_contacts") };
+    const body = { name, code, state: now.state, ...ids, ...syncs };
+    withStepUp(() => channelsWhatsappSignup(slug, body)).then(
       () => setStep("done"),
       (error: unknown) => fail("CHANNEL_SIGNUP_RESTART", isStepUpCancelled(error) ? null : error),
     );
@@ -90,12 +132,13 @@ export function CoexistenceSignup() {
     return <p role="alert">{denied ? errors("denied") : t("errors.failed")}</p>;
   }
 
+  const offered = SYNCS.filter((key) => available.data[key] === true);
   const prepare = () => {
     reset();
     setStep("preparing");
     withStepUp(() => channelsWhatsappSignupStart(slug)).then(
       (start) =>
-        loadSdk(start.app_id).then(
+        loadSdk(start.app_id, start.graph_version).then(
           (sdk) => {
             ready.current = { configId: start.config_id, state: start.state, sdk };
             setStep("ready");
@@ -108,8 +151,12 @@ export function CoexistenceSignup() {
   const open = () => {
     const now = ready.current;
     if (!now) return fail("CHANNEL_SIGNUP_RESTART");
+    const mine = ++attempt.current;
+    stop();
+    got.current = {};
     setStep("waiting");
     openSignup(now.sdk, now.configId, (code) => {
+      if (mine !== attempt.current) return; // de un intento abandonado
       if (!code) return fail("CANCEL");
       got.current.code = code;
       send();
@@ -155,6 +202,26 @@ export function CoexistenceSignup() {
               {t("notice.accept")}
             </label>
           </div>
+          <fieldset className="border-border flex flex-col gap-2 rounded-lg border p-4">
+            <legend className="px-1 font-medium">{t("syncs.title")}</legend>
+            <p className="text-sm">{t("syncs.once")}</p>
+            {offered.length ? (
+              offered.map((key) => (
+                <label key={key} className="flex min-h-11 items-start gap-2 pt-3 text-sm">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={chosen[key]}
+                    disabled={step !== "notice"}
+                    onChange={(event) => setChosen({ ...chosen, [key]: event.target.checked })}
+                  />
+                  {t(`syncs.${key}`)}
+                </label>
+              ))
+            ) : (
+              <p className="text-muted text-sm">{t("syncs.none")}</p>
+            )}
+          </fieldset>
           <TextField
             label={t("name")}
             maxLength={100}

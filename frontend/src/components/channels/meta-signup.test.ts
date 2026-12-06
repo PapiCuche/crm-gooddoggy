@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { readSignupMessage } from "./meta-signup";
+import { loadSdk, readSignupMessage } from "./meta-signup";
 
 const IDS = { waba_id: "208765432109", phone_number_id: "109876543210" };
 const FINISH = { type: "WA_EMBEDDED_SIGNUP", event: "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING" };
@@ -22,6 +22,8 @@ describe("Mensajes de Embedded Signup (F7-13e)", () => {
     const bad = [{ ...OK, type: "OTHER" }, { ...OK, event: "SOMETHING" }, { ...OK, event: "toString" },
       { ...FINISH, data: { ...IDS, waba_id: "2087<img>" } }, { ...FINISH, data: { ...IDS, waba_id: 2087654321 } },
       { ...FINISH, data: { ...IDS, phone_number_id: "1" } }, { ...FINISH, data: null },
+      { ...FINISH, data: { ...IDS, waba_id: "x208765432109" } }, // con ancla al principio
+      { ...FINISH, data: { ...IDS, phone_number_id: "109876543210x" } }, // y al final
       "{no es json", null, 42]; // prettier-ignore
     for (const data of bad) expect(read(META, data), JSON.stringify(data)).toBeNull();
   });
@@ -35,5 +37,12 @@ describe("Mensajes de Embedded Signup (F7-13e)", () => {
     ]) {
       expect(read(META, { type: "WA_EMBEDDED_SIGNUP", event, data })).toEqual({ kind });
     }
+  });
+
+  it("una versión de la Graph API que no es vNN.N no llega al SDK ni lo pide", async () => {
+    for (const version of ["23.0", "v23", "v23.0;x", " v23.0", "v23.0\n", "v1234.0"]) {
+      await expect(loadSdk("1000001", version), version).rejects.toThrow("SDK");
+    }
+    expect(document.head.querySelector("script")).toBeNull();
   });
 });
