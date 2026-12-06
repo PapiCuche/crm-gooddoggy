@@ -4,9 +4,9 @@
 servidor (`take_state` lo gasta siempre); `connect` cambia el código por el token **en el
 servidor**, una sola vez, comprueba el número con Meta, suscribe la app al WABA y guarda la cuenta.
 No registra el número; las sincronizaciones elegidas salen por el outbox (`syncs`, F7-13d2).
-Desconectar es `accounts.disconnect`, sin llamar a
-Meta: el desregistro está prohibido en coexistencia y quitar la suscripción del WABA no está
-confirmado (SIN VERIFICAR 9 de ADR-032) y cortaría los demás números del WABA."""
+Desconectar es `accounts.disconnect`, sin llamar a Meta: el desregistro está prohibido en
+coexistencia y quitar la suscripción del WABA no está confirmado (SIN VERIFICAR 9 de ADR-032) y
+cortaría los demás números del WABA."""
 
 import re
 import secrets
