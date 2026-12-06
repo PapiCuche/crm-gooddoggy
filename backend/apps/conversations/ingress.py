@@ -27,7 +27,7 @@ from django.db import DataError, connection, transaction
 from psycopg.types.json import Jsonb
 
 from apps.audit.services import Entity, record
-from apps.conversations import accounts, delivery, inbound
+from apps.conversations import accounts, delivery, history, inbound
 from apps.conversations.models import META_ID, ChannelAccount
 from core.observability.logging import get_logger
 from core.tenancy.context import ActorType, TenantContext
@@ -42,7 +42,7 @@ REFUSABLE = ("22023", "22P05")  # el rechazo de la propia función y un carácte
 UNKNOWN_AFTER = 3  # intentos tras los que un estado sin mensaje se cierra como `IGNORED`
 WAKE_EVERY = 1.0  # segundos entre dos avisos de un mismo proceso: el resto lo recoge el barrido
 _last_wake = 0.0
-# F7-13f (ADR-032 §3): sin procesador hasta F7-13i…j; esperan (`NO_PROCESSOR`) sin vaciarse.
+# F7-13f (ADR-032 §3): `contact_sync` espera su procesador (F7-13i, `NO_PROCESSOR`) sin vaciarse.
 COEXISTENCE = ("echo", "history", "history_declined", "contact_sync")
 # F7-13g: un eco espera a un envío del CRM que sigue `SENDING` estos intentos (30 s, 2, 10 y 60 min
 # de espera: más que el plazo de `SENDING`, 15 min); después se registra.
@@ -273,7 +273,7 @@ def route(item: Claimed) -> tuple[str, UUID | None, UUID | None, str | None]:
             logger.warning("meta.webhook.not_coexistence", channel_account_id=str(account_id))
             return "IGNORED", None, None, "NOT_COEXISTENCE"
         seen(context, account)
-        if item.kind in COEXISTENCE and item.kind != "echo":  # F7-13i y F7-13j
+        if item.kind == "contact_sync":  # F7-13i
             return "FAILED", None, None, "NO_PROCESSOR"
         if item.kind == "echo":  # F7-13g: lo enviado desde el teléfono
             try:
@@ -293,6 +293,12 @@ def route(item: Claimed) -> tuple[str, UUID | None, UUID | None, str | None]:
                     logger.info("meta.webhook.status_unknown_message")  # y su payload se vacía
                     return "IGNORED", organization_id, account_id, "UNKNOWN_MESSAGE"
                 return "FAILED", None, None, "MESSAGE_NOT_FOUND"
+    if item.kind in history.KINDS:  # F7-13j: fuera de este scope (una transacción por hilo)
+        status, reason = history.receive(context, account_id, item.kind, item.payload,
+                                         item.attempts)  # fmt: skip
+        if status == "FAILED":
+            return status, None, None, reason
+        return status, organization_id, account_id, reason
     return "PROCESSED", organization_id, account_id, None
 
 

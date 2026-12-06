@@ -146,8 +146,9 @@ def test_the_stamp_trigger_runs_last_and_never_changes_what_the_state_machine_de
         " AND NOT tgisinternal ORDER BY tgname"
     ).fetchall()
     assert [name for (name,) in order] == [
-        "messages_delivery_advance", "messages_failure_settled", "messages_phone_change",
-        "messages_sending_stamped",
+        "messages_delivery_advance", "messages_failure_settled",
+        "messages_history_guard",  # F7-13j: solo `BEFORE INSERT`
+        "messages_phone_change", "messages_sending_stamped",
     ]  # fmt: skip
     bodies = migrator.execute(
         "SELECT prosrc FROM pg_proc WHERE proname IN"

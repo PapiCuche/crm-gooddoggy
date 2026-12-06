@@ -54,6 +54,9 @@ STATUS_DETAILS = (
     "PROVIDER_ERROR", "MESSAGES_ACCESS_OFF", "PAGE_NOT_SUBSCRIBED", "APP_DISCONNECTED",
 )  # fmt: skip
 COEX_WABA_OWNER = "channel_accounts_coex_waba_owner_ex"  # el WABA de una coexistencia: una org
+# F7-13j: el estado del historial de la coexistencia; solo los pedidos (`HISTORY_OPEN`) importan.
+HISTORY_OPEN = ("REQUESTED", "IN_PROGRESS", "COMPLETE")
+HISTORY_STATES = ("NOT_REQUESTED", "DECLINED", "EXPIRED", *HISTORY_OPEN)
 QUALITY_RATINGS = ("GREEN", "YELLOW", "RED", "UNKNOWN")  # a confirmar con la documentación de Meta
 LIMIT_TIERS = (  # a confirmar con la documentación de Meta
     "TIER_50", "TIER_250", "TIER_1K", "TIER_10K", "TIER_100K", "TIER_UNLIMITED", "TIER_NOT_SET",
@@ -202,6 +205,11 @@ class ChannelAccount(TenantModel):
     # F7-13d (ADR-032 §1.2): `CLOUD_API` o `COEXISTENCE`, fijado al conectar (sin `UPDATE`).
     connection_mode = models.CharField(max_length=16, default="CLOUD_API", db_default="CLOUD_API")
     coexistence_onboarded_at = models.DateTimeField(null=True, blank=True)
+    # F7-13j (ADR-032 §8, E2): el historial; solo se importa si el alta lo pidió (#1322, un Owner).
+    history_sync_state = models.CharField(
+        max_length=16, default="NOT_REQUESTED", db_default="NOT_REQUESTED"
+    )
+    history_sync_progress = models.SmallIntegerField(default=0, db_default=0)
     created_by_user_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -317,6 +325,18 @@ class ChannelAccount(TenantModel):
                 ),
                 name="channel_accounts_mode_ck",
             ),  # fmt: skip
+            models.CheckConstraint(  # F7-13j: el historial, solo en la coexistencia
+                condition=models.Q(
+                    history_sync_state__in=HISTORY_STATES,
+                    history_sync_progress__gte=0,
+                    history_sync_progress__lte=100,
+                )
+                & (
+                    models.Q(connection_mode="COEXISTENCE")
+                    | models.Q(history_sync_state="NOT_REQUESTED", history_sync_progress=0)
+                ),
+                name="channel_accounts_history_ck",
+            ),
             ExclusionConstraint(  # F7-13d: el WABA de una coexistencia, de una sola organización
                 name=COEX_WABA_OWNER,
                 index_type="gist",
@@ -437,6 +457,51 @@ class Credential(TenantModel):
                 condition=models.Q(expiry_warned_days__isnull=True)
                 | models.Q(expiry_warned_days__in=WARN_DAYS, expires_at__isnull=False),
                 name="credentials_expiry_warned_ck",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return str(self.pk)
+
+
+class HistoryChunk(TenantModel):
+    """Un trozo del historial ya importado (F7-13j, ADR-032 §8), uno por cuenta, fase y orden:
+    ordena la espera de los que llegan antes que el anterior y guarda solo cifras."""
+
+    id = uuid7_primary_key()
+    channel_account = models.ForeignKey(  # FK compuesta (migración 0078)
+        ChannelAccount, models.PROTECT, related_name="+", db_constraint=False, db_index=False
+    )
+    phase = models.SmallIntegerField()
+    chunk_order = models.IntegerField()
+    progress = models.SmallIntegerField()
+    threads = models.IntegerField()
+    messages = models.IntegerField()
+    contacts = models.IntegerField()  # contactos nuevos: el tope de la importación
+    skipped = models.IntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "history_chunks"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization_id", "channel_account", "phase", "chunk_order"],
+                name="history_chunks_uq",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    phase__gte=0,
+                    phase__lte=2,
+                    chunk_order__gte=0,
+                    chunk_order__lte=10**6,
+                    progress__gte=0,
+                    progress__lte=100,
+                    threads__gte=0,
+                    messages__gte=0,
+                    contacts__gte=0,
+                    skipped__gte=0,
+                ),  # fmt: skip
+                name="history_chunks_values_ck",
             ),
         ]
 

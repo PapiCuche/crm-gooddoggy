@@ -70,6 +70,7 @@ FUNCTIONS = (
     "public.conversations_platform()",  # F6-PERF-01, INVOKER
     "public.messages_sending_stamped()",  # F7b-21, INVOKER
     "public.messages_phone_change()",  # F7-13h, INVOKER
+    "public.messages_history_guard()",  # F7-13j, INVOKER
     "public.credentials_stamped()",
     "public.automation_runs_retention()",  # F11-10, INVOKER
     "public.automation_runs_purged()",
