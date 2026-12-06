@@ -95,6 +95,8 @@ Con ganar y perder (F5-04h) la API de oportunidades queda completa; siguen las p
 | F5-10h | [#1196](https://github.com/PapiCuche/crm-gooddoggy/issues/1196) Insignia y filtro «Prioridad alta» en el Inbox | #1190 |
 | F5-10i | [#1197](https://github.com/PapiCuche/crm-gooddoggy/issues/1197) Señal «volvió el stock» | #1190 |
 
+**Hecho en F5-10v ([#1293](https://github.com/PapiCuche/crm-gooddoggy/issues/1293)):** [libro de escenarios de `A1`](phase-5-sales-priority-scenarios.md) con 27 casos ficticios calculados a mano (fecha base 2026-03-10, hora de Lima) para que el propietario valide señales, pesos, categorías y frases antes de R0, y para que F5-10a y F5-10b los usen como prueba de tabla. Cubre los casos obligatorios: `SIN_DATOS`, solo `QUOTE_DECLINED_RECENT`, el punto de D-SI-1 (35 frente a 40), el tope a 100, el empate, el cambio de día local, `UNANSWERED` a 1 h 59 min y a 2 h, `QUOTE_EXPIRING` en 48 h, `FOLLOW_UP_DUE_TODAY` a las 23:59 y a las 00:00, `HUMAN_REQUESTED` desde el copiloto (D-SI-3) y la explicación recalculada para un vendedor `OWN` (D-SI-5 (a)). Lo que ADR-050 no precisa queda como convención (C1 a C12) y como hueco técnico para el código (T1 a T11); ocho preguntas para el propietario son insumo para `A2`. `A1` no cambia y no hay código.
+
 ## Historias
 
 | Historia                                        | Estado                                                                                                                                                                                           |
