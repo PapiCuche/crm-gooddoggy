@@ -48,6 +48,7 @@ SHOWN = {
     "token_expires_at", "token_expiry", "has_standby_conversations", "page_subscription",
     "version", "created_at", "updated_at", "connection_mode", "contacts_sync_state",
     "history_sync_state", "history_sync_progress",  # F7-13d2: sin quién ni cuándo
+    "sync_window_ends_at",  # F7-13e2: solo el fin del plazo, para mostrar
 }  # fmt: skip
 FORBIDDEN = ("credential", "cipher", "fingerprint", "key_version", "revoked", "access_token")
 

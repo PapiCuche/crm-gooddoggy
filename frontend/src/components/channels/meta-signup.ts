@@ -6,6 +6,7 @@ import { META_ORIGINS } from "@/lib/csp";
 // ids de solo cifras; lo demás se ignora. De un error de Meta no se guarda ni se pinta su texto.
 const ORIGINS: ReadonlySet<string> = new Set(META_ORIGINS);
 const ID = /^[0-9]{5,30}$/; // `META_ID` del backend
+const VERSION = /^v[0-9]{1,3}\.[0-9]{1,2}$/; // `_META_VERSION` de `config/env.py`
 const SDK = "https://connect.facebook.net/en_US/sdk.js";
 // `FINISH` es un alta de la Cloud API, no de la app del teléfono.
 const KINDS: Record<string, string> = { CANCEL: "cancel", ERROR: "error", FINISH: "cloud" };
@@ -48,7 +49,8 @@ declare global {
 // El SDK se pide solo desde la página del alta y solo al continuar. Lo inserta este script (que
 // lleva el nonce de la página), así que 'strict-dynamic' lo admite sin tocar `script-src`.
 let loading: Promise<Sdk> | null = null;
-export async function loadSdk(appId: string): Promise<Sdk> {
+export async function loadSdk(appId: string, version: string): Promise<Sdk> {
+  if (!VERSION.test(version)) throw new Error("SDK"); // nunca un valor raro al SDK
   loading ??= new Promise<Sdk>((resolve, reject) => {
     const script = Object.assign(document.createElement("script"), { src: SDK, async: true });
     script.crossOrigin = "anonymous";
@@ -61,8 +63,9 @@ export async function loadSdk(appId: string): Promise<Sdk> {
     document.head.append(script);
   });
   const sdk = await loading;
-  // La versión de la Graph API del backend (`META_GRAPH_VERSION`); sin XFBML ni eventos de la app.
-  sdk.init({ appId, version: "v23.0", xfbml: false, autoLogAppEvents: false });
+  // La versión de la Graph API del backend (`META_GRAPH_VERSION`, de `start/`); sin XFBML ni
+  // eventos de la app.
+  sdk.init({ appId, version, xfbml: false, autoLogAppEvents: false });
   return sdk;
 }
 
