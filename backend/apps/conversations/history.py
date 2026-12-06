@@ -25,7 +25,7 @@ from django.db.models.functions import Length
 from apps.audit.services import Entity, record
 from apps.contacts import keywords
 from apps.contacts.commands import create_contact
-from apps.contacts.consents import history_keyword
+from apps.contacts.consents import KEYWORD_AHEAD, history_keyword
 from apps.contacts.models import Contact
 from apps.conversations import commands, inbound, policy
 from apps.conversations.models import (
@@ -223,30 +223,48 @@ def _thread(
 
 
 def _consent(ctx: TenantContext, account_id: UUID, contact_id: UUID, words: dict[str, str]) -> None:
-    """D-COEX-05: la última palabra de baja o de alta que escribió el cliente en todo lo importado
-    de esta cuenta (también de trozos anteriores o de otra fase: el orden es el de sus horas; en
-    un empate, la baja), con el id de ese mensaje como evidencia. Lo llegado en vivo ya la aplicó
-    el entrante, con su hora."""
-    said = Message.objects.using(require_scope(ctx)).filter(
-        conversation__contact_id=contact_id, channel_account_id=account_id, origin="HISTORY",
-        direction="INBOUND", message_type=MessageType.TEXT,
-    ).annotate(size=Length("body")).filter(size__lte=keywords.TEXT_MAX)  # fmt: skip
-    found: tuple[Any, ...] = ()
-    for pk, at, body in said.order_by("-provider_timestamp", "-pk").values_list(
-        "pk", "provider_timestamp", "body"
+    """D-COEX-05, con la regla conservadora de la revisión (F7-13j2), igual en un trozo o en varios
+    y en cualquier orden: si el cliente escribió alguna baja en lo importado de esta cuenta, la
+    última revoca aunque después escribiera un alta; si no, su última alta solo levanta una baja
+    por palabra anterior a la importación (`consents.history_keyword`). Un alta cuya hora se recortó
+    al importarla (futura, o a menos de `KEYWORD_AHEAD` de ese momento) no cuenta, como en vivo.
+    Evidencia: el mensaje importado. Lo llegado en vivo ya lo aplicó el entrante."""
+    past = Message.objects.using(require_scope(ctx)).filter(origin="HISTORY")
+    mine = past.filter(channel_account_id=account_id)
+    said = (
+        mine.filter(
+            conversation__contact_id=contact_id, direction="INBOUND", message_type=MessageType.TEXT
+        )
+        .annotate(size=Length("body"))
+        .filter(size__lte=keywords.TEXT_MAX)
+    )
+    stop = alta = None
+    for pk, at, made, body in said.order_by("-provider_timestamp", "-pk").values_list(
+        "pk", "provider_timestamp", "created_at", "body"
     ).iterator():  # fmt: skip
-        if found and at < found[1]:
+        action = keywords.match(words, body)
+        if action == keywords.OPT_OUT:
+            stop = (pk, at)
             break
-        if (action := keywords.match(words, body)) and (not found or action == keywords.OPT_OUT):
-            found = (pk, at, action == keywords.OPT_OUT)
-    if not found:
+        if action == keywords.OPT_IN and alta is None and at <= made - KEYWORD_AHEAD:
+            alta = (pk, at)
+    if (found := stop or alta) is None:
         return
     changed = history_keyword(
         ctx, contact_id=contact_id, channel=policy.CONSENT_CHANNELS["WHATSAPP"],
-        purpose="ALL_PROACTIVE", stop=found[2], said_at=found[1],
+        purpose="ALL_PROACTIVE", stop=stop is not None, said_at=found[1],
         evidence={"message_id": str(found[0])},
+        imported=lambda pk: _is_uuid(pk) and past.filter(pk=pk).exists(),  # de cualquier cuenta
     )  # fmt: skip
-    logger.info("meta.webhook.history_consent_keyword", stop=found[2], changed=changed)  # sin quién
+    logger.info("meta.webhook.history_consent_keyword", stop=stop is not None, changed=changed)
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        UUID(value)
+    except ValueError:
+        return False
+    return True
 
 
 def _finish(

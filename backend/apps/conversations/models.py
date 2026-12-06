@@ -865,6 +865,11 @@ class Message(TenantModel):
                 condition=models.Q(delivery_status="SENDING"),
                 name="messages_sending_idx",
             ),
+            models.Index(  # F7-13j2: lo vivo de una conversación (`messages_history_guard`)
+                fields=["organization_id", "conversation"],
+                condition=~models.Q(origin="HISTORY") & ~models.Q(direction="INTERNAL"),
+                name="messages_live_conversation_idx",
+            ),
         ]
         constraints = [
             models.UniqueConstraint(  # destino de la FK compuesta de los adjuntos (0020)

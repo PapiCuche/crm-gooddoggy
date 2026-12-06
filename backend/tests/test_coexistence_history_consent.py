@@ -3,18 +3,20 @@ su pasada acotada, el prefijo `hist:` reservado y el enlace desde la conversaci�
 PostgreSQL real con `crm_app`; los trozos, del simulador."""
 
 import itertools
+import time
 from types import SimpleNamespace
 from typing import Any
 
 import psycopg
 import pytest
 from django.conf import settings
+from django.db import connection
 from django.utils import timezone
 
 from apps.contacts.commands import create_contact
 from apps.contacts.consents import grant_consent
 from apps.contacts.models import Contact
-from apps.conversations import history, inbound, ingress
+from apps.conversations import history, inbound, ingress, tasks
 from apps.conversations.models import Conversation
 from core.tenancy.scope import tenant_scope
 from tests import test_conversation_scopes as scopes
@@ -23,7 +25,7 @@ from tests.meta_sim import webhooks
 from tests.meta_sim.webhooks import CUSTOMER
 from tests.test_coexistence_echoes import insert
 from tests.test_coexistence_history import TALLY, asked, empty_copy, imported, send
-from tests.test_coexistence_webhook import events
+from tests.test_coexistence_webhook import coex, events
 from tests.test_contacts_api import real_stack
 from tests.test_memberships import ctx
 from tests.test_meta_webhook import channel, post
@@ -36,6 +38,12 @@ pytestmark = pytest.mark.usefixtures("tenant_db", "no_realtime_broker")
 DB = psycopg.Connection[Any]
 CONSENT = "SELECT status, source, evidence->>'message_id' FROM contact_consents"
 WA = "WHATSAPP"
+NUMBER2, WABA2 = "100000000000099", "100000000000098"
+
+
+def convos(org: Any) -> set[str]:
+    with tenant_scope(ctx(org)):
+        return set(Conversation.objects.values_list("status", flat=True))
 
 
 def word(text: str, at: int, n: int, **kw: Any) -> dict[str, Any]:
@@ -45,36 +53,57 @@ def word(text: str, at: int, n: int, **kw: Any) -> dict[str, Any]:
 # --- D-COEX-05 ----------------------------------------------------------------------------------
 
 
-def test_a_history_stop_revokes_silently_a_later_alta_lifts_it_and_repeats_change_nothing(
-    asked: SimpleNamespace, migrator: DB
+def other(chunk: dict[str, Any]) -> dict[str, int]:
+    """Un trozo para la segunda cuenta de coexistencia de A (otro número y otro WABA)."""
+    value = sim.numbered(history=[chunk])
+    value["metadata"] = value["metadata"] | {"phone_number_id": NUMBER2}
+    post(sim.signed("history", value, waba_id=WABA2))
+    return ingress.process()
+
+
+@pytest.mark.parametrize("how", ["one", "stop_first", "alta_first", "accounts", "accounts_back"])
+def test_a_history_stop_ends_revoked_in_one_chunk_or_two_in_any_order_and_account(
+    how: str, asked: SimpleNamespace, migrator: DB
 ) -> None:
-    stop, alta = word("STOP", sim.AT - 900, 1, phase=1), word("alta", sim.AT, 2, phase=0)
-    assert send(stop) == {"PROCESSED": 1}
+    """Regla conservadora (F7-13j2): sin fila previa, una baja del historial queda aunque el
+    cliente escribiera después un alta en el historial; un trozo o dos, en cualquier orden."""
+    coex(asked.a, number=NUMBER2, waba=WABA2, history_sync_state="REQUESTED")
+    stop = sim.said("STOP", wamid="wamid.K1", at=sim.AT - 900)
+    alta = sim.said("alta", wamid="wamid.K2", at=sim.AT)
+    first, second = (stop, alta) if how in ("stop_first", "accounts") else (alta, stop)
+    if how == "one":
+        assert send(sim.chunk(sim.thread(stop, alta))) == {"PROCESSED": 1}
+    elif how.startswith("accounts"):
+        assert send(sim.chunk(sim.thread(first))) == other(sim.chunk(sim.thread(second))) == {
+            "PROCESSED": 1}  # fmt: skip
+    else:
+        assert send(sim.chunk(sim.thread(first), phase=int(first is stop))) == {"PROCESSED": 1}
+        assert send(sim.chunk(sim.thread(second), phase=int(second is stop))) == {"PROCESSED": 1}
     (pk,) = [m.pk for m in imported(asked.a) if m.external_message_id == "hist:wamid.K1"]
     assert migrator.execute(CONSENT).fetchall() == [("REVOKED", "KEYWORD_STOP", str(pk))]
     sent = "SELECT count(*) FROM messages WHERE origin <> 'HISTORY'"
     assert migrator.execute(sent).fetchone() == (0,) and events(migrator) == ["consent.revoked"]
-    assert send(alta) == {"PROCESSED": 1}
-    assert migrator.execute(CONSENT).fetchone()[:2] == ("GRANTED", "CUSTOMER_MESSAGE")  # type: ignore[index]
-    assert migrator.execute(sent).fetchone() == (0,)  # ni una confirmación
-    events_before = migrator.execute("SELECT count(*) FROM contact_consent_events").fetchone()
     migrator.execute("UPDATE webhook_ingress SET event_key = event_key || ':old'")
-    assert send(alta) == send(stop) == {"PROCESSED": 1}  # repetidos: nada cambia
-    after = migrator.execute("SELECT count(*) FROM contact_consent_events").fetchone()
-    assert after == events_before == (2,)
+    assert send(sim.chunk(sim.thread(stop, alta))) == {"PROCESSED": 1}  # repetido: nada cambia
+    assert migrator.execute("SELECT count(*) FROM contact_consent_events").fetchone() == (1,)
 
 
-def test_an_alta_alone_creates_nothing_and_an_older_stop_after_it_changes_nothing(
+def test_a_history_alta_lifts_only_an_older_live_stop_and_never_with_a_clipped_time(
     asked: SimpleNamespace, migrator: DB
 ) -> None:
-    assert send(word("alta", sim.AT, 2, phase=0)) == {"PROCESSED": 1}  # sin fila: no concede
-    assert send(word("STOP", sim.AT - 900, 1, phase=1)) == {"PROCESSED": 1}  # trozo más viejo
-    assert migrator.execute(CONSENT).fetchall() == []  # la última palabra es el alta
-    tie = [
-        sim.said(w, wamid=f"wamid.T{w}", phone="51900000002", at=sim.AT) for w in ("STOP", "alta")
-    ]
-    assert send(sim.chunk(sim.thread(*tie, phone="51900000002"), order=2)) == {"PROCESSED": 1}
-    assert migrator.execute(CONSENT).fetchone()[0] == "REVOKED"  # type: ignore[index]  # empate: baja
+    assert send(word("alta", sim.AT, 2)) == {"PROCESSED": 1}  # sin fila: no concede
+    assert migrator.execute(CONSENT).fetchall() == []
+    now = int(time.time())
+    deliver(webhooks.text_message("STOP", wamid="wamid.LIVE1", at=now - 7200))  # antes de importar
+    assert ingress.process() == {"PROCESSED": 1}
+    assert send(word("alta", now + 86400, 3, order=2)) == {"PROCESSED": 1}  # futura: recortada
+    assert migrator.execute(CONSENT).fetchone()[:2] == ("REVOKED", "KEYWORD_STOP")  # type: ignore[index]
+    assert send(word("alta", now - 3600, 4, order=3)) == {"PROCESSED": 1}
+    (pk,) = [m.pk for m in imported(asked.a) if m.external_message_id == "hist:wamid.K4"]
+    assert migrator.execute(CONSENT).fetchall() == [("GRANTED", "CUSTOMER_MESSAGE", str(pk))]
+    deliver(webhooks.text_message("STOP", wamid="wamid.LIVE2", at=now - 30))  # la del revisor
+    assert ingress.process() == {"PROCESSED": 1}
+    assert migrator.execute(CONSENT).fetchone()[:2] == ("REVOKED", "KEYWORD_STOP")  # type: ignore[index]
 
 
 def test_a_crm_change_after_the_history_word_is_never_overwritten(
@@ -168,12 +197,23 @@ def test_a_chunk_that_never_advances_spends_its_attempts_and_ends_dead(
 def test_each_queue_claims_only_its_kind_and_a_claim_hides_the_item_from_the_other(
     asked: SimpleNamespace, migrator: DB
 ) -> None:
-    post(sim.history(sim.chunk(sim.conversation(1))))
+    big = sim.chunk(*(sim.conversation(n) for n in range(1, 41)))
+    post(sim.history(big))
+    post(sim.history(sim.chunk(sim.conversation(50), order=2)))
     deliver(webhooks.text_message("Hola", wamid="wamid.LIVE"))
-    assert ingress.process(history=True) == {"PROCESSED": 1}
-    assert {r["kind"]: r["status"] for r in rows(migrator).values()} == {
-        "history": "PROCESSED", "message": "RECEIVED"}  # fmt: skip
-    assert ingress.process(history=False) == {"PROCESSED": 1}
+    real, opened = history.receive, list[str]()
+    with pytest.MonkeyPatch.context() as patch:  # la tarea en vivo nunca abre un trozo
+        patch.setattr(history, "receive", lambda *a: (opened.append("x"), real(*a))[1])  # type: ignore[func-returns-value]
+        assert tasks.process_webhook_ingress() == {"PROCESSED": 1}  # solo el entrante
+        assert opened == [] and convos(asked.a) == {"PENDING"}  # la viva, sin historial
+        deliver(webhooks.text_message("Otra", wamid="wamid.LIVE2"))
+        assert tasks.process_history_ingress() == {"PROCESSED": 1}  # un trozo, nada vivo
+    assert sorted((r["kind"], r["status"]) for r in rows(migrator).values()) == [
+        ("history", "PROCESSED"), ("history", "RECEIVED"), ("message", "PROCESSED"),
+        ("message", "RECEIVED")]  # fmt: skip
+    assert tasks.process_history_ingress() == {"PROCESSED": 1}
+    assert tasks.process_history_ingress() == {}  # solo queda lo vivo: nunca lo toma
+    assert tasks.process_webhook_ingress() == {"PROCESSED": 1}
     post(sim.history(sim.chunk(sim.conversation(2), order=2)))
     assert [c.kind for c in ingress.claim(5)] == ["history"]  # la función anterior (despliegue)
     assert ingress.claim(5, history=True) == ingress.claim(5, history=False) == []  # reclamado
@@ -184,6 +224,25 @@ def test_each_queue_claims_only_its_kind_and_a_claim_hides_the_item_from_the_oth
     routes, beat = settings.CELERY_TASK_ROUTES, settings.CELERY_BEAT_SCHEDULE
     assert routes["conversations.process_history_ingress"] == {"queue": "media"}
     assert beat["conversations.process_history_ingress"]["options"] == {"expires": 15}
+
+
+def test_the_guard_looks_up_live_messages_by_index_not_by_scanning_the_history(
+    asked: SimpleNamespace, migrator: DB
+) -> None:
+    """F7-13j2: la comprobación de `messages_history_guard` («nada vivo en la conversación») usa el
+    índice parcial de lo vivo: no recorre los miles de mensajes importados de la conversación."""
+    said = [sim.said(f"m{i}", wamid=f"wamid.G{i}", at=sim.AT - 9000 + i) for i in range(2000)]
+    assert send(sim.chunk(sim.thread(*said))) == {"PROCESSED": 1}
+    migrator.execute("ANALYZE messages")
+    with tenant_scope(ctx(asked.a)), connection.cursor() as cursor:
+        past = Conversation.objects.get()
+        cursor.execute(
+            "EXPLAIN (ANALYZE, COSTS OFF) SELECT 1 FROM public.messages m WHERE m.conversation_id"
+            " = %s AND m.organization_id = %s AND m.origin <> 'HISTORY'"
+            " AND m.direction <> 'INTERNAL'", [past.pk, asked.a],
+        )  # fmt: skip
+        plan = "\n".join(row[0] for row in cursor.fetchall())
+    assert "messages_live_conversation_idx" in plan and "Rows Removed by Filter" not in plan, plan
 
 
 # --- `hist:` reservado --------------------------------------------------------------------------

@@ -31,6 +31,7 @@ sea o sin ella, siempre revoca. Una revocación manual no la toca (ninguna palab
 """
 
 import datetime as dt
+from collections.abc import Callable
 from uuid import UUID
 
 from django.db import transaction
@@ -214,20 +215,26 @@ def lift_keyword_stop(
 
 def history_keyword(
     ctx: TenantContext, *, contact_id: UUID, channel: str, purpose: str, stop: bool,
-    said_at: dt.datetime, evidence: dict[str, str],
+    said_at: dt.datetime, evidence: dict[str, str], imported: Callable[[str], bool],
 ) -> bool:  # fmt: skip
-    """D-COEX-05 (F7-13j2): la última palabra de un hilo del historial, con la hora del mensaje
-    (`said_at`, nunca futura; aquí no rige `KEYWORD_STALE`) y sin confirmación. Nunca pisa un
-    cambio posterior: la última palabra (`keyword_at`) si la fila salió de una, o si no su último
-    cambio (el del CRM). La baja revoca; el alta solo levanta una baja por palabra anterior y nunca
-    concede donde no había fila (pendiente del propietario). Devuelve si cambió algo."""
+    """D-COEX-05 (F7-13j2), sin confirmación y con la hora del mensaje importado (`said_at`, nunca
+    futura; aquí no rige `KEYWORD_STALE`). Nunca pisa un cambio posterior: la última palabra
+    (`keyword_at`) si la fila salió de una, o si no su último cambio (el del CRM). La baja revoca.
+    El alta solo levanta una baja por palabra **anterior a la importación**: `KEYWORD_STOP`, más
+    vieja que el alta y cuya evidencia no es un mensaje importado (`imported`). Nunca levanta una
+    baja que puso el propio historial ni concede donde no había fila (las dos, decisiones
+    pendientes del propietario). Devuelve si cambió algo."""
     alias = require_scope(ctx)
     with transaction.atomic(using=alias):
         live = Contact.objects.using(alias).filter(deleted_at__isnull=True)
         live.select_for_update(no_key=True).get(pk=contact_id)
         where = {"contact_id": contact_id, "channel": channel, "purpose": purpose}
         row = ContactConsent.objects.using(alias).filter(**where).first()
-        if row is None and not stop:
+        if not stop and (
+            row is None or row.status != ConsentStatus.REVOKED
+            or row.source != ConsentSource.KEYWORD_STOP
+            or imported(str(row.evidence.get("message_id", "")))
+        ):  # fmt: skip
             return False
         if row is not None:
             worded = row.keyword_at is not None and row.source in (
@@ -236,8 +243,6 @@ def history_keyword(
             last = max((at for at in stamps if at is not None), default=None)
             if last is not None and (said_at < last or (said_at == last and not stop)):
                 return False  # el CRM o una palabra ya decidieron después
-            if not stop and row.source != ConsentSource.KEYWORD_STOP:
-                return False
         status = ConsentStatus.REVOKED if stop else ConsentStatus.GRANTED
         source = ConsentSource.KEYWORD_STOP if stop else ConsentSource.CUSTOMER_MESSAGE
         return _write(ctx, contact_id, channel, purpose, status, source, evidence,

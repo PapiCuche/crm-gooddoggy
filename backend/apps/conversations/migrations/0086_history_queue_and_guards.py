@@ -6,7 +6,7 @@
   función de `0042` no cambia: la imagen anterior la sigue usando para todo, y un ítem reclamado
   por una ya no lo ve la otra hasta que caduque su reclamo.
 - `messages_hist_prefix_ck`: el prefijo `hist:` solo en un mensaje `HISTORY`. Nace `NOT VALID`
-  (rige ya para toda fila nueva) y la `0086` lo valida. Nada de lo que escribe la imagen anterior
+  (rige ya para toda fila nueva) y la `0087` lo valida. Nada de lo que escribe la imagen anterior
   lo incumple (un id en vivo con ese prefijo necesita un webhook firmado por Meta).
 - `messages_history_guard`: además, la conversación no tiene ningún mensaje que no sea `HISTORY`
   (ni nota interna): lo importado entra solo en la conversación del historial, nunca en una viva
@@ -60,7 +60,7 @@ GUARD = _swap(
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("conversations", "0084_coexistence_limits"),
+        ("conversations", "0085_messages_live_conversation_idx"),
     ]
 
     operations = [
