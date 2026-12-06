@@ -215,31 +215,37 @@ def lift_keyword_stop(
 
 def history_keyword(
     ctx: TenantContext, *, contact_id: UUID, channel: str, purpose: str, stop: bool,
-    said_at: dt.datetime, evidence: dict[str, str], imported: Callable[[str], bool],
+    said_at: dt.datetime, evidence: dict[str, str],
+    imported: Callable[[str], dt.datetime | None],
     stopped: Callable[[], bool],
 ) -> bool:  # fmt: skip
     """D-COEX-05 (F7-13j2), sin confirmación y con la hora del mensaje importado (`said_at`, nunca
     futura; aquí no rige `KEYWORD_STALE`). Nunca pisa un cambio posterior del CRM ni una palabra
     posterior en vivo: la última palabra (`keyword_at`) si la fila salió de una, o si no su último
-    cambio. **Una baja del historial siempre revoca** frente a lo que puso un alta del historial
-    (cuya evidencia es un mensaje importado, `imported`), llegue antes o después. El alta solo
-    levanta una baja por palabra **anterior a la importación** (`KEYWORD_STOP` en vivo, más vieja
-    que el alta) y solo si el contacto no tiene ninguna baja importada en ninguna cuenta
-    (`stopped`, leído bajo el bloqueo del contacto). Nunca concede donde no había fila. Las dos
-    reglas del alta son decisiones pendientes del propietario. Devuelve si cambió algo."""
+    cambio. **Una baja del historial siempre revoca** frente a lo que puso un alta del historial,
+    llegue antes o después: solo si la fila conserva la hora exacta de ese mensaje importado
+    (`imported` da la hora de un mensaje importado, o `None`); si una palabra en vivo la movió
+    después, rige ella. El alta solo levanta una baja por palabra **anterior a la importación**
+    (`KEYWORD_STOP` en vivo, más vieja que el alta) y solo si el contacto no tiene ninguna baja
+    importada en ninguna cuenta (`stopped`, leído bajo el bloqueo del contacto). Nunca concede
+    donde no había fila. Las dos reglas del alta son decisiones pendientes del propietario.
+    Devuelve si cambió algo."""
     alias = require_scope(ctx)
     with transaction.atomic(using=alias):
         live = Contact.objects.using(alias).filter(deleted_at__isnull=True)
         live.select_for_update(no_key=True).get(pk=contact_id)
         where = {"contact_id": contact_id, "channel": channel, "purpose": purpose}
         row = ContactConsent.objects.using(alias).filter(**where).first()
-        mine = row is not None and imported(str(row.evidence.get("message_id", "")))
+        stamp = None if row is None else imported(str(row.evidence.get("message_id", "")))
+        mine = stamp is not None
         if not stop and (
             row is None or row.status != ConsentStatus.REVOKED
             or row.source != ConsentSource.KEYWORD_STOP or mine or stopped()
         ):  # fmt: skip
             return False
-        if row is not None and not (stop and mine and row.source == ConsentSource.CUSTOMER_MESSAGE):
+        alta = row is not None and mine and row.source == ConsentSource.CUSTOMER_MESSAGE and (
+            row.keyword_at == stamp)  # fmt: skip
+        if row is not None and not (stop and alta):
             worded = row.keyword_at is not None and row.source in (
                 ConsentSource.KEYWORD_STOP, ConsentSource.CUSTOMER_MESSAGE)  # fmt: skip
             stamps = [row.keyword_at, *(() if worded else (row.granted_at, row.revoked_at))]

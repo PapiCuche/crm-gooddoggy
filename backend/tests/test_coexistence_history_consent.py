@@ -112,6 +112,25 @@ def test_with_a_live_stop_before_the_import_any_history_stop_still_ends_revoked(
     assert migrator.execute(CONSENT).fetchone()[:2] == ("REVOKED", "KEYWORD_STOP")  # type: ignore[index]
 
 
+@pytest.mark.parametrize("alta_first", [True, False])
+def test_a_newer_live_alta_wins_over_an_older_history_stop_in_either_order(
+    alta_first: bool, asked: SimpleNamespace, migrator: DB
+) -> None:
+    """La última palabra del cliente es el alta en vivo: la baja más vieja del historial no la
+    pisa, aunque la fila guarde como evidencia un alta importada (la revisión de #1367)."""
+    now = int(time.time())
+    deliver(webhooks.text_message("STOP", wamid="wamid.LIVE0", at=now - 7200))
+    assert ingress.process() == {"PROCESSED": 1}
+    chunks = [sim.chunk(sim.thread(sim.said("STOP", wamid="wamid.K1", at=now - 5400)), phase=1),
+              sim.chunk(sim.thread(sim.said("alta", wamid="wamid.K2", at=now - 3600)))]  # fmt: skip
+    first, second = chunks[::-1] if alta_first else chunks
+    assert send(first) == {"PROCESSED": 1}
+    deliver(webhooks.text_message("alta", wamid="wamid.LIVEA", at=now - 60))
+    assert ingress.process() == {"PROCESSED": 1}
+    assert send(second) == {"PROCESSED": 1}
+    assert migrator.execute(CONSENT).fetchone()[:2] == ("GRANTED", "CUSTOMER_MESSAGE")  # type: ignore[index]
+
+
 def test_a_history_stop_and_a_live_alta_of_the_same_second_end_revoked(
     asked: SimpleNamespace, migrator: DB
 ) -> None:

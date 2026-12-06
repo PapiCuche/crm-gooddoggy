@@ -255,7 +255,7 @@ def _consent(ctx: TenantContext, account_id: UUID, contact_id: UUID, words: dict
         ctx, contact_id=contact_id, channel=policy.CONSENT_CHANNELS["WHATSAPP"],
         purpose="ALL_PROACTIVE", stop=stop is not None, said_at=found[1],
         evidence={"message_id": str(found[0])},
-        imported=lambda pk: _is_uuid(pk) and past.filter(pk=pk).exists(),  # de cualquier cuenta
+        imported=lambda pk: _when(past, pk),  # de cualquier cuenta
         stopped=lambda: _stopped(past.filter(conversation__contact_id=contact_id), words),
     )  # fmt: skip
     logger.info("meta.webhook.history_consent_keyword", stop=stop is not None, changed=changed)
@@ -272,12 +272,13 @@ def _stopped(said: Any, words: dict[str, str]) -> bool:
     return any(keywords.match(words, body) == keywords.OPT_OUT for body in bodies)
 
 
-def _is_uuid(value: str) -> bool:
+def _when(past: Any, pk: str) -> Any:
+    """La hora de ese mensaje importado (de cualquier cuenta), o `None` si no lo es."""
     try:
-        UUID(value)
+        UUID(pk)
     except ValueError:
-        return False
-    return True
+        return None
+    return past.filter(pk=pk).values_list("provider_timestamp", flat=True).first()
 
 
 def _finish(
