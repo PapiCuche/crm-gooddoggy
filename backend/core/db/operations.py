@@ -106,12 +106,15 @@ class SecurityDefinerFunction(_SqlOperation):
         self.language, self.search_path = language, search_path  # p. ej. «plpgsql VOLATILE»
 
     def database_forwards(self, app_label: str, schema_editor: Editor, *a: Any) -> None:
+        self._define(schema_editor, "CREATE", self.body)
+
+    def _define(self, schema_editor: Editor, verb: str, body: str) -> None:
         signature = f"public.{self.name}({self.argtypes})"
         app_role = schema_editor.quote_name(settings.DB_APP_ROLE)
         schema_editor.execute(
-            f"CREATE FUNCTION public.{self.name}({self.arguments}) RETURNS {self.returns} "
+            f"{verb} FUNCTION public.{self.name}({self.arguments}) RETURNS {self.returns} "
             f"LANGUAGE {self.language} SECURITY DEFINER SET search_path = {self.search_path} "
-            f"AS $fn$ {self.body} $fn$"
+            f"AS $fn$ {body} $fn$"
         )
         owner = schema_editor.quote_name(settings.DB_MIGRATOR_ROLE)  # ADR-002 §3.3: explícito
         schema_editor.execute(f"ALTER FUNCTION {signature} OWNER TO {owner}")
@@ -123,3 +126,24 @@ class SecurityDefinerFunction(_SqlOperation):
 
     def describe(self) -> str:
         return f"SECURITY DEFINER function {self.name}"
+
+
+class RedefineSecurityDefinerFunction(SecurityDefinerFunction):
+    """Cambia el cuerpo de una función SECURITY DEFINER anterior (`old`) con `CREATE OR REPLACE`,
+    en los dos sentidos (F7-13d4): la función nunca deja de existir, conserva su OID (sin `DROP`
+    que deje a otra sesión sin ella) y se vuelven a fijar el propietario y los permisos. La firma,
+    el lenguaje y el `search_path` son los de `old`; hacia atrás vuelve su cuerpo."""
+
+    def __init__(self, old: SecurityDefinerFunction, body: str) -> None:
+        self.old = old
+        super().__init__(old.name, old.arguments, old.argtypes, old.returns, body,
+                         language=old.language, search_path=old.search_path)  # fmt: skip
+
+    def database_forwards(self, app_label: str, schema_editor: Editor, *a: Any) -> None:
+        self._define(schema_editor, "CREATE OR REPLACE", self.body)
+
+    def database_backwards(self, app_label: str, schema_editor: Editor, *a: Any) -> None:
+        self._define(schema_editor, "CREATE OR REPLACE", self.old.body)
+
+    def describe(self) -> str:
+        return f"Redefine SECURITY DEFINER function {self.name}"

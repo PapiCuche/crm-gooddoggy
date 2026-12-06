@@ -5,6 +5,7 @@ en las dos altas y la rotación por token pegado, cerrada a la coexistencia. Pos
 
 import importlib
 import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -12,11 +13,13 @@ from uuid import uuid4
 import psycopg
 import pytest
 from django.core.exceptions import ObjectDoesNotExist
-from django.db import connections
+from django.core.management import call_command
+from django.db import OperationalError, connections
 
 from apps.access.selectors import AccessDenied
 from apps.conversations import accounts, coexistence, graph
 from apps.conversations.models import WABA_OWNER
+from tests.conftest import migrator_conninfo
 from tests.meta_sim.graph import FakeGraph
 from tests.meta_sim.webhooks import PHONE_NUMBER_ID, WABA_ID
 from tests.test_channel_accounts import (
@@ -32,6 +35,7 @@ from tests.test_channel_accounts import (
 from tests.test_channel_accounts_api import BASE, signed
 from tests.test_coexistence_signup import COEXIST, COUNTS, coex, inside_alone
 from tests.test_member_branch import DENIED
+from tests.test_pipelines_tables import as_migrator
 from tests.test_self_context import NOT_FOUND, reply
 from tests.test_social_page_owner import INSERT as OLD_WRITE  # la forma de la imagen anterior
 from tests.test_social_page_owner import app
@@ -195,10 +199,30 @@ def test_the_migration_refuses_wabas_already_shared_and_says_only_how_many(
         gone = "UPDATE channel_accounts SET deleted_at = {} WHERE id = %s"
         cursor.execute(gone.format("now()"), [theirs])
         step.refuse_shared_wabas(cursor)  # una desconectada no cuenta
+        cursor.execute(OLD_WRITE, [uuid4(), crm.b, "MESSENGER", "100000000000447", WABA_ID])
+        step.refuse_shared_wabas(cursor)  # ni otra plataforma con el mismo padre (#1360)
         cursor.execute(gone.format("NULL"), [theirs])
+        parent = "SELECT * FROM resolve_channel_accounts_by_parent('WHATSAPP', %s)"
+        found = cursor.execute(parent, [WABA_ID]).fetchall()  # las dos, en una llamada (#1360)
+        assert len(found) == 3 and {row[0] for row in found} == {crm.a, crm.b}
         with pytest.raises(RuntimeError) as caught:
             step.refuse_shared_wabas(cursor)
     message = str(caught.value)
     assert "1 WABA(s) connected in more than one organization" in message
     for secret in (WABA_ID, PHONE_NUMBER_ID, str(crm.a), str(crm.b), str(theirs)):
         assert secret not in message
+
+
+def test_going_back_over_0083_gives_up_behind_a_writer_instead_of_waiting_forever(
+    migrator: DB,
+) -> None:
+    """#1360 (revisión de #1363): hacia atrás, la `0083` toma su bloqueo con `lock_timeout`."""
+    with psycopg.connect(migrator_conninfo()) as holder, as_migrator():
+        holder.execute("LOCK TABLE channel_accounts IN ROW EXCLUSIVE MODE")
+        started = time.monotonic()
+        with pytest.raises(OperationalError) as caught:
+            call_command("migrate", "conversations", "0082", verbosity=0)
+        waited = time.monotonic() - started
+        holder.rollback()
+        call_command("migrate", verbosity=0)
+    assert caught.value.__cause__.sqlstate == "55P03" and waited < 30  # type: ignore[union-attr]
