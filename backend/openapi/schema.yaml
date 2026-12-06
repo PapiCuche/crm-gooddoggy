@@ -2995,8 +2995,9 @@ paths:
   /api/v1/o/{org_slug}/channels/whatsapp/embedded-signup/:
     get:
       operationId: channels_whatsapp_signup_available
-      description: 'Si este despliegue tiene encendida y configurada el alta en coexistencia
-        (`channels.manage`; F7-13e). Solo un booleano: ni ids ni ajustes.'
+      description: Si este despliegue tiene encendida y configurada el alta en coexistencia
+        (`channels.manage`; F7-13e) y qué sincronizaciones podría pedir quien pregunta
+        (F7-13e2; `false` con el alta apagada). Solo booleanos, ningún id.
       parameters:
       - in: path
         name: org_slug
@@ -3032,7 +3033,9 @@ paths:
         el servidor cambia el código por el token, comprueba el número, su WABA y
         la app del teléfono, suscribe la app al WABA y guarda la cuenta `PENDING`.
         400 en `phone_number_id` sin oráculo, `CHANNEL_CREDENTIALS_REJECTED` o `CHANNEL_NOT_ON_BUSINESS_APP`;
-        409 `CHANNEL_SIGNUP_RESTART` (se vuelve a iniciar el alta) o `CHANNEL_NOT_ENABLED`.'
+        403 `CHANNEL_SYNC_NOT_ALLOWED` (una sincronización elegida sin su ajuste o,
+        el historial, sin el rol Owner); 409 `CHANNEL_SIGNUP_RESTART` (se vuelve a
+        iniciar el alta) o `CHANNEL_NOT_ENABLED`.'
       parameters:
       - in: path
         name: org_slug
@@ -14322,6 +14325,14 @@ components:
         history_sync_progress:
           type: integer
           description: 0 a 100.
+        sync_window_ends_at:
+          type: string
+          format: date-time
+          nullable: true
+          readOnly: true
+          description: 'Coexistencia: hasta cuándo se pueden pedir las sincronizaciones
+            (24 h desde el alta). Solo para mostrar: decide la base. `null` fuera
+            de la coexistencia.'
         id:
           type: string
           format: uuid
@@ -14421,6 +14432,7 @@ components:
       - quality_rating
       - status
       - status_detail
+      - sync_window_ends_at
       - token_expires_at
       - token_expiry
       - token_last_four
@@ -20260,8 +20272,17 @@ components:
         enabled:
           type: boolean
           description: El alta en coexistencia está encendida.
+        sync_contacts:
+          type: boolean
+          description: Puede pedir la libreta (su ajuste).
+        sync_history:
+          type: boolean
+          description: 'Puede pedir el historial (su ajuste y el rol Owner, E2). Solo
+            para mostrar: el alta lo vuelve a comprobar.'
       required:
       - enabled
+      - sync_contacts
+      - sync_history
     SignupStart:
       type: object
       properties:
@@ -20273,10 +20294,14 @@ components:
           type: string
         expires_in:
           type: integer
+        graph_version:
+          type: string
+          description: La de `META_GRAPH_VERSION`, para el SDK.
       required:
       - app_id
       - config_id
       - expires_in
+      - graph_version
       - state
     SocialAccount:
       type: object

@@ -11,4 +11,6 @@ export interface SignupStart {
   config_id: string;
   state: string;
   expires_in: number;
+  /** La de `META_GRAPH_VERSION`, para el SDK. */
+  graph_version: string;
 }

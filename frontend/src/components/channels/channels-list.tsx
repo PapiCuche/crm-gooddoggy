@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { Plain } from "../inbox/plain";
 import { Checklist, SocialChecklist, Standby, StatusMark, useCodeLabel } from "./account-health";
 import { type Route, routeOf } from "./channel-routes";
+import { CoexistenceStatus } from "./coexistence-status";
 import { ConnectAccount } from "./connect-account";
 import { DisconnectAccount } from "./disconnect-account";
 import { RotateToken } from "./rotate-token";
@@ -143,6 +144,7 @@ function Account({
         <>
           <Checklist account={account} />
           <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
+            <Row label={t("fields.mode")}>{label("mode", account.connection_mode)}</Row>
             <Row label={t("fields.phone")} mono>
               {account.external_account_id}
             </Row>
@@ -156,6 +158,9 @@ function Account({
             <Row label={t("fields.tier")}>{label("tier", account.messaging_limit_tier)}</Row>
             {checked}
           </dl>
+          {account.connection_mode === "COEXISTENCE" ? (
+            <CoexistenceStatus account={account} />
+          ) : null}
         </>
       ) : route ? (
         <>
