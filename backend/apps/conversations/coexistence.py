@@ -55,6 +55,7 @@ def start(ctx: TenantContext, session: Any) -> dict[str, Any]:
         "config_id": settings.META_EMBEDDED_SIGNUP_CONFIG_ID,
         "state": signing.dumps(payload, salt=STATE_SALT),
         "expires_in": STATE_SECONDS,
+        "graph_version": settings.META_GRAPH_VERSION,  # validada al arrancar (`config.env`)
     }
 
 

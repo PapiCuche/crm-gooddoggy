@@ -22,6 +22,11 @@ export interface ChannelAccount {
   history_sync_state: CoexistenceSyncStateEnum;
   /** 0 a 100. */
   history_sync_progress: number;
+  /**
+   * Coexistencia: hasta cuándo se pueden pedir las sincronizaciones (24 h desde el alta). Solo para mostrar: decide la base. `null` fuera de la coexistencia.
+   * @nullable
+   */
+  readonly sync_window_ends_at: string | null;
   id: string;
   platform: PlatformEnum;
   name: string;

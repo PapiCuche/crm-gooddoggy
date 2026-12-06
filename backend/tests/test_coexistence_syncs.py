@@ -22,7 +22,7 @@ from tests.meta_sim.graph import TEST_TOKEN, FakeGraph
 from tests.meta_sim.webhooks import PHONE_NUMBER_ID
 from tests.test_channel_accounts import crm, meta, real_stack, run
 from tests.test_channel_accounts_api import signed
-from tests.test_coexistence_signup import BODY, CODE, COUNTS, code, coex, signup
+from tests.test_coexistence_signup import BASE, BODY, CODE, COUNTS, begin, code, coex, signup
 from tests.test_coexistence_webhook import account
 from tests.test_member_branch import DENIED
 from tests.test_memberships import ctx
@@ -40,6 +40,7 @@ class Flags(TypedDict, total=False):
 
 
 BOTH: Flags = {"sync_contacts": True, "sync_history": True}
+SYNC_REFUSED = (403, "CHANNEL_SYNC_NOT_ALLOWED")  # F7-13e2: solo tras `channels.manage`
 STATES = "SELECT contacts_sync_state, history_sync_state FROM channel_accounts"
 SMB = f"/v23.0/{PHONE_NUMBER_ID}/smb_app_data"
 
@@ -100,11 +101,58 @@ def test_a_sync_without_its_setting_or_an_owner_is_refused_before_meta_and_store
 ) -> None:  # fmt: skip
     if off:
         setattr(settings, off, False)
-    assert reply(signup(signed(getattr(crm, who)), **flags)) == DENIED
+    assert code(signup(signed(getattr(crm, who)), **flags)) == SYNC_REFUSED
     assert code(signup(plain(crm.ana), state="x", **BOTH)) == (403, STEP_UP_REQUIRED)
     assert on.calls == [] and migrator.execute(COUNTS).fetchone() == (0, 0)
     assert migrator.execute("SELECT count(*) FROM outbox_events").fetchone() == (0,)
     assert signup(signed(crm.ana), sync_history="yes").status_code == 400  # solo un booleano
+
+
+def test_get_offers_each_sync_with_the_same_rule_the_signup_applies(
+    crm: SimpleNamespace, on: FakeGraph, settings: Any
+) -> None:
+    """F7-13e2: la pantalla solo ofrece lo que el alta aceptaría (el mismo `_may`); el alta lo
+    vuelve a comprobar. Leer no pide el segundo factor: sin él, el alta sigue pidiéndolo."""
+
+    def offered(who: str) -> tuple[bool, bool]:
+        found = plain(getattr(crm, who)).get(BASE).json()
+        return found["sync_contacts"], found["sync_history"]
+
+    assert offered("ana") == (True, True)
+    assert offered("vera") == (True, False)  # `channels.manage` sin el rol Owner
+    assert code(signup(plain(crm.ana), state="x", sync_history=True)) == (403, STEP_UP_REQUIRED)
+    assert code(signup(signed(crm.vera), sync_history=True)) == SYNC_REFUSED  # oculto y rechazado
+    assert reply(signup(signed(crm.sam), state="x", sync_history=True)) == DENIED  # sin el permiso
+    settings.META_COEX_HISTORY_SYNC_ALLOWED = False
+    assert offered("ana") == (True, False)
+    settings.META_COEX_CONTACTS_SYNC_ALLOWED = False
+    assert offered("ana") == (False, False)
+    settings.META_COEX_HISTORY_SYNC_ALLOWED = True
+    assert offered("ana") == (False, True)  # cada uno, con su propio ajuste
+    assert on.calls == []
+
+
+def test_the_window_end_is_shown_from_the_signup_and_only_in_coexistence(
+    crm: SimpleNamespace, on: FakeGraph, migrator: DB, settings: Any
+) -> None:
+    """F7-13e2: `sync_window_ends_at` = el alta + 24 h, solo para mostrar; y `start/` da la versión
+    de la Graph API del backend para el SDK."""
+    was = settings.META_GRAPH_VERSION
+    for version in (was, "v31.5"):
+        settings.META_GRAPH_VERSION = version
+        assert begin(signed(crm.ana)).json()["graph_version"] == version
+    settings.META_GRAPH_VERSION = was  # la Graph API falsa contesta en la de siempre
+    mine = connected(crm)
+    cloud = account(crm.a, "100000000000999", "200000000000999")
+    onboarded = migrator.execute(
+        "SELECT coexistence_onboarded_at FROM channel_accounts WHERE id = %s", [mine]
+    ).fetchone()[0]  # type: ignore[index]
+    shown = {
+        row["id"]: row["sync_window_ends_at"]
+        for row in plain(crm.ana).get("/api/v1/o/org-a/channels/").json()["results"]
+    }
+    ends = dt.datetime.fromisoformat(shown[str(mine)])
+    assert ends == onboarded + dt.timedelta(hours=24) and shown[str(cloud)] is None
 
 
 # --- Una vez por tipo, marcada antes de llamar ------------------------------------------------

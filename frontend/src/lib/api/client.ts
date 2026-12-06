@@ -6379,7 +6379,7 @@ export const getChannelsWhatsappSignupAvailableUrl = (orgSlug: string) => {
 };
 
 /**
- * Si este despliegue tiene encendida y configurada el alta en coexistencia (`channels.manage`; F7-13e). Solo un booleano: ni ids ni ajustes.
+ * Si este despliegue tiene encendida y configurada el alta en coexistencia (`channels.manage`; F7-13e) y qué sincronizaciones podría pedir quien pregunta (F7-13e2; `false` con el alta apagada). Solo booleanos, ningún id.
  */
 export const channelsWhatsappSignupAvailable = async (
   orgSlug: string,
@@ -6515,7 +6515,7 @@ export const getChannelsWhatsappSignupUrl = (orgSlug: string) => {
 };
 
 /**
- * Conecta un número en coexistencia (`channels.manage`, MFA reciente): el servidor cambia el código por el token, comprueba el número, su WABA y la app del teléfono, suscribe la app al WABA y guarda la cuenta `PENDING`. 400 en `phone_number_id` sin oráculo, `CHANNEL_CREDENTIALS_REJECTED` o `CHANNEL_NOT_ON_BUSINESS_APP`; 409 `CHANNEL_SIGNUP_RESTART` (se vuelve a iniciar el alta) o `CHANNEL_NOT_ENABLED`.
+ * Conecta un número en coexistencia (`channels.manage`, MFA reciente): el servidor cambia el código por el token, comprueba el número, su WABA y la app del teléfono, suscribe la app al WABA y guarda la cuenta `PENDING`. 400 en `phone_number_id` sin oráculo, `CHANNEL_CREDENTIALS_REJECTED` o `CHANNEL_NOT_ON_BUSINESS_APP`; 403 `CHANNEL_SYNC_NOT_ALLOWED` (una sincronización elegida sin su ajuste o, el historial, sin el rol Owner); 409 `CHANNEL_SIGNUP_RESTART` (se vuelve a iniciar el alta) o `CHANNEL_NOT_ENABLED`.
  */
 export const channelsWhatsappSignup = async (
   orgSlug: string,
