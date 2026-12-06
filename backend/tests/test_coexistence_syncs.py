@@ -5,7 +5,7 @@ import logging
 import threading
 import time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, TypedDict
 from uuid import UUID
 
 import psycopg
@@ -31,7 +31,14 @@ from tests.test_self_context import signed as plain
 __all__ = ["coex", "crm", "meta", "real_stack"]  # los fixtures, para pytest
 pytestmark = pytest.mark.usefixtures("tenant_db")
 DB = psycopg.Connection[Any]
-BOTH = {"sync_contacts": True, "sync_history": True}
+
+
+class Flags(TypedDict, total=False):
+    sync_contacts: bool
+    sync_history: bool
+
+
+BOTH: Flags = {"sync_contacts": True, "sync_history": True}
 STATES = "SELECT contacts_sync_state, history_sync_state FROM channel_accounts"
 SMB = f"/v23.0/{PHONE_NUMBER_ID}/smb_app_data"
 
@@ -61,7 +68,8 @@ def wanted(migrator: DB) -> list[dict[str, Any]]:
 
 
 def account_id(migrator: DB) -> UUID:
-    return migrator.execute("SELECT id FROM channel_accounts").fetchone()[0]  # type: ignore[index]
+    found: UUID = migrator.execute("SELECT id FROM channel_accounts").fetchone()[0]  # type: ignore[index]
+    return found
 
 
 def audits(migrator: DB) -> list[tuple[Any, ...]]:
@@ -71,8 +79,8 @@ def audits(migrator: DB) -> list[tuple[Any, ...]]:
     ).fetchall()
 
 
-def connected(crm: SimpleNamespace, who: str = "ana", **flags: bool) -> UUID:
-    made = run(crm.a, getattr(crm, who), coexistence.connect, code=CODE, **BODY | flags)
+def connected(crm: SimpleNamespace, **flags: bool) -> UUID:
+    made = run(crm.a, crm.ana, coexistence.connect, code=CODE, **BODY | flags)
     return made[0].pk  # type: ignore[no-any-return]
 
 
@@ -87,7 +95,7 @@ def connected(crm: SimpleNamespace, who: str = "ana", **flags: bool) -> UUID:
 )  # fmt: skip
 def test_a_sync_without_its_setting_or_an_owner_is_refused_before_meta_and_stores_nothing(
     crm: SimpleNamespace, on: FakeGraph, migrator: DB, settings: Any, who: str,
-    flags: dict[str, bool], off: str | None,
+    flags: Flags, off: str | None,
 ) -> None:  # fmt: skip
     if off:
         setattr(settings, off, False)

@@ -109,18 +109,18 @@ CREATE TRIGGER channel_accounts_contacts_sync_guard
     FOR EACH ROW WHEN (OLD.contacts_sync_state IS DISTINCT FROM NEW.contacts_sync_state)
     EXECUTE FUNCTION public.channel_accounts_contacts_sync_guard();
 """
-FORWARD = [
+FORWARD = (
     LOCK,
     UNTRIGGER.format(k="contacts"),
     GUARD.format(k="contacts", steps=STEPS["contacts"]),
     GUARD.format(k="history", steps=STEPS["history"]),
-]
-BACKWARD = [
+)
+BACKWARD = (
     LOCK,
     UNTRIGGER.format(k="history") + " DROP FUNCTION public.channel_accounts_history_sync_guard()",
     UNTRIGGER.format(k="contacts"),
     OLD_CONTACTS,
-]
+)
 
 
 def _privileges(apps: Any, schema_editor: Any) -> None:
