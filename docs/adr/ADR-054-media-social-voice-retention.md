@@ -209,7 +209,7 @@ F7-15d (#858, sacar el escaneo de la transacción del tenant) aplica igual a la 
 | Guardar la URL de la CDN en claro en el adjunto | Es una URL portadora de un medio del cliente; sellada y borrada al cerrar basta |
 | Enviar medios a Meta por una URL nuestra | §4: caducidad de 60 s, URL portadora a un tercero, almacén expuesto |
 | Conversión en el navegador, remux en Python o asíncrona | §5 |
-| ffmpeg dentro de `backend` sin más aislamiento (opción (a) de D-MEDIA-01) | Queda como opción; descartada el 2026-12-06 (C1); un fallo explotable alcanza los secretos y la base (§5) |
+| ffmpeg dentro de `backend` sin más aislamiento (opción (a) de D-MEDIA-01) | Fue una opción; descartada el 2026-12-06 (C1): un fallo explotable alcanza los secretos y la base (§5) |
 | Sin retención (guardar siempre) | Crecimiento sin límite y ninguna vía para borrar los medios de un cliente |
 | Regla de ciclo de vida del bucket como único mecanismo | Borra el blob sin tocar la fila ni auditar; deja burbujas rotas. Podría servir como red de seguridad con margen, después |
 
