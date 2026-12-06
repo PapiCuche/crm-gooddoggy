@@ -23,6 +23,7 @@ from tests.meta_sim import webhooks
 from tests.meta_sim.webhooks import BSUID, CUSTOMER
 from tests.test_coexistence_echoes import talk, webhook
 from tests.test_coexistence_webhook import account, coex, events
+from tests.test_coexistence_webhook import ask as reach
 from tests.test_contacts_api import crm, real_stack
 from tests.test_memberships import ctx
 from tests.test_meta_webhook import channel, post
@@ -65,7 +66,7 @@ def book(migrator: DB) -> list[dict[str, Any]]:
 
 
 def ask(migrator: DB, state: str = "REQUESTED") -> None:
-    migrator.execute("UPDATE channel_accounts SET contacts_sync_state = %s", [state])
+    reach(migrator.execute, "contacts", state)
 
 
 # --- La puerta: sin libreta pedida, nada se lee y el payload se vacía --------------------------
@@ -162,7 +163,7 @@ def test_an_unrelated_add_waits_for_a_running_history_and_then_matches_its_impor
     talk: SimpleNamespace, migrator: DB
 ) -> None:
     ask(migrator)
-    migrator.execute("UPDATE channel_accounts SET history_sync_state = 'IN_PROGRESS'")
+    reach(migrator.execute, "history", "IN_PROGRESS")
     post(sim.contacts(sim.contact(phone=OTHER)))
     assert ingress.process() == {"FAILED": 1}
     (item,) = book(migrator)
@@ -218,6 +219,9 @@ def test_two_workers_with_adds_at_once_move_the_state_once_and_create_nothing(
 def moved(org: UUID, pk: UUID, state: str) -> str | None:
     """Un `UPDATE` crudo como `crm_app`; devuelve la restricción que lo rechaza, o `None`."""
     sql = "UPDATE channel_accounts SET contacts_sync_state = %s WHERE id = %s"
+    if state == "REQUESTED":  # F7-13d2: con quién y cuándo
+        sql = sql.replace(" WHERE", ", contacts_sync_requested_by = gen_random_uuid(),"
+                          " contacts_sync_requested_at = now() WHERE")  # fmt: skip
     with tenant_scope(ctx(org)):
         try:
             with transaction.atomic(), connection.cursor() as cursor:
@@ -249,8 +253,9 @@ def test_the_database_allows_only_forward_transitions_and_only_in_coexistence(
     assert moved(org, plain, "REQUESTED") == "channel_accounts_contacts_ck"  # solo coexistencia
     assert moved(org, plain, "BOGUS") is not None  # ningún estado fuera de la lista
     with pytest.raises(IntegrityError) as born:  # nace sin pedir: como `crm_app`
-        coex(org, number="100000000000095", waba="100000000000094",
-             contacts_sync_state="REQUESTED")  # fmt: skip
+        account(org, number="100000000000095", waba="100000000000094",
+                connection_mode="COEXISTENCE", coexistence_onboarded_at=timezone.now(),
+                contacts_sync_state="REQUESTED")  # fmt: skip
     assert born.value.__cause__.diag.constraint_name == guard  # type: ignore[union-attr]
     found = migrator.execute(
         "SELECT convalidated FROM pg_constraint WHERE conname = 'channel_accounts_contacts_ck'"
@@ -270,11 +275,12 @@ def test_the_previous_image_write_shapes_still_pass(orgs: dict[str, UUID], migra
         "SELECT string_agg(quote_ident(column_name), ', ') FROM information_schema.columns"
         " WHERE table_name = 'channel_accounts' AND column_name NOT IN ('id', 'status',"
         " 'contacts_sync_state', 'external_account_id', 'status_detail', 'credential_id')"
+        " AND column_name NOT LIKE '%%_sync_requested_%%'"  # F7-13d2: tampoco las nombra
     ).fetchone()[0]  # type: ignore[index]
     with tenant_scope(ctx(org)), connection.cursor() as cursor:
         cursor.execute(
             "UPDATE channel_accounts SET status = 'DISCONNECTED', status_detail = NULL,"
-            " history_sync_state = 'REQUESTED', version = version + 1 WHERE id = %s", [mine]
+            " history_sync_progress = 1, version = version + 1 WHERE id = %s", [mine]
         )  # fmt: skip
         cursor.execute(
             f"INSERT INTO channel_accounts (id, external_account_id, status, {names})"  # noqa: S608

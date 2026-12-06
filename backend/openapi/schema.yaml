@@ -14312,6 +14312,15 @@ components:
     ChannelAccount:
       type: object
       properties:
+        connection_mode:
+          $ref: '#/components/schemas/ConnectionModeEnum'
+        contacts_sync_state:
+          $ref: '#/components/schemas/CoexistenceSyncStateEnum'
+        history_sync_state:
+          $ref: '#/components/schemas/CoexistenceSyncStateEnum'
+        history_sync_progress:
+          type: integer
+          description: 0 a 100.
         id:
           type: string
           format: uuid
@@ -14394,10 +14403,14 @@ components:
           type: string
           format: date-time
       required:
+      - connection_mode
+      - contacts_sync_state
       - created_at
       - external_account_id
       - external_parent_id
       - has_standby_conversations
+      - history_sync_progress
+      - history_sync_state
       - id
       - last_healthcheck_at
       - messaging_limit_tier
@@ -14458,6 +14471,22 @@ components:
       - platform
       - text_max
       - text_unit
+    CoexistenceSyncStateEnum:
+      enum:
+      - NOT_REQUESTED
+      - DECLINED
+      - EXPIRED
+      - REQUESTED
+      - IN_PROGRESS
+      - COMPLETE
+      type: string
+      description: |-
+        * `NOT_REQUESTED` - NOT_REQUESTED
+        * `DECLINED` - DECLINED
+        * `EXPIRED` - EXPIRED
+        * `REQUESTED` - REQUESTED
+        * `IN_PROGRESS` - IN_PROGRESS
+        * `COMPLETE` - COMPLETE
     ConditionEnum:
       enum:
       - NEW
@@ -14496,6 +14525,14 @@ components:
       - name
       - phone_number_id
       - waba_id
+    ConnectionModeEnum:
+      enum:
+      - CLOUD_API
+      - COEXISTENCE
+      type: string
+      description: |-
+        * `CLOUD_API` - CLOUD_API
+        * `COEXISTENCE` - COEXISTENCE
     Contact:
       type: object
       description: |-
@@ -15291,6 +15328,15 @@ components:
           type: string
           minLength: 1
           description: El WABA del evento.
+        sync_contacts:
+          type: boolean
+          default: false
+          description: Pedir la libreta del teléfono (con su ajuste encendido).
+        sync_history:
+          type: boolean
+          default: false
+          description: 'Pedir el historial de 180 días: con su ajuste encendido y
+            solo un Owner (E2).'
       required:
       - code
       - name
