@@ -997,6 +997,7 @@ DROPS = {
     "apps/automations/migrations/0004_automation_runs_retention.py",  # F11-10: ídem
     "apps/conversations/migrations/0076_phone_echo_media_edits.py",  # F7-13h: ídem
     "apps/conversations/migrations/0078_history_import.py",  # F7-13j: ídem
+    "apps/conversations/migrations/0080_contacts_sync_state.py",  # F7-13i: ídem
 }
 
 
