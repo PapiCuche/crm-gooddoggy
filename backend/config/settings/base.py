@@ -201,6 +201,7 @@ CLAMD_ADDRESS = env.optional("CLAMD_ADDRESS", "")
 CELERY_TASK_ROUTES = {
     "conversations.fetch_media": {"queue": "media"},
     "conversations.scan_media": {"queue": "media"},  # F7-15: el antivirus, tras la descarga
+    "conversations.process_history_ingress": {"queue": "media"},  # F7-13j2: lejos del entrante
 }
 # F7-09a1d: Redis vuelve a entregar una tarea reservada y sin confirmar pasado este tiempo, y una
 # con `countdown` (o `eta`) espera reservada sin confirmar, con `acks_late` o sin él: ningún
@@ -272,6 +273,12 @@ CELERY_BEAT_SCHEDULE = {
         "task": "conversations.process_webhook_ingress",
         "schedule": 15.0,
         # Si los workers se paran no se acumulan ~5760 tareas al día para despacharse de golpe.
+        "options": {"expires": 15},
+    },
+    # F7-13j2: el historial, en la cola lenta (`media`), un trozo por tarea.
+    "conversations.process_history_ingress": {
+        "task": "conversations.process_history_ingress",
+        "schedule": 15.0,
         "options": {"expires": 15},
     },
     # F7-11a: métricas y alertas de la ingesta de Meta, por ventanas de 5 minutos ya cerradas.

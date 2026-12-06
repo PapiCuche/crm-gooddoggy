@@ -171,12 +171,18 @@ def store(items: list[Any]) -> int:
     return new
 
 
-def claim(limit: int = 50, lease: int = LEASE_SECONDS) -> list[Claimed]:
+def claim(
+    limit: int = 50, lease: int = LEASE_SECONDS, history: bool | None = None
+) -> list[Claimed]:
     """Reclama un lote y lo entrega en orden de llegada (`uuidv7`): la función elige los ítems por
     su `ORDER BY`, pero su `UPDATE … RETURNING` los devuelve en el orden físico de la tabla, y una
-    BAJA procesada después de su ALTA dejaba la baja (TEST-FLAKY-02, #934)."""
-    sql = "SELECT * FROM public.webhook_ingress_claim(%s, %s) ORDER BY id"
-    rows = _call(sql, [limit, lease])
+    BAJA procesada después de su ALTA dejaba la baja (TEST-FLAKY-02, #934). F7-13j2: con
+    `history`, solo los trozos del historial (`True`) o solo lo demás (`False`); sin él, todo."""
+    sql, args = "SELECT * FROM public.webhook_ingress_claim(%s, %s) ORDER BY id", [limit, lease]
+    if history is not None:
+        sql = "SELECT * FROM public.webhook_ingress_claim_kinds(%s, %s, %s) ORDER BY id"
+        args.append(history)
+    rows = _call(sql, args)
     # El jsonb llega como texto por el cursor de Django.
     return [Claimed(r[0], r[1], r[2], r[3], json.loads(r[4]), *r[5:8]) for r in rows]
 
@@ -413,12 +419,13 @@ def handle(item: Claimed) -> str:
             return "LOST"
 
 
-def process(batch_size: int = 50, rounds: int = 10) -> dict[str, int]:
+def process(batch_size: int = 50, rounds: int = 10, history: bool | None = None) -> dict[str, int]:
     """Reclama lotes y los enruta hasta vaciar lo pendiente (o `rounds` lotes). Devuelve cuántos
-    quedaron en cada estado. Dos procesos a la vez no reclaman el mismo ítem."""
+    quedaron en cada estado. Dos procesos a la vez no reclaman el mismo ítem. `history`: la cola
+    (`claim`)."""
     done: Counter[str] = Counter()
     for _ in range(rounds):
-        batch = claim(batch_size)
+        batch = claim(batch_size, history=history)
         done.update(handle(item) for item in batch)
         if len(batch) < batch_size:
             break

@@ -45,6 +45,7 @@ from apps.conversations.channels import REASONS, Claim, Media, SendResult
 from apps.conversations.limits import fits, takes_media
 from apps.conversations.models import (
     EDITS_MAX,
+    HIST,
     META_ERROR,
     META_ID,
     NOT_FAILED,
@@ -559,9 +560,6 @@ def change_echo(
             payload={"conversation_id": str(convo.pk)},
         )  # fmt: skip
         return None
-
-
-HIST = "hist:"  # F7-13j: el id de un mensaje importado; el vivo, el eco o el estado no lo ven
 
 
 class Said(NamedTuple):

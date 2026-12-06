@@ -725,8 +725,8 @@ def test_going_back_to_the_tables_only_removes_the_processing_functions(migrator
     with as_migrator():
         call_command("migrate", "conversations", verbosity=0)
     assert migrator.execute(names, ["resolve_channel_account"]).fetchone() == (
-        9,
-    )  # y el registro de rechazos (F7-11b) y las versiones sociales (F7b-04a)
+        10,
+    )  # y el registro de rechazos (F7-11b), las versiones sociales (F7b-04a) y la cola (F7-13j2)
 
 
 def test_the_purge_never_deletes_a_pending_item_before_the_cap_whatever_the_days_asked(
@@ -834,9 +834,9 @@ def test_the_processor_stops_at_the_first_short_batch(
     calls: list[int] = []
     real = ingress.claim
 
-    def counting(limit: int = 50, lease: int = ingress.LEASE_SECONDS) -> list[ingress.Claimed]:
+    def counting(limit: int = 50, lease: int = 60, history: Any = None) -> list[ingress.Claimed]:
         calls.append(limit)
-        return real(limit, lease)
+        return real(limit, lease, history)
 
     monkeypatch.setattr(ingress, "claim", counting)
     assert ingress.process(batch_size=2) == {"PROCESSED": 5}
