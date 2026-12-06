@@ -19,6 +19,7 @@ import {
   Video,
   WifiOff,
 } from "lucide-react";
+import Link from "next/link";
 import { useFormatter, useTranslations } from "next-intl";
 import { type ReactNode, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -387,6 +388,18 @@ export function ChatPanel({
             />
             <span>{t(`status.${conversation.status}`)}</span>
           </p>
+          {/* F7-13j2: la conversación del historial (coexistencia), si quien consulta también la ve. */}
+          {detail.data?.history_conversation_id ? (
+            <p className="order-5 basis-full text-xs max-sm:group-data-composing:hidden lg:text-sm">
+              <Link
+                href={`/o/${slug}/inbox?c=${detail.data.history_conversation_id}`}
+                prefetch={false}
+                className="inline-flex min-h-11 items-center underline underline-offset-4 lg:min-h-0"
+              >
+                {t("chat.history")}
+              </Link>
+            </p>
+          ) : null}
           {name === null ? (
             <p className="text-muted order-5 basis-full text-xs max-sm:group-data-composing:hidden lg:text-sm">
               {t("noAccessContact")}

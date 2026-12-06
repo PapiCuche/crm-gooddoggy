@@ -45,15 +45,23 @@ def normalize(text: str) -> str:
 
 def action_for(ctx: TenantContext, text: str) -> str | None:
     """`OPT_OUT` u `OPT_IN` si el texto entero es una palabra de la organización; si no, `None`."""
-    alias = require_scope(ctx)
+    return match(table(ctx), text)
+
+
+def table(ctx: TenantContext) -> dict[str, str]:
+    """Las palabras con las que se compara (una lectura para muchos textos, F7-13j2)."""
+    stored = ConsentKeyword.objects.using(require_scope(ctx)).values_list("keyword", "action")
+    configured = {k: v for k, v in stored if usable(k)}  # lo guardado antes de las reglas no vale
+    return configured or dict(DEFAULTS)
+
+
+def match(words: dict[str, str], text: str) -> str | None:
     if len(text) > TEXT_MAX:  # ni se normaliza: con tanto relleno ya no es solo la palabra
         return None
     word = normalize(text)
     if not KEYWORD.fullmatch(word) or len(word) > KEYWORD_MAX:
         return None
-    stored = ConsentKeyword.objects.using(alias).values_list("keyword", "action")
-    configured = {k: v for k, v in stored if usable(k)}  # lo guardado antes de las reglas no vale
-    return (configured or DEFAULTS).get(word)
+    return words.get(word)
 
 
 def keywords(ctx: TenantContext) -> dict[str, str]:
