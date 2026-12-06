@@ -113,6 +113,8 @@ Antes de **contestar el cuestionario** (paso 5) conviene cerrar las marcadas «a
 | B10 | Revisión anual de privilegios, formación y simulacro de incidentes | Una página de runbook con el procedimiento y un registro con fechas (fuera del repositorio)                                                            | Propietario                | Declarar con fecha |
 | B11 | Lista de subencargados y regiones                                  | Cerrarla con D-TT-03 (IA) y la elección de proveedores de ADR-033                                                                                      | Propietario                | Antes del paso 4   |
 
+Plantillas de B3 y B10: [docs/policies/](../policies/README.md) (F7b-TT-D1, [#1276](https://github.com/PapiCuche/crm-gooddoggy/issues/1276)), con la tabla «control de [T14] → plantilla → evidencia técnica». Son borradores sin datos de la tienda: el propietario las adapta, las firma y lleva el registro fuera del repositorio.
+
 ## 7. Preguntas para TikTok
 
 Van con el formulario de admisión o en la respuesta al cuestionario:
