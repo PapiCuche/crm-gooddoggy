@@ -385,6 +385,29 @@ Decisiones del propietario de la serie (detalle y recomendaciones en ADR-032 §1
 - **FIX LATER (de la revisión):** una orden de operador para volver a escanear los `ERROR` antiguos (F7-15c ya reescanea solos los de menos de 6 h); la contención de la cola `media` en `worker-media` (un escaneo de hasta 60 s espera tras descargas de hasta 120 s); el pin por digest (es de #754).
 - **Deuda:** desde F7-15c, un `ERROR` se vuelve a revisar solo cuando clamd vuelve, pero únicamente en sus primeras 6 h (luego, que reenvíen el archivo); EICAR dentro de un JPEG no lo detecta ClamAV (la firma va al principio del archivo), así que la prueba de punta a punta con WhatsApp solo cubre lo limpio.
 
+### Serie MEDIA · Multimedia en el Inbox (Línea C)
+
+- **Decisión:** [ADR-054](../adr/ADR-054-media-social-voice-retention.md) (`Proposed`): medios de Instagram y Messenger, notas de voz salientes con conversión (ffmpeg), política del navegador y retención de los medios. Decisiones D-MEDIA-01 a D-MEDIA-10 abiertas; D-MEDIA-06 completa la parte de medios de D-F7-06. Los cortes marcados «Sí» en la tabla no empiezan hasta que el propietario lo acepte, aunque el orquestador los deje `status:ready` al cerrarse MEDIA-00.
+- **Hecho en MEDIA-00 ([#1263](https://github.com/PapiCuche/crm-gooddoggy/issues/1263)):** ADR-054 archivado como `Proposed`, su fila en el índice de los ADR y esta serie con su orden. Solo documentación.
+- **Orden recomendado:** MEDIA-01 (hecho) → MEDIA-02 → MEDIA-03 y MEDIA-05 en paralelo; con ADR-054 aceptado, MEDIA-04a → MEDIA-04b, MEDIA-10, MEDIA-07, y MEDIA-06a (tras F7-15d, [#858](https://github.com/PapiCuche/crm-gooddoggy/issues/858)) → MEDIA-06b → MEDIA-08; MEDIA-09 tras MEDIA-02; MEDIA-11 es su propio ADR.
+
+| ID | Issue y título | Rama | Depende de | Necesita ADR-054 aceptado |
+| --- | --- | --- | --- | --- |
+| MEDIA-01 | [#1260](https://github.com/PapiCuche/crm-gooddoggy/issues/1260) Ver en el chat la imagen recibida (WhatsApp) | `feature/f7-media-inline-image` | — | No (hecho; encenderlo es D-MEDIA-04) |
+| MEDIA-02 | [#1261](https://github.com/PapiCuche/crm-gooddoggy/issues/1261) Escuchar en el chat el audio recibido (WhatsApp) | `feature/f7-media-inline-audio` | MEDIA-01 | No |
+| MEDIA-03 | [#1262](https://github.com/PapiCuche/crm-gooddoggy/issues/1262) PDF recibidos por WhatsApp con antivirus | `feature/f7-media-inbound-documents` | — | No |
+| MEDIA-00 | [#1263](https://github.com/PapiCuche/crm-gooddoggy/issues/1263) ADR-054 (Proposed) | `docs/media-adr-social-voice-retention` | — | — |
+| MEDIA-04a | [#1264](https://github.com/PapiCuche/crm-gooddoggy/issues/1264) Instagram y Messenger: descarga con antivirus | `feature/f7-media-social-inbound` | MEDIA-00 | Sí |
+| MEDIA-04b | [#1265](https://github.com/PapiCuche/crm-gooddoggy/issues/1265) Instagram y Messenger: los medios en el chat | `feature/f7-media-social-inbound-chat` | MEDIA-04a, MEDIA-01, MEDIA-02 | Sí |
+| MEDIA-05 | [#1266](https://github.com/PapiCuche/crm-gooddoggy/issues/1266) El agente ve la imagen o el PDF que envió | `feature/f7-media-outbound-preview` | MEDIA-01 | No |
+| MEDIA-06a | [#1267](https://github.com/PapiCuche/crm-gooddoggy/issues/1267) Nota de voz a WhatsApp: conversión y envío (backend) | `feature/f7-media-voice-note-backend` | MEDIA-00, F7-15d | Sí |
+| MEDIA-06b | [#1268](https://github.com/PapiCuche/crm-gooddoggy/issues/1268) Grabar y enviar una nota de voz desde el compositor | `feature/f7-media-voice-note-composer` | MEDIA-06a, MEDIA-02, MEDIA-05 | Sí |
+| MEDIA-07 | [#1269](https://github.com/PapiCuche/crm-gooddoggy/issues/1269) Instagram y Messenger: imagen y PDF salientes | `feature/f7-media-social-outbound` | MEDIA-00, MEDIA-05 | Sí |
+| MEDIA-08 | [#1270](https://github.com/PapiCuche/crm-gooddoggy/issues/1270) Instagram y Messenger: nota de voz M4A/AAC | `feature/f7-media-social-voice` | MEDIA-06b, MEDIA-07 | Sí |
+| MEDIA-09 | [#1271](https://github.com/PapiCuche/crm-gooddoggy/issues/1271) Ver en el chat el video recibido | `feature/f7-media-inline-video` | MEDIA-02 | No |
+| MEDIA-10 | [#1272](https://github.com/PapiCuche/crm-gooddoggy/issues/1272) Retención de medios: purga auditada | `feature/f7-media-retention` | MEDIA-00 | Sí |
+| MEDIA-11 | [#1273](https://github.com/PapiCuche/crm-gooddoggy/issues/1273) ADR (Proposed) de transcripción | `docs/media-voice-transcription-adr` | MEDIA-02 | No (su propio ADR) |
+
 ## Qué necesita el propietario (sin ningún valor real)
 
 Nada de esto bloquea el desarrollo: F7-01 a F7-11 se construyen y prueban con el simulador. Hace falta para **F7-12**, y los trámites con Meta tardan, por lo que conviene empezarlos ya.
