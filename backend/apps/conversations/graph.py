@@ -107,7 +107,9 @@ def phone_number(token: str, waba_id: str, phone_number_id: str) -> dict[str, An
     }
 
 
-def _ask(method: str, path: str, token: str, *, retry: bool = True) -> dict[str, Any]:
+def _ask(
+    method: str, path: str, token: str, *, retry: bool = True, body: Any = None
+) -> dict[str, Any]:
     """Una llamada a la Graph API con los mismos criterios que `phone_number`: `GraphRejected` si
     Meta rechaza el token o el objeto (`TokenRejected` si es el token), `GraphUnavailable` si no
     se pudo saber. `retry=False` deja los reintentos a quien llama (`core.http`)."""
@@ -116,7 +118,7 @@ def _ask(method: str, path: str, token: str, *, retry: bool = True) -> dict[str,
     url = f"https://{settings.META_GRAPH_HOST}/{settings.META_GRAPH_VERSION}/{path}"
     try:
         auth = {"Authorization": f"Bearer {token}"}
-        reply = http.request(method, url, headers=auth, retry=retry)
+        reply = http.request(method, url, headers=auth, retry=retry, json=body)
         status, raw = reply.status, reply.data
     except http.BlockedDestination, http.HTTPError, OSError:
         raise GraphUnavailable from None
@@ -283,3 +285,18 @@ def business_app(token: str, phone_number_id: str) -> None:
     found = _ask("GET", f"{phone_number_id}?fields=is_on_biz_app,platform_type", token)
     if found.get("is_on_biz_app") is not True or found.get("platform_type") != "CLOUD_API":
         raise NotOnBusinessApp
+
+
+SYNC_TYPES = {"contacts": "smb_app_state_sync", "history": "history"}  # ADR-032 [S1]
+
+
+def smb_app_data(token: str, phone_number_id: str, kind: str) -> None:
+    """Pide a Meta una sincronización de la coexistencia (`POST /<número>/smb_app_data`, F7-13d2):
+    vale una vez por tipo, así que **sin reintentos** de `core.http`; quien llama la marca antes.
+    Lo que no sea una respuesta con `request_id` no se sabe (`GraphUnavailable`)."""
+    if not re.fullmatch(META_ID, phone_number_id):
+        raise ValueError("identificador de Meta no válido")
+    body = {"messaging_product": "whatsapp", "sync_type": SYNC_TYPES[kind]}
+    found = _ask("POST", f"{phone_number_id}/smb_app_data", token, retry=False, body=body)
+    if not isinstance(found.get("request_id"), str):
+        raise GraphUnavailable

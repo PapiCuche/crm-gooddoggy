@@ -3,7 +3,8 @@
 `start` da un `state` firmado con la organización y la persona, con su `nonce` en la sesión del
 servidor (`take_state` lo gasta siempre); `connect` cambia el código por el token **en el
 servidor**, una sola vez, comprueba el número con Meta, suscribe la app al WABA y guarda la cuenta.
-No registra el número ni pide sincronizaciones. Desconectar es `accounts.disconnect`, sin llamar a
+No registra el número; las sincronizaciones elegidas salen por el outbox (`syncs`, F7-13d2).
+Desconectar es `accounts.disconnect`, sin llamar a
 Meta: el desregistro está prohibido en coexistencia y quitar la suscripción del WABA no está
 confirmado (SIN VERIFICAR 9 de ADR-032) y cortaría los demás números del WABA."""
 
@@ -15,7 +16,7 @@ from django.conf import settings
 from django.core import signing
 from django.db import IntegrityError, connections, transaction
 
-from apps.conversations import accounts, credentials, graph
+from apps.conversations import accounts, credentials, graph, syncs
 from apps.conversations.accounts import NUMBER_REFUSED, BadNumber
 from apps.conversations.models import COEX_WABA_OWNER, META_ID, ChannelAccount, Credential, Platform
 from core.ids import new_id
@@ -71,17 +72,20 @@ def take_state(ctx: TenantContext, session: Any, state: str) -> None:
 
 
 def connect(
-    ctx: TenantContext, *, name: str, code: str, waba_id: str, phone_number_id: str
-) -> tuple[ChannelAccount, Credential]:
+    ctx: TenantContext, *, name: str, code: str, waba_id: str, phone_number_id: str,
+    sync_contacts: bool = False, sync_history: bool = False,
+) -> tuple[ChannelAccount, Credential]:  # fmt: skip
     """ADR-032 §2, pasos 1 a 5 y 7. `BadNumber` (mal formado, ya registrado o su WABA en otra
     organización: el mismo error), `ValueError`, `graph.SignupLost`, `graph.GraphRejected`
     (`NotOnBusinessApp`), `graph.GraphUnavailable`, `graph.ChannelNotEnabled`, `AccessDenied`.
-    Nada se guarda si algo falla; el token, solo cifrado."""
+    Nada se guarda si algo falla; el token, solo cifrado. Las sincronizaciones elegidas se
+    comprueban (`syncs.check`: su ajuste y, el historial, un Owner) antes de llamar a Meta."""
     alias = require_scope(ctx)
     number, waba = accounts._id(phone_number_id, "número"), accounts._id(waba_id, "WABA")
     accounts._name(name)
     accounts._allowed(ctx)
     enabled()
+    syncs.check(ctx, contacts=sync_contacts, history=sync_history)
     token = graph.exchange_code(code)  # desde aquí el código ya no vale: cualquier fallo, de nuevo
     seen = graph.phone_number(token, waba, number)
     graph.business_app(token, number)
@@ -105,6 +109,7 @@ def connect(
                 connection_mode="COEXISTENCE", coexistence_onboarded_at=now,
             )  # fmt: skip
             accounts._announce(ctx, "channel_account.connected", account, None, str(credential.pk))
+            syncs.enqueue(ctx, account.pk, contacts=sync_contacts, history=sync_history)
     except IntegrityError as error:
         if getattr(getattr(error.__cause__, "diag", None), "constraint_name", "") not in TAKEN:
             raise

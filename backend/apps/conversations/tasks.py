@@ -35,6 +35,7 @@ from apps.conversations import (
     profiles,
     realtime,
     scan,
+    syncs,
 )
 from apps.conversations.channels import (
     AmbiguousChannelError,
@@ -427,6 +428,7 @@ def check_account(organization_id: UUID, account_id: UUID) -> str:
     corto (`OK`, `REJECTED`, `KEPT`, `UNAVAILABLE`, `SKIPPED`)."""
     ctx = TenantContext(organization_id, "celery")
     with tenant_scope(ctx):
+        syncs.close_stale(ctx, account_id)  # F7-13d2: una petición sin datos no queda abierta
         target = accounts.health_target(ctx, channel_account_id=account_id)
     if target is None:
         return "SKIPPED"
@@ -532,6 +534,31 @@ def confirm_app(task: Any, account_id: str, organization_id: str) -> None:
         countdown = min(BACKOFF_SECONDS * 2**retries, BACKOFF_MAX)
         raise task.retry(countdown=countdown, max_retries=MAX_RETRIES)
     logger.info("channel.app_confirmed", channel_account_id=account_id, outcome=outcome)
+
+
+@subscribe(syncs.WANTED)
+@tenant_task(name="conversations.sync_event", bind=True, ignore_result=True, acks_late=True)
+def sync_event(task: Any, event_id: str) -> None:
+    """Handler del outbox (F7-13d2): una sincronización elegida en el alta. Encola `request_sync`,
+    que llama a Meta fuera de esta transacción; sus argumentos salen del evento de esta
+    organización, nunca de otra parte."""
+    event = OutboxEvent.objects.filter(id=event_id, event_type=syncs.WANTED).first()
+    if event is not None:
+        ids = {"account_id": str(event.aggregate_id), "kind": event.payload["sync_type"],
+               "requested_by": event.payload["requested_by"],
+               "organization_id": str(require().organization_id)}  # fmt: skip
+        request_sync.apply_async(kwargs=ids)
+
+
+@platform_task(name="conversations.request_sync", bind=True, ignore_result=True, acks_late=True)
+def request_sync(
+    task: Any, account_id: str, organization_id: str, kind: str, requested_by: str
+) -> None:
+    """`syncs.request`: sin reintentos (Meta la admite una vez); otra entrega ve `REQUESTED` y no
+    llama. Registra ids y un código corto."""
+    outcome = syncs.request(UUID(organization_id), UUID(account_id), kind, UUID(requested_by))
+    log = logger.info if outcome in ("REQUESTED", "SKIPPED") else logger.error
+    log("channel.sync_request", channel_account_id=account_id, sync_type=kind, outcome=outcome)
 
 
 @platform_task(name="conversations.healthcheck_accounts", ignore_result=True)

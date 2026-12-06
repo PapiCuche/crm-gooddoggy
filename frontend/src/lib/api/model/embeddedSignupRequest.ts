@@ -34,4 +34,8 @@ export interface EmbeddedSignupRequest {
    * @minLength 1
    */
   waba_id: string;
+  /** Pedir la libreta del teléfono (con su ajuste encendido). */
+  sync_contacts?: boolean;
+  /** Pedir el historial de 180 días: con su ajuste encendido y solo un Owner (E2). */
+  sync_history?: boolean;
 }

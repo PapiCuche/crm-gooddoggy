@@ -42,6 +42,8 @@ BASE_ENV: dict[str, str | None] = {
     "META_GRAPH_SIMULATOR_URL": None,
     "CHANNEL_HEALTH_INTERVAL_MINUTES": None,
     "META_COEXISTENCE_ENABLED": None,
+    "META_COEX_HISTORY_SYNC_ALLOWED": None,
+    "META_COEX_CONTACTS_SYNC_ALLOWED": None,
 }
 MAIL_SECRET = secrets.token_hex(16)  # aleatorio por ejecución
 MAIL_ENV = {
@@ -174,7 +176,11 @@ def test_production_refuses_the_whatsapp_coexistence_until_f7_13k(monkeypatch: A
     """F7-13d (ADR-032 §1.6): apagada por omisión; production no arranca con ella encendida."""
     with pytest.raises(ImproperlyConfigured, match="F7-13k"):
         load_production(monkeypatch, META_COEXISTENCE_ENABLED="true")
-    assert load_local(monkeypatch).META_COEXISTENCE_ENABLED is False
+    with pytest.raises(ImproperlyConfigured, match="F7-13k"):  # F7-13d2: ni el historial (E2)
+        load_production(monkeypatch, META_COEX_HISTORY_SYNC_ALLOWED="true")
+    local = load_local(monkeypatch)
+    assert local.META_COEXISTENCE_ENABLED is False
+    assert not local.META_COEX_HISTORY_SYNC_ALLOWED and not local.META_COEX_CONTACTS_SYNC_ALLOWED
 
 
 @pytest.mark.parametrize(("value", "on"), [(None, False), ("false", False), ("true", True)])
