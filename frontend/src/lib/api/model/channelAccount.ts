@@ -6,6 +6,8 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { ChannelAccountStatusEnum } from "./channelAccountStatusEnum";
+import type { CoexistenceSyncStateEnum } from "./coexistenceSyncStateEnum";
+import type { ConnectionModeEnum } from "./connectionModeEnum";
 import type { MessagingLimitTierEnum } from "./messagingLimitTierEnum";
 import type { NullEnum } from "./nullEnum";
 import type { PageSubscriptionEnum } from "./pageSubscriptionEnum";
@@ -15,6 +17,11 @@ import type { StatusDetailEnum } from "./statusDetailEnum";
 import type { TokenExpiryEnum } from "./tokenExpiryEnum";
 
 export interface ChannelAccount {
+  connection_mode: ConnectionModeEnum;
+  contacts_sync_state: CoexistenceSyncStateEnum;
+  history_sync_state: CoexistenceSyncStateEnum;
+  /** 0 a 100. */
+  history_sync_progress: number;
   id: string;
   platform: PlatformEnum;
   name: string;

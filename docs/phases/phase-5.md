@@ -95,6 +95,10 @@ Con ganar y perder (F5-04h) la API de oportunidades queda completa; siguen las p
 | F5-10h | [#1196](https://github.com/PapiCuche/crm-gooddoggy/issues/1196) Insignia y filtro «Prioridad alta» en el Inbox | #1190 |
 | F5-10i | [#1197](https://github.com/PapiCuche/crm-gooddoggy/issues/1197) Señal «volvió el stock» | #1190 |
 
+### Serie F5-11 — Sales Intelligence, Motor B (ADR-055, propuesta)
+
+**Hecho en F5-11o ([#1296](https://github.com/PapiCuche/crm-gooddoggy/issues/1296)):** [ADR-055](../adr/ADR-055-motor-b-commercial-intent.md) publicado como `Proposed`. Motor B clasificaría la intención comercial de una conversación con IA solo cuando una persona con `ai.use` lo pide, nunca en segundo plano ni sobre conversaciones excluidas, con evidencia literal validada en el servidor y corrección humana; la confianza no es una probabilidad de compra. Cumple los límites de ADR-050 §12 y, si se acepta, enmienda ADR-050 §1 con una lectura en un solo sentido. Las decisiones D-MB-1 a D-MB-12 son del propietario (ADR-ACC de Motor B). **No hay issues de implementación hasta la aceptación**, salvo el conjunto de evaluación ficticio (F5-11e0); el plan orientativo (F5-11e0 a F5-11i) está en el anexo del ADR.
+
 ## Historias
 
 | Historia                                        | Estado                                                                                                                                                                                           |

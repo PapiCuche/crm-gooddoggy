@@ -10,6 +10,7 @@ from uuid import UUID
 import psycopg
 import pytest
 from django.core import mail as django_mail
+from django.db import IntegrityError, connection
 from django.utils import timezone
 
 from apps.conversations import accounts, credentials, ingress, meta_webhook, tasks
@@ -65,9 +66,34 @@ def account(org: UUID, number: str = PHONE_NUMBER_ID, waba: str = WABA_ID, **ove
 
 
 def coex(org: UUID, number: str = PHONE_NUMBER_ID, waba: str = WABA_ID, **over: Any) -> UUID:
-    now = timezone.now()
-    return account(org, number, waba, connection_mode="COEXISTENCE", coexistence_onboarded_at=now,
+    """Con `history_sync_state` o `contacts_sync_state`, nace `NOT_REQUESTED` y llega por sus pasos
+    (la guardia de la `0082`, F7-13d2)."""
+    now, wanted = (
+        timezone.now(),
+        {k: over.pop(f"{k}_sync_state", None) for k in ("history", "contacts")},
+    )
+    mine = account(org, number, waba, connection_mode="COEXISTENCE", coexistence_onboarded_at=now,
                    **over)  # fmt: skip
+    with tenant_scope(ctx(org)), connection.cursor() as cursor:
+        for kind, state in wanted.items():
+            ask(cursor.execute, kind, state or "NOT_REQUESTED", f"id = '{mine}'")
+    return mine
+
+
+def ask(execute: Any, kind: str = "history", state: str = "REQUESTED", where: str = "TRUE") -> None:
+    """Lleva las cuentas `NOT_REQUESTED` a `state` por pasos que la guardia admite; `REQUESTED`,
+    con quién y cuándo, como la tarea de F7-13d2."""
+    path = {"NOT_REQUESTED": (), "IN_PROGRESS": ("REQUESTED", "IN_PROGRESS"),
+            "COMPLETE": ("REQUESTED", "COMPLETE")}.get(state, (state,))  # fmt: skip
+    if (kind, state) == ("history", "DECLINED"):  # solo de una petición
+        path = ("REQUESTED", "DECLINED")
+    was = "NOT_REQUESTED"
+    for step in path:
+        stamp = f", {kind}_sync_requested_by = gen_random_uuid(), {kind}_sync_requested_at = now()"
+        sets = f"{kind}_sync_state = %s{stamp * (step == 'REQUESTED')}"
+        execute(f"UPDATE channel_accounts SET {sets} WHERE {kind}_sync_state = %s AND {where}",  # noqa: S608
+                [step, was])  # fmt: skip
+        was = step
 
 
 def events(migrator: DB) -> list[str]:
@@ -80,6 +106,9 @@ def state(org: UUID, pk: UUID) -> tuple[str, str | None]:
     return found.status, found.status_detail
 
 
+RECEIVED = SimpleNamespace(time=lambda: 1765000000.9)  # la hora de recepción (F7-13d3)
+
+
 def ignored(migrator: DB) -> list[tuple[str, str]]:
     return sorted((r["status"], r["ignored_reason"]) for r in rows(migrator).values())
 
@@ -87,14 +116,17 @@ def ignored(migrator: DB) -> list[tuple[str, str]]:
 # --- El esquema: un ítem por eco, por trozo, por contacto y por evento; lo malo, solo ---------
 
 
-def test_every_coexistence_shape_becomes_its_item_with_its_key() -> None:
+def test_every_coexistence_shape_becomes_its_item_with_its_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(meta_webhook, "time", RECEIVED)  # sin `entry.time`
     found = {name: parse(sent.body).items for name, sent in sim.catalogue().items()}
     assert [(i.kind, i.key) for i in found["echo_text"]] == [
         ("echo", "wa:echo:wamid.SIMECHO000001")
     ]
     (chunk,) = found["history"]
     assert chunk.kind == "history" and chunk.key.startswith(f"wa:history:{PHONE_NUMBER_ID}:0:1:")
-    assert found["history_declined"][0].key == f"wa:history:{PHONE_NUMBER_ID}:declined:0"
+    assert found["history_declined"][0].key == f"wa:history:{PHONE_NUMBER_ID}:declined:1765000000"
     (book,) = found["contact_add"]
     assert book.kind == "contact_sync" and book.key.endswith(f":add:{sim.AT}")
     assert book.key.startswith(f"wa:contact:{PHONE_NUMBER_ID}:")  # por número (ADR-040)
@@ -289,20 +321,22 @@ def test_a_disconnect_never_touches_an_account_that_is_not_working(
 
 
 def test_a_waba_in_two_orgs_unknown_or_without_coexistence_changes_nothing(
-    world: SimpleNamespace, migrator: DB, caplog: pytest.LogCaptureFixture
-) -> None:
+    world: SimpleNamespace, migrator: DB, caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
     assert receive("partner_removed") == {"IGNORED": 1}  # nadie tiene ese WABA
     plain = account(world.a)
     assert receive("account_offboarded") == {"IGNORED": 1}  # solo `CLOUD_API`
     mine = coex(world.a, OTHER_NUMBER)
-    theirs = account(world.b, "100000000000009")  # el hueco de #1324: falla cerrado
+    with pytest.raises(IntegrityError):  # el hueco de #1324, cerrado en la base (F7-13d3)
+        account(world.b, "100000000000009")
+    found = ingress.resolve_parent  # si aun así apareciera en dos, falla cerrado
+    monkeypatch.setattr(ingress, "resolve_parent", lambda w: [*found(w), (world.b, new_id())])
     assert receive("partner_removed_by_phone") == {"IGNORED": 1}
     assert sorted(r for _, r in ignored(migrator)) == [
         "NOT_COEXISTENCE", "UNKNOWN_WABA", "WABA_AMBIGUOUS"]  # fmt: skip
     assert "meta.webhook.waba_ambiguous" in caplog.text and WABA_ID not in caplog.text
-    assert {state(world.a, plain), state(world.a, mine), state(world.b, theirs)} == {
-        ("CONNECTED", None)
-    }
+    assert {state(world.a, plain), state(world.a, mine)} == {("CONNECTED", None)}
     assert events(migrator) == []
 
 
@@ -406,16 +440,20 @@ def offboarded(waba: str = WABA_ID, at: int = sim.AT) -> Any:
     return sim.account("ACCOUNT_OFFBOARDED", waba_id=waba, at=at)
 
 
-def test_an_account_event_key_carries_its_waba_and_its_time() -> None:
+def test_an_account_event_key_carries_its_waba_and_its_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     keys = {parse(sent.body).items[0].key for sent in (
         offboarded(), offboarded(OTHER_WABA), offboarded(at=sim.AT + 1),
         sim.account("PARTNER_REMOVED"), sim.account("PARTNER_REMOVED", at=sim.AT + 1),
     )}  # fmt: skip
     assert len(keys) == 5
-    for bad in (True, -1, "1700000000", 10**13):
+    monkeypatch.setattr(meta_webhook, "time", RECEIVED)
+    for bad in (None, True, -1, "1700000000", 10**13):  # ni perdido ni descartado (F7-13d3)
         body = offboarded().json
         body["entry"][0]["time"] = bad
-        assert parse(encode(body)) == meta_webhook.Parsed([], ["time"]), bad
+        (item,) = parse(encode(body)).items
+        assert item.key.startswith(f"wa:account_update:{WABA_ID}:1765000000:"), bad
 
 
 def test_offboarding_is_per_org(world: SimpleNamespace, migrator: DB) -> None:

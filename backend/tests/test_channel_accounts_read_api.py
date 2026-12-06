@@ -21,7 +21,16 @@ from core.tenancy.scope import tenant_scope
 from tests.meta_sim.graph import TEST_TOKEN, FakeGraph
 from tests.meta_sim.webhooks import WABA_ID
 from tests.test_authorization import give
-from tests.test_channel_accounts import NEW_TOKEN, SECOND, connect, crm, meta, real_stack, run
+from tests.test_channel_accounts import (
+    NEW_TOKEN,
+    SECOND,
+    THEIRS,
+    connect,
+    crm,
+    meta,
+    real_stack,
+    run,
+)
 from tests.test_channel_accounts_api import signed
 from tests.test_conversations_api import UNAUTHENTICATED
 from tests.test_member_branch import DENIED
@@ -37,7 +46,8 @@ SHOWN = {
     "id", "platform", "name", "status", "status_detail", "quality_rating", "messaging_limit_tier",
     "last_healthcheck_at", "external_account_id", "external_parent_id", "token_last_four",
     "token_expires_at", "token_expiry", "has_standby_conversations", "page_subscription",
-    "version", "created_at", "updated_at",
+    "version", "created_at", "updated_at", "connection_mode", "contacts_sync_state",
+    "history_sync_state", "history_sync_progress",  # F7-13d2: sin quién ni cuándo
 }  # fmt: skip
 FORBIDDEN = ("credential", "cipher", "fingerprint", "key_version", "revoked", "access_token")
 
@@ -134,7 +144,7 @@ def test_the_list_and_the_detail_show_exactly_the_public_fields_and_the_sandbox_
 def test_an_unknown_foreign_or_disconnected_account_is_the_same_404(
     crm: SimpleNamespace, meta: FakeGraph
 ) -> None:
-    other, _ = connect(crm, "b", phone_number_id=SECOND)
+    other, _ = connect(crm, "b", **THEIRS)
     gone, _ = connect(crm)
     ana = signed(crm.ana)
     run(crm.a, crm.ana, accounts.disconnect, channel_account_id=gone.pk)
@@ -149,7 +159,7 @@ def test_an_account_of_another_organization_is_never_listed_nor_retrievable(
     crm: SimpleNamespace, meta: FakeGraph
 ) -> None:
     mine, _ = connect(crm)
-    theirs, _ = connect(crm, "b", phone_number_id=SECOND)
+    theirs, _ = connect(crm, "b", **THEIRS)
     ana, luis = signed(crm.ana), signed(crm.luis)
     seen_a = [row["id"] for row in get(ana, LIST).json()["results"]]
     seen_b = [row["id"] for row in get(luis, LIST.replace("org-a", "org-b")).json()["results"]]

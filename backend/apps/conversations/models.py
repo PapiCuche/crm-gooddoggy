@@ -53,7 +53,8 @@ STATUS_DETAILS = (
     "TOKEN_INVALID", "WEBHOOK_NOT_SEEN", "QUALITY_LOW", "LIMIT_REACHED", "DISCONNECTED_BY_ADMIN",
     "PROVIDER_ERROR", "MESSAGES_ACCESS_OFF", "PAGE_NOT_SUBSCRIBED", "APP_DISCONNECTED",
 )  # fmt: skip
-COEX_WABA_OWNER = "channel_accounts_coex_waba_owner_ex"  # el WABA de una coexistencia: una org
+# F7-13d3: el WABA de una cuenta viva de WhatsApp, de una sola organización en cualquier modo
+WABA_OWNER = "channel_accounts_waba_owner_ex"
 # F7-13j: el estado del historial de la coexistencia; solo los pedidos (`HISTORY_OPEN`) importan.
 HISTORY_OPEN = ("REQUESTED", "IN_PROGRESS", "COMPLETE")
 HISTORY_STATES = ("NOT_REQUESTED", "DECLINED", "EXPIRED", *HISTORY_OPEN)
@@ -214,6 +215,11 @@ class ChannelAccount(TenantModel):
     contacts_sync_state = models.CharField(
         max_length=16, default="NOT_REQUESTED", db_default="NOT_REQUESTED"
     )
+    # F7-13d2 (#1322): quién pidió cada una y cuándo, solo al pasar a `REQUESTED` (la `0082`).
+    contacts_sync_requested_by = models.UUIDField(null=True, blank=True)
+    contacts_sync_requested_at = models.DateTimeField(null=True, blank=True)
+    history_sync_requested_by = models.UUIDField(null=True, blank=True)
+    history_sync_requested_at = models.DateTimeField(null=True, blank=True)
     created_by_user_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -349,16 +355,14 @@ class ChannelAccount(TenantModel):
                 ),
                 name="channel_accounts_contacts_ck",
             ),
-            ExclusionConstraint(  # F7-13d: el WABA de una coexistencia, de una sola organización
-                name=COEX_WABA_OWNER,
+            ExclusionConstraint(  # F7-13d3: `CLOUD_API` en una y `COEXISTENCE` en otra, tampoco
+                name=WABA_OWNER,
                 index_type="gist",
                 expressions=[
                     ("external_parent_id", RangeOperators.EQUAL),
                     ("organization_id", RangeOperators.NOT_EQUAL),
                 ],
-                condition=models.Q(
-                    deleted_at__isnull=True, platform="WHATSAPP", connection_mode="COEXISTENCE"
-                ),
+                condition=models.Q(deleted_at__isnull=True, platform="WHATSAPP"),
             ),
         ]
 

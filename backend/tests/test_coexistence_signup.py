@@ -82,6 +82,25 @@ def connected(crm: SimpleNamespace, sent: str = CODE) -> UUID:
     return made[0].pk  # type: ignore[no-any-return]
 
 
+def inside_alone(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Cuántas altas había ya dentro, tras el cerrojo del WABA, cada vez que entra una (lo primero
+    tras él es `_db_now`). La que entra espera hasta 1 s a otra: sin el cerrojo, entra (M7)."""
+    now, inside, seen = accounts._db_now, set[int](), list[int]()
+
+    def counted(alias: str) -> Any:
+        seen.append(len(inside))
+        inside.add(threading.get_ident())
+        for _ in range(20):
+            if len(inside) > 1:
+                break
+            threading.Event().wait(0.05)
+        inside.discard(threading.get_ident())
+        return now(alias)
+
+    monkeypatch.setattr(accounts, "_db_now", counted)
+    return seen
+
+
 def paths(meta: FakeGraph) -> list[str]:
     return [f"{c['method']} {c['path'].removeprefix('/v23.0/')}" for c in meta.calls]
 
@@ -239,6 +258,9 @@ def test_the_waba_of_a_coexistence_number_belongs_to_one_organization_only(
         with pytest.raises(psycopg.errors.ExclusionViolation):
             raw.execute(COEXIST, [uuid4(), crm.b, "WHATSAPP", "100000000000555", WABA_ID,
                                   "COEXISTENCE", "2026-12-05T00:00:00Z"])  # fmt: skip
+    first = migrator.execute(accounts_a, [PHONE_NUMBER_ID]).fetchall()[0][0]
+    run(crm.a, crm.ana, accounts.disconnect, channel_account_id=first)  # A ya no tiene ese WABA
+    assert signup(luis, B, code="sim-code-3", phone_number_id=SECOND).status_code == 201  # M9
 
 
 @pytest.mark.parametrize("same_code", [True, False])
@@ -253,10 +275,16 @@ def test_a_double_submit_at_once_leaves_one_account_and_a_clear_answer(
         barrier.wait()  # las dos, a la vez, hasta la transacción
 
     monkeypatch.setattr(graph, "subscribe", subscribe if same_code else together)
+    seen = inside_alone(monkeypatch)
 
     def submit(n: int) -> None:
         try:
-            outcome.append(connected(crm, CODE if same_code else f"sim-code-{n}"))
+            if same_code:
+                outcome.append(connected(crm))
+            else:  # A y B, otro número del mismo WABA: solo el cerrojo las separa (M7)
+                who = (crm.a, crm.ana) if n == 0 else (crm.b, crm.luis)
+                body: dict[str, Any] = BODY | {"phone_number_id": (PHONE_NUMBER_ID, SECOND)[n]}
+                outcome.append(run(*who, coexistence.connect, code=f"sim-code-{n}", **body)[0].pk)
         except Exception as error:  # noqa: BLE001 — se comprueba abajo
             outcome.append(error)
         finally:
@@ -271,6 +299,21 @@ def test_a_double_submit_at_once_leaves_one_account_and_a_clear_answer(
     assert len(outcome) == 2 and len(refused) == 1, outcome
     assert isinstance(refused[0], graph.SignupLost if same_code else accounts.BadNumber)
     assert migrator.execute(COUNTS).fetchone() == (1, 1)
+    assert seen == ([0] if same_code else [0, 0])  # nunca dos dentro a la vez
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_the_code_is_exchanged_with_the_first_app_secret(
+    crm: SimpleNamespace, coex: FakeGraph, settings: Any, first: bool
+) -> None:
+    """ADR-032 §2: con dos secretos (una rotación), el intercambio usa el primero (M13)."""
+    other = "f" * 32
+    settings.META_APP_SECRETS = [TEST_APP_SECRET, other] if first else [other, TEST_APP_SECRET]
+    if first:
+        assert connected(crm)
+    else:
+        with pytest.raises(graph.SignupLost):
+            connected(crm)
 
 
 def test_a_signup_stores_a_pending_coexistence_account_sealed_and_leaks_nothing(

@@ -396,6 +396,7 @@ SPECTACULAR_SETTINGS = {
         "MessagingPolicyModeEnum": ["FREE_FORM", "BLOCKED", "HUMAN_AGENT_TAG"],  # F7-05a, F7b-05a
         # F7b-06a: la cuenta de una red social; la lista entera conserva su nombre.
         "SocialPlatformEnum": ["MESSENGER", "INSTAGRAM"],
+        "CoexistenceSyncStateEnum": "apps.conversations.models.HISTORY_STATES",  # F7-13d2
         "PlatformEnum": "apps.conversations.models.Platform",
         "RevokedEnum": ["REVOKED"],  # el único estado que la API pone a una invitación (F2-82)
         # El catálogo (F3-06, F3-06b): el estado de un producto y el de una variante son listas
@@ -469,6 +470,11 @@ META_APP_ID = env.optional("META_APP_ID", "")
 # `production`, hasta F7-13k). El id de la configuración no es secreto: va al navegador.
 META_COEXISTENCE_ENABLED = env.boolean("META_COEXISTENCE_ENABLED", False)
 META_EMBEDDED_SIGNUP_CONFIG_ID = env.optional("META_EMBEDDED_SIGNUP_CONFIG_ID", "")
+# F7-13d2 (#1322): las dos sincronizaciones de una sola vez, cada una con su ajuste, apagado por
+# omisión. Encender el del historial es el registro del operador de la cobertura legal y de la
+# autorización del propietario para esa alta (E2 de D-COEX-02); en `production`, no hasta F7-13k.
+META_COEX_HISTORY_SYNC_ALLOWED = env.boolean("META_COEX_HISTORY_SYNC_ALLOWED", False)
+META_COEX_CONTACTS_SYNC_ALLOWED = env.boolean("META_COEX_CONTACTS_SYNC_ALLOWED", False)
 # F7-05c: envíos por cuenta y ventana en segundos (muy por debajo del tope de Meta); Redis, el del
 # broker. Validado al arrancar con el canal encendido (`env.check_meta`).
 CHANNEL_SEND_LIMIT = (20, 1)

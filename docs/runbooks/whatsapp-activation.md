@@ -120,6 +120,8 @@ Con el gestor de secretos de un proveedor, el equivalente que lea el valor de la
 
 **Otras del canal (opcionales, con valor por omisión seguro):** `CLAMD_ADDRESS` (el antivirus, `host:puerto` de clamd; vacío: ningún medio recibido se abre y ningún archivo se envía; en `infra/prod` la fija `compose.yaml`, F7b-TT-D3), `CHANNEL_HEALTH_INTERVAL_MINUTES=15`, `INBOX_SENDING_DEADLINE_MINUTES=15`, `INBOX_SWEEP_AFTER_MINUTES=5`, `INBOX_GIVE_UP_AFTER_MINUTES=120`.
 
+**Coexistencia: las sincronizaciones de una sola vez (F7-13d2, [#1322](https://github.com/PapiCuche/crm-gooddoggy/issues/1322); pendiente de F7-13k).** `META_COEX_CONTACTS_SYNC_ALLOWED` (la libreta) y `META_COEX_HISTORY_SYNC_ALLOWED` (el historial de 180 días) están apagadas por omisión y nunca se encienden por defecto. **Encender `META_COEX_HISTORY_SYNC_ALLOWED` es un cambio de entorno de clase C y es el registro del operador de que el propietario tiene la cobertura legal y autorizó por escrito pedir el historial en esa alta concreta** (enmienda E2 de D-COEX-02, ADR-032); hasta F7-13k, `production` no arranca con él encendido. Aun encendido, el historial solo lo pide una persona con el rol Owner (y MFA reciente) que lo marca en el alta; cada sincronización se pide una sola vez, dentro de las 24 h del alta, y se apaga el ajuste en cuanto termina esa alta.
+
 **Qué procesos las reciben:** `web`, `worker`, `worker-media`, `ws` y `beat`. **El job de migraciones no** (ADR-002 §1.1).
 
 ### 4.2 Arrancar con el canal encendido
