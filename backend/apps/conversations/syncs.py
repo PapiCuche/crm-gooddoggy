@@ -8,10 +8,12 @@ ajuste y al Owner, y pasa `NOT_REQUESTED` → `REQUESTED` (con quién y cuándo,
 **antes** de llamar; después, una sola llamada a `smb_app_data` sin reintentos. Cualquier fallo,
 también una respuesta perdida, deja `REQUESTED` (Meta pudo hacerla: vale una vez) y se audita con
 un código cerrado; nunca se repite. Pasadas 24 h desde el alta, `EXPIRED` sin llamar. Una petición
-sin datos al cabo de `WAIT` se cierra (`EXPIRED`, `close_stale`): así deja de abrir la puerta de
-los procesadores de #746 y #747. La base guarda las transiciones (migración `0082`); quién es Owner,
-los ajustes, el plazo y la llamada única son de la aplicación. Ni el token ni nada personal llega a
-registros, auditoría u outbox.
+sin datos al cabo de `META_COEX_SYNC_WAIT_DAYS`, o una importación que Meta dejó a medias al cabo de
+`META_COEX_SYNC_RUN_DAYS` desde la petición, se cierra (`EXPIRED`, `close_stale`; F7-13d6, #1364):
+así deja de abrir la puerta de los procesadores de #746 y #747. La cierran la comprobación de salud
+y, para toda cuenta viva en coexistencia, la pasada propia (`sweep`). La base guarda las
+transiciones (migraciones `0082` y `0088`); quién es Owner, los ajustes, los plazos y la llamada
+única son de la aplicación. Ni el token ni nada personal llega a registros, auditoría u outbox.
 """
 
 import datetime as dt
@@ -19,7 +21,8 @@ from typing import Any
 from uuid import UUID
 
 from django.conf import settings
-from django.db.models import DateTimeField, ExpressionWrapper
+from django.db import connection
+from django.db.models import DateTimeField, ExpressionWrapper, Q
 from django.db.models.functions import Now
 
 from apps.access.models import MembershipRole
@@ -28,9 +31,12 @@ from apps.audit.services import Entity, record
 from apps.conversations import credentials, graph
 from apps.conversations.models import ChannelAccount, Credential
 from core import sealed
+from core.observability.logging import get_logger
 from core.outbox import emit
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope, tenant_scope
+
+logger = get_logger(__name__)
 
 KINDS = ("contacts", "history")
 SETTING = {
@@ -39,7 +45,9 @@ SETTING = {
 }
 WANTED = "channel_account.sync_wanted"
 WINDOW = dt.timedelta(hours=24)  # Meta: cada una, dentro de las 24 h del alta [S1]
-WAIT = dt.timedelta(days=7)  # lo que una petición espera sus datos antes de cerrarse
+# F7-13d6: por qué se cierra cada estado abierto al vencer su plazo (`deadlines`)
+REASONS = {"REQUESTED": "NO_DATA", "IN_PROGRESS": "STALLED"}
+SWEEP_LIMIT = 500  # cuentas por pasada (el tope de `channel_accounts_sync_due`)
 # El código cerrado de cada fallo de la llamada, en orden (`TokenRejected` es un `GraphRejected`).
 FAILURES: tuple[tuple[type[Exception], str], ...] = (
     (graph.TokenRejected, "TOKEN_REJECTED"), (graph.GraphRejected, "REJECTED"),
@@ -154,15 +162,59 @@ def request(organization_id: UUID, account_id: UUID, kind: str, requested_by: UU
     return "REQUESTED"
 
 
-def close_stale(ctx: TenantContext, account_id: UUID) -> None:
-    """Cierra (`EXPIRED`) una petición que lleva más de `WAIT` sin datos: la libreta o el historial
-    siguen `REQUESTED` (con datos ya serían `IN_PROGRESS` o `COMPLETE`). Un `UPDATE` condicional,
-    sin bloquear la cuenta si no hay nada que cerrar; auditado con ids."""
-    alias = require_scope(ctx)
-    due = ExpressionWrapper(Now() - WAIT, output_field=DateTimeField())
+def deadlines() -> dict[str, dt.timedelta]:
+    """Lo que cada estado abierto puede durar desde la petición (decisión del propietario del
+    2026-12-06, #1364): los ajustes, validados al arrancar."""
+    return {
+        "REQUESTED": dt.timedelta(days=settings.META_COEX_SYNC_WAIT_DAYS),
+        "IN_PROGRESS": dt.timedelta(days=settings.META_COEX_SYNC_RUN_DAYS),
+    }
+
+
+def close_stale(ctx: TenantContext, account_id: UUID) -> int:
+    """Cierra (`EXPIRED`) lo vencido de la cuenta: `REQUESTED` sin datos (`NO_DATA`) o
+    `IN_PROGRESS` detenida (`STALLED`), desde la petición (o el alta, si no consta). Un `UPDATE`
+    condicional por estado, sin bloquear la cuenta si no hay nada que cerrar: si otro la movió
+    antes, no cambia nada. Auditado con ids; devuelve cuántas cerró."""
+    alias, closed = require_scope(ctx), 0
     for kind in KINDS:
-        stale = {f"{kind}_sync_state": "REQUESTED", f"{kind}_sync_requested_at__lt": due}
-        found = ChannelAccount.objects.using(alias).filter(pk=account_id, **stale)
-        if found.update(**{f"{kind}_sync_state": "EXPIRED"}):
-            _audit(ctx, "channel_account.sync_expired", account_id, kind,
-                   change=["REQUESTED", "EXPIRED"], reason="NO_DATA")  # fmt: skip
+        asked = f"{kind}_sync_requested_at"
+        for state, wait in deadlines().items():
+            due = ExpressionWrapper(Now() - wait, output_field=DateTimeField())
+            late = Q(**{f"{asked}__lt": due}) | Q(
+                **{f"{asked}__isnull": True, "coexistence_onboarded_at__lt": due}
+            )
+            found = ChannelAccount.objects.using(alias).filter(
+                late, pk=account_id, **{f"{kind}_sync_state": state}
+            )
+            if found.update(**{f"{kind}_sync_state": "EXPIRED"}):
+                closed += 1
+                _audit(ctx, "channel_account.sync_expired", account_id, kind,
+                       change=[state, "EXPIRED"], reason=REASONS[state])  # fmt: skip
+    return closed
+
+
+def due(limit: int = SWEEP_LIMIT) -> list[tuple[UUID, UUID]]:
+    """(organización, cuenta) con algo vencido, de una función `SECURITY DEFINER` (solo ids)."""
+    wait: list[Any] = [*deadlines().values(), limit]
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT * FROM public.channel_accounts_sync_due(%s, %s, %s)", wait)
+        return [(UUID(str(org)), UUID(str(account))) for org, account in cursor.fetchall()]
+
+
+def sweep(limit: int = SWEEP_LIMIT) -> dict[str, int]:
+    """La pasada propia (F7-13d6): cada cuenta descubierta, en el scope de su organización, sin
+    pasar por la comprobación de salud ni llamar a Meta. Un fallo no detiene las demás y solo se
+    registra su tipo. Lo que no quepa en `limit` lo cierra la pasada siguiente."""
+    done = {"accounts": 0, "closed": 0, "failed": 0}
+    for organization_id, account_id in due(limit):
+        ctx = TenantContext(organization_id, "celery")
+        done["accounts"] += 1
+        try:
+            with tenant_scope(ctx):
+                done["closed"] += close_stale(ctx, account_id)
+        except Exception as error:  # noqa: BLE001 — una cuenta no detiene a las demás
+            logger.error("channel.sync_close_failed", error=type(error).__name__)
+            done["failed"] += 1
+    logger.info("channel.sync_sweep", **done)
+    return done

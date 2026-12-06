@@ -1,6 +1,7 @@
 import ast
 import base64
 import importlib
+import inspect
 import secrets
 import sys
 from collections.abc import Callable, Iterator
@@ -44,6 +45,8 @@ BASE_ENV: dict[str, str | None] = {
     "META_COEXISTENCE_ENABLED": None,
     "META_COEX_HISTORY_SYNC_ALLOWED": None,
     "META_COEX_CONTACTS_SYNC_ALLOWED": None,
+    "META_COEX_SYNC_WAIT_DAYS": None,
+    "META_COEX_SYNC_RUN_DAYS": None,
 }
 MAIL_SECRET = secrets.token_hex(16)  # aleatorio por ejecución
 MAIL_ENV = {
@@ -507,6 +510,24 @@ def test_the_channel_health_interval_is_at_least_one_minute_or_nothing_starts(
         load_local(monkeypatch, CHANNEL_HEALTH_INTERVAL_MINUTES=value)
 
 
+@pytest.mark.parametrize(
+    ("wait", "run"), [("0", None), (None, "6"), ("8", "7"), ("1", "91"), ("31", "30")]
+)
+def test_the_sync_deadlines_default_to_the_owner_values_and_refuse_to_boot_out_of_range(
+    monkeypatch: pytest.MonkeyPatch, wait: str | None, run: str | None
+) -> None:
+    """F7-13d6 (#1364): 7 y 30 días por omisión (decisión del propietario del 2026-12-06); una
+    espera de cero, una importación más corta que la espera o más de 90 días no arrancan."""
+    loaders: tuple[Any, ...] = (load_production, load_local)
+    for loader in loaders:
+        found: Any = loader(monkeypatch)
+        assert (found.META_COEX_SYNC_WAIT_DAYS, found.META_COEX_SYNC_RUN_DAYS) == (7, 30)
+        edge: Any = loader(monkeypatch, META_COEX_SYNC_WAIT_DAYS="1", META_COEX_SYNC_RUN_DAYS="90")
+        assert (edge.META_COEX_SYNC_WAIT_DAYS, edge.META_COEX_SYNC_RUN_DAYS) == (1, 90)
+        with pytest.raises(ImproperlyConfigured, match="META_COEX_SYNC_WAIT_DAYS"):
+            loader(monkeypatch, META_COEX_SYNC_WAIT_DAYS=wait, META_COEX_SYNC_RUN_DAYS=run)
+
+
 def test_the_channel_limit_window_is_shorter_than_what_the_login_purge_keeps() -> None:
     """La purga de los contadores de acceso borra lo que lleva más de su ventana de calma sin
     moverse; los contadores `chn:` (F7-02e) viven en esa tabla y su ventana tiene que caber."""
@@ -610,9 +631,10 @@ def test_the_whatsapp_channel_on_refuses_a_limit_it_cannot_enforce(
     from config import env
 
     good = (META_SECRET, META_VERIFY, "v23.0")
-    env.check_meta([good[0]], good[1], good[2], (5, 600))
+    rest = ((20, 1), "redis://", (5, 1))
+    env.check_meta([good[0]], good[1], good[2], (5, 600), *rest)
     with pytest.raises(ImproperlyConfigured, match="CHANNEL_CHECK_THROTTLE"):
-        env.check_meta([good[0]], good[1], good[2], throttle)
+        env.check_meta([good[0]], good[1], good[2], throttle, *rest)
 
 
 @pytest.mark.parametrize(("send", "broker"), [((0, 1), "r"), ((61, 1), "r"), ((20, 0), "r"),
@@ -623,7 +645,7 @@ def test_the_whatsapp_channel_on_needs_a_send_limit_and_a_broker_for_it(
     from config import env
 
     with pytest.raises(ImproperlyConfigured, match="CHANNEL_SEND_LIMIT"):
-        env.check_meta([META_SECRET], META_VERIFY, "v23.0", (5, 600), send, broker)
+        env.check_meta([META_SECRET], META_VERIFY, "v23.0", (5, 600), send, broker, (5, 1))
 
 
 @pytest.mark.parametrize(("coex", "ok"), [((19, 1), True), ((1, 1), True), ((20, 1), False),
@@ -643,6 +665,27 @@ def test_the_coexistence_send_limit_stays_under_meta_twenty_per_second(
         return
     with pytest.raises(ImproperlyConfigured, match="CHANNEL_COEX_SEND_LIMIT"):
         env.check_meta(*args, coex)
+
+
+@pytest.mark.parametrize("loader", [load_production, load_local])
+def test_both_settings_files_hand_the_coexistence_limit_to_the_boot_check(
+    monkeypatch: pytest.MonkeyPatch, loader: Callable[..., Any]
+) -> None:
+    """F7-13d6 (revisión de #1365, M6/M22): `check_meta` no tiene valor por omisión para el tope de
+    la coexistencia; si un archivo de ajustes dejara de pasarlo, no validaría el del código."""
+    from config import env
+
+    assert inspect.signature(env.check_meta).parameters["coex_limit"].default is inspect.Parameter.empty
+    seen: list[tuple[Any, ...]] = []
+    real = env.check_meta
+
+    def spy(*args: Any) -> None:
+        seen.append(args)
+        real(*args)
+
+    monkeypatch.setattr(env, "check_meta", spy)
+    loaded = loader(monkeypatch, **META_ENV)
+    assert [a[6] for a in seen] == [loaded.CHANNEL_COEX_SEND_LIMIT] == [(5, 1)]
 
 
 SIMULATOR = "http://meta-sim:8090"
