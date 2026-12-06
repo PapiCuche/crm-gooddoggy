@@ -88,6 +88,45 @@ def test_a_history_stop_ends_revoked_in_one_chunk_or_two_in_any_order_and_accoun
     assert migrator.execute("SELECT count(*) FROM contact_consent_events").fetchone() == (1,)
 
 
+@pytest.mark.parametrize("how", ["one", "stop_first", "alta_first", "accounts", "accounts_back"])
+def test_with_a_live_stop_before_the_import_any_history_stop_still_ends_revoked(
+    how: str, asked: SimpleNamespace, migrator: DB
+) -> None:
+    """Con una baja en vivo anterior: ninguna alta del historial gana a una baja del historial,
+    en un trozo o en dos, en cualquier orden o cuenta (la revisión de #1367)."""
+    coex(asked.a, number=NUMBER2, waba=WABA2, history_sync_state="REQUESTED")
+    now = int(time.time())
+    deliver(webhooks.text_message("STOP", wamid="wamid.LIVE1", at=now - 7200))
+    assert ingress.process() == {"PROCESSED": 1}
+    stop = sim.said("STOP", wamid="wamid.K1", at=now - 5400)
+    alta = sim.said("alta", wamid="wamid.K2", at=now - 3600)
+    first, second = (stop, alta) if how in ("stop_first", "accounts") else (alta, stop)
+    if how == "one":
+        assert send(sim.chunk(sim.thread(stop, alta))) == {"PROCESSED": 1}
+    elif how.startswith("accounts"):
+        assert send(sim.chunk(sim.thread(first))) == other(sim.chunk(sim.thread(second))) == {
+            "PROCESSED": 1}  # fmt: skip
+    else:
+        assert send(sim.chunk(sim.thread(first), phase=int(first is stop))) == {"PROCESSED": 1}
+        assert send(sim.chunk(sim.thread(second), phase=int(second is stop))) == {"PROCESSED": 1}
+    assert migrator.execute(CONSENT).fetchone()[:2] == ("REVOKED", "KEYWORD_STOP")  # type: ignore[index]
+
+
+def test_a_history_stop_and_a_live_alta_of_the_same_second_end_revoked(
+    asked: SimpleNamespace, migrator: DB
+) -> None:
+    at = int(time.time()) - 600
+    deliver(webhooks.text_message("alta", wamid="wamid.LIVEA", at=at))
+    assert ingress.process() == {"PROCESSED": 1}
+    assert migrator.execute(CONSENT).fetchone()[:2] == ("GRANTED", "CUSTOMER_MESSAGE")  # type: ignore[index]
+    assert send(word("STOP", at, 1)) == {"PROCESSED": 1}  # en un empate, la baja
+    assert migrator.execute(CONSENT).fetchone()[:2] == ("REVOKED", "KEYWORD_STOP")  # type: ignore[index]
+    assert send(word("STOP", at - 60, 2, order=2)) == {"PROCESSED": 1}
+    deliver(webhooks.text_message("alta", wamid="wamid.LIVEB", at=at + 60))  # una posterior, sí
+    assert ingress.process() == {"PROCESSED": 1}
+    assert migrator.execute(CONSENT).fetchone()[:2] == ("GRANTED", "CUSTOMER_MESSAGE")  # type: ignore[index]
+
+
 def test_a_history_alta_lifts_only_an_older_live_stop_and_never_with_a_clipped_time(
     asked: SimpleNamespace, migrator: DB
 ) -> None:

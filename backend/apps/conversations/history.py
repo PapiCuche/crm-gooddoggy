@@ -223,10 +223,11 @@ def _thread(
 
 
 def _consent(ctx: TenantContext, account_id: UUID, contact_id: UUID, words: dict[str, str]) -> None:
-    """D-COEX-05, con la regla conservadora de la revisión (F7-13j2), igual en un trozo o en varios
-    y en cualquier orden: si el cliente escribió alguna baja en lo importado de esta cuenta, la
-    última revoca aunque después escribiera un alta; si no, su última alta solo levanta una baja
-    por palabra anterior a la importación (`consents.history_keyword`). Un alta cuya hora se recortó
+    """D-COEX-05, con la regla conservadora de la revisión (F7-13j2), igual en un trozo o en varios,
+    en cualquier orden y en cualquier cuenta: si el cliente escribió alguna baja en lo importado de
+    esta cuenta, la última revoca aunque después escribiera un alta; si no, su última alta solo
+    levanta una baja por palabra anterior a la importación y nunca si hay una baja importada en
+    otra cuenta (`consents.history_keyword`). Un alta cuya hora se recortó
     al importarla (futura, o a menos de `KEYWORD_AHEAD` de ese momento) no cuenta, como en vivo.
     Evidencia: el mensaje importado. Lo llegado en vivo ya lo aplicó el entrante."""
     past = Message.objects.using(require_scope(ctx)).filter(origin="HISTORY")
@@ -255,8 +256,20 @@ def _consent(ctx: TenantContext, account_id: UUID, contact_id: UUID, words: dict
         purpose="ALL_PROACTIVE", stop=stop is not None, said_at=found[1],
         evidence={"message_id": str(found[0])},
         imported=lambda pk: _is_uuid(pk) and past.filter(pk=pk).exists(),  # de cualquier cuenta
+        stopped=lambda: _stopped(past.filter(conversation__contact_id=contact_id), words),
     )  # fmt: skip
     logger.info("meta.webhook.history_consent_keyword", stop=stop is not None, changed=changed)
+
+
+def _stopped(said: Any, words: dict[str, str]) -> bool:
+    """¿Escribió el cliente alguna baja en lo importado, en cualquier cuenta?"""
+    texts = (
+        said.filter(direction="INBOUND", message_type=MessageType.TEXT)
+        .annotate(size=Length("body"))
+        .filter(size__lte=keywords.TEXT_MAX)
+    )
+    bodies = texts.values_list("body", flat=True).iterator()
+    return any(keywords.match(words, body) == keywords.OPT_OUT for body in bodies)
 
 
 def _is_uuid(value: str) -> bool:
