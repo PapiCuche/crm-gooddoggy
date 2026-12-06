@@ -199,7 +199,7 @@ def test_the_migration_refuses_wabas_already_shared_and_says_only_how_many(
         gone = "UPDATE channel_accounts SET deleted_at = {} WHERE id = %s"
         cursor.execute(gone.format("now()"), [theirs])
         step.refuse_shared_wabas(cursor)  # una desconectada no cuenta
-        cursor.execute(OLD_WRITE, [uuid4(), crm.b, "MESSENGER", "100000000000447", WABA_ID])
+        cursor.execute(OLD_WRITE, [uuid4(), crm.b, "INSTAGRAM", "100000000000447", WABA_ID])
         step.refuse_shared_wabas(cursor)  # ni otra plataforma con el mismo padre (#1360)
         cursor.execute(gone.format("NULL"), [theirs])
         parent = "SELECT * FROM resolve_channel_accounts_by_parent('WHATSAPP', %s)"

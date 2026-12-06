@@ -27,6 +27,7 @@ from tests.test_coexistence_echoes import talk
 from tests.test_coexistence_webhook import events
 from tests.test_contacts_api import crm, real_stack
 from tests.test_meta_webhook import channel, post
+from tests.test_pg_temp_shadowing import FIXED
 from tests.test_pipelines_tables import as_migrator
 from tests.test_webhook_ingress import rows
 
@@ -216,9 +217,10 @@ def test_the_three_functions_are_replaced_in_place_both_ways(migrator: DB) -> No
     bodies = {op.name: op for op in mine.Migration.operations if hasattr(op, "old")}
     for before, after in zip(old, now, strict=True):
         op = bodies[after[0]]
-        assert (before[2].strip(), after[2].strip()) == (op.old.body.strip(), op.body.strip())
+        sent = (op.old.body.replace("%%", "%").strip(), op.body.replace("%%", "%").strip())
+        assert (before[2].strip(), after[2].strip()) == sent  # `%%` llega como `%`
         assert before[:2] == after[:2] and before[3:] == after[3:]  # mismo OID, dueño, permisos
-        assert after[3:6] == (True, "crm_migrator", "{search_path=pg_catalog, public, pg_temp}")
+        assert after[3:6] == (True, "crm_migrator", f'{{"{FIXED[0]}"}}')
         assert after[7:] == (True, False)
     changed = [a[0] for b, a in zip(old, now, strict=True) if b[2] != a[2]]
     assert changed == ["webhook_ingress_insert", "webhook_ingress_refuse"]
