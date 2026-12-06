@@ -46,6 +46,7 @@ from apps.contacts.selectors import is_revoked
 from apps.conversations import commands, ingest_alerts, media, policy
 from apps.conversations.models import (
     BODY_MAX,
+    HIST,
     ChannelAccount,
     ContactIdentity,
     Conversation,
@@ -298,7 +299,7 @@ def _change(
     """`edit` o `revoke` del teléfono (F7-13h), solo en esta cuenta; sin su mensaje, espera."""
     change: dict[str, Any] = found if isinstance(found := echo.get(kind), dict) else {}
     target = change.get("original_message_id")
-    if not isinstance(target, str):
+    if not isinstance(target, str) or target.startswith(HIST):  # nunca lo importado
         reason: str | None = "BAD_CHANGE"
     else:
         new = _said(change.get("message")) if kind == "edit" else None

@@ -59,4 +59,9 @@ export interface ConversationDetail {
   closed_at: string | null;
   created_at: string;
   updated_at: string;
+  /**
+   * F7-13j2: la conversación del historial anterior a la conexión (WhatsApp, coexistencia) del mismo contacto y cuenta, solo si quien consulta también la ve (`conversations.view` y su alcance); si no, o si no hay, `null`.
+   * @nullable
+   */
+  readonly history_conversation_id: string | null;
 }

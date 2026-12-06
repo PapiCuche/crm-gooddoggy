@@ -188,9 +188,9 @@ def test_a_live_message_after_its_history_copy_still_opens_the_window_and_counts
         live = Conversation.objects.exclude(status="CLOSED").get()
         assert Message.objects.get(external_message_id="wamid.RACE").conversation_id == live.pk
     assert live.last_inbound_at is not None and "message.received" in events(migrator)
-    assert (live.awaiting_reply_since is not None) == (said != "STOP")  # STOP: su confirmación
+    assert live.awaiting_reply_since is not None  # STOP: ya la aplicó el historial (D-COEX-05)
     consents = migrator.execute("SELECT count(*) FROM contact_consent_events").fetchone()
-    assert consents == ((1,) if said == "STOP" else (0,))  # la baja en vivo nunca se pierde
+    assert consents == ((1,) if said == "STOP" else (0,))  # una vez, sin confirmación
 
 
 def test_a_live_echo_after_its_history_copy_answers_and_a_status_never_reaches_history(
@@ -436,10 +436,23 @@ def test_the_database_keeps_history_out_of_live_and_unasked_conversations(
         {"external_message_id": "wamid.X"},  # el id del vivo: nunca para lo importado
     ):
         assert insert(org, convo, **shape | wrong) == "messages_history_guard", wrong
-    assert insert(org, convo, **shape) is None
-    assert insert(talk.crm.b, convo, **shape) is not None  # otra organización: ni la ve
+    assert insert(org, convo, **shape) == "messages_history_guard"  # F7-13j2: la viva, cerrada
+    mine = empty_copy(org, convo)
+    assert insert(org, mine, **shape) is None  # la del historial: solo lo importado
+    assert insert(talk.crm.b, mine, **shape) is not None  # otra organización: ni la ve
     migrator.execute("UPDATE channel_accounts SET deleted_at = now()")
-    assert insert(org, convo, **shape) == "messages_history_guard"
+    assert insert(org, mine, **shape | {"external_message_id": "hist:w.2"}) == (
+        "messages_history_guard")  # fmt: skip
+
+
+def empty_copy(org: UUID, convo: Conversation) -> Conversation:
+    """Una conversación cerrada y vacía del mismo contacto y cuenta (como la del historial)."""
+    with tenant_scope(ctx(org)):
+        return Conversation.objects.create(  # type: ignore[no-any-return]
+            number="CONV-99999", contact_id=convo.contact_id, status="CLOSED",
+            channel_account_id=convo.channel_account_id, closed_at=timezone.now(),
+            last_message_at=timezone.now(),
+        )  # fmt: skip
 
 
 def test_the_history_state_is_coexistence_only_and_the_chunks_are_insert_only(
