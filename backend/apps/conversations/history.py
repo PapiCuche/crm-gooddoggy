@@ -13,13 +13,19 @@ from collections import Counter, defaultdict
 from typing import Any
 from uuid import UUID
 
-from django.db.models import Sum
+from django.db.models import Exists, OuterRef
 
 from apps.audit.services import Entity, record
 from apps.contacts.commands import create_contact
 from apps.contacts.models import Contact
 from apps.conversations import commands, inbound
-from apps.conversations.models import HISTORY_OPEN, ChannelAccount, HistoryChunk, MessageType
+from apps.conversations.models import (
+    HISTORY_OPEN,
+    ChannelAccount,
+    Conversation,
+    HistoryChunk,
+    MessageType,
+)
 from core.observability.logging import get_logger
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope, tenant_scope
@@ -50,6 +56,16 @@ def _account(ctx: TenantContext, account_id: UUID) -> ChannelAccount | None:
     ).first()  # fmt: skip
 
 
+def _imported(ctx: TenantContext, account_id: UUID) -> int:
+    """Los contactos que ya creó la importación de esta cuenta, contados en `contacts` (F7-13d5):
+    los `IMPORT` (también borrados) con una conversación en ella. Un trozo retomado solo guarda en
+    `history_chunks.contacts` su última pasada. Cuenta de más (un `IMPORT` de otra vía que luego
+    habló por esta cuenta), nunca de menos: el tope no se supera."""
+    talked = Conversation.objects.filter(channel_account_id=account_id, contact_id=OuterRef("pk"))
+    made = Contact.objects.using(require_scope(ctx)).filter(Exists(talked))
+    return made.filter(source=Contact.Source.IMPORT).count()
+
+
 def receive(
     ctx: TenantContext, account_id: UUID, kind: str, chunk: dict[str, Any], attempts: int
 ) -> tuple[str, str | None]:
@@ -76,7 +92,7 @@ def receive(
         previous = mine.filter(phase=phase, chunk_order=order - 1)
         if order > 1 and attempts <= WAIT_ATTEMPTS and not previous.exists():
             return "FAILED", "CHUNK_WAIT"
-        room = CONTACTS_MAX - (mine.aggregate(n=Sum("contacts"))["n"] or 0)
+        room = CONTACTS_MAX - _imported(ctx, account_id)
     # Un hilo por transacción (un fallo a medias se reintenta: lo ya escrito no se repite). Los
     # teléfonos en orden: dos trozos nunca toman en orden inverso los bloqueos de sus teléfonos.
     for phone in sorted(threads):

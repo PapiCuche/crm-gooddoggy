@@ -26,6 +26,7 @@ from tests.test_whatsapp_outbound import graph, redis, talk
 
 __all__ = ["graph", "redis", "world", "writer"]  # los fixtures, para pytest
 pytestmark = pytest.mark.usefixtures("tenant_db")
+THEIRS = "100000000000012"  # el WABA de B: uno es de una sola organización (F7-13d3)
 OLD = timezone.now() - dt.timedelta(hours=1)  # una comprobación de hace una hora: toca otra
 
 
@@ -40,7 +41,7 @@ def account(org: UUID, number: str = PHONE_NUMBER_ID, **over: Any) -> UUID:
         stored = credentials.store(tenant, mine, TEST_TOKEN)
         ChannelAccount.objects.create(
             id=mine, platform="WHATSAPP", name="WA", credential_id=stored.pk,
-            external_account_id=number, external_parent_id=WABA_ID, **fields | over,
+            external_account_id=number, **{"external_parent_id": WABA_ID} | fields | over,
         )  # fmt: skip
     return mine
 
@@ -237,8 +238,8 @@ def test_meta_down_changes_nothing_logs_no_secret_and_off_means_no_calls(
 def test_one_failing_account_does_not_stop_the_others_and_each_runs_in_its_own_organization(
     world: SimpleNamespace, graph: FakeGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    graph.numbers["100000000000011"] = WABA_ID
-    first, second = account(world.a), account(world.b, "100000000000011")
+    graph.numbers["100000000000011"] = THEIRS  # su propio WABA (F7-13d3)
+    first, second = account(world.a), account(world.b, "100000000000011", external_parent_id=THEIRS)
     real = tasks.check_account
     calls: list[UUID] = []
 
@@ -299,9 +300,9 @@ def test_a_token_rejected_for_a_credential_that_was_rotated_meanwhile_does_not_b
 def test_a_slow_pass_stops_at_its_time_budget_and_the_rest_wait_for_the_next(
     world: SimpleNamespace, graph: FakeGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    graph.numbers["100000000000011"] = WABA_ID
+    graph.numbers["100000000000011"] = THEIRS
     account(world.a)
-    account(world.b, "100000000000011")
+    account(world.b, "100000000000011", external_parent_id=THEIRS)
     clock = iter([0.0, 0.0, tasks.HEALTH_PASS_SECONDS + 1])
     monkeypatch.setattr(
         "apps.conversations.tasks.time", SimpleNamespace(monotonic=lambda: next(clock))

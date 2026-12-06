@@ -478,6 +478,10 @@ META_COEX_CONTACTS_SYNC_ALLOWED = env.boolean("META_COEX_CONTACTS_SYNC_ALLOWED",
 # F7-05c: envíos por cuenta y ventana en segundos (muy por debajo del tope de Meta); Redis, el del
 # broker. Validado al arrancar con el canal encendido (`env.check_meta`).
 CHANNEL_SEND_LIMIT = (20, 1)
+# F7-13d5 (ADR-032 §9): en la coexistencia Meta da un rendimiento fijo de 20 mensajes por segundo;
+# el tope propio queda muy por debajo (la cuarta parte, como `CHANNEL_SEND_LIMIT` con los 80 de la
+# Cloud API). Fijado en el código: cambiarlo es un PR, y una prueba exige que siga bajo 20 por s.
+CHANNEL_COEX_SEND_LIMIT = (5, 1)
 # F7-09a1: hosts de los que se bajan medios (a confirmar con Meta). **No** entran en
 # `HTTP_ALLOWED_HOSTS`: `request` (con el token de la cuenta) no llega a ellos; solo `download`.
 META_MEDIA_HOSTS = ("lookaside.fbsbx.com",)

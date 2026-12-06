@@ -1,6 +1,7 @@
 """F7-13d2 (#1322; ADR-032 §2.6, E2 de D-COEX-02, D-COEX-03): las dos sincronizaciones de una sola
 vez de la coexistencia contra la Graph API falsa, con PostgreSQL y `crm_app`."""
 
+import datetime as dt
 import logging
 import threading
 import time
@@ -337,3 +338,78 @@ def test_a_row_is_born_unasked_and_the_previous_image_writes_still_pass(
                     coexistence_onboarded_at=timezone.now(), **born)  # fmt: skip
         name = refused.value.__cause__.diag.constraint_name  # type: ignore[union-attr]
         assert name.endswith("_sync_guard"), born
+
+
+# --- F7-13d5: las pruebas de la revisión de #1352 (mataban mutantes que las de arriba no) --------
+
+ALL = ("NOT_REQUESTED", "REQUESTED", "IN_PROGRESS", "COMPLETE", "DECLINED", "EXPIRED")
+STEPS = {
+    "contacts": {("NOT_REQUESTED", "REQUESTED"), ("NOT_REQUESTED", "DECLINED"),
+                 ("NOT_REQUESTED", "EXPIRED"), ("REQUESTED", "IN_PROGRESS"),
+                 ("REQUESTED", "COMPLETE"), ("REQUESTED", "EXPIRED"), ("IN_PROGRESS", "COMPLETE")},
+    "history": {("NOT_REQUESTED", "REQUESTED"), ("NOT_REQUESTED", "EXPIRED"),
+                ("REQUESTED", "IN_PROGRESS"), ("REQUESTED", "COMPLETE"), ("REQUESTED", "DECLINED"),
+                ("REQUESTED", "EXPIRED"), ("IN_PROGRESS", "COMPLETE"), ("IN_PROGRESS", "DECLINED")},
+}  # fmt: skip
+
+
+def forced(migrator: DB, pk: UUID, kind: str, state: str) -> bool:
+    """Pone la cuenta en `state` sin la guardia (como el propietario del esquema), con quién y
+    cuándo si se llegó pasando por `REQUESTED`. Devuelve si los lleva."""
+    stamped = state not in ("NOT_REQUESTED", "EXPIRED") and (kind, state) != (
+        "contacts",
+        "DECLINED",
+    )
+    stamp = "gen_random_uuid(), now()" if stamped else "NULL, NULL"
+    migrator.execute("ALTER TABLE channel_accounts DISABLE TRIGGER USER")
+    try:
+        migrator.execute(
+            f"UPDATE channel_accounts SET ({kind}_sync_state, {kind}_sync_requested_by,"  # noqa: S608
+            f" {kind}_sync_requested_at) = (%s, {stamp}) WHERE id = %s", [state, pk]
+        )  # fmt: skip
+    finally:
+        migrator.execute("ALTER TABLE channel_accounts ENABLE TRIGGER USER")
+    return stamped
+
+
+@pytest.mark.parametrize("kind", syncs.KINDS)
+def test_every_transition_as_crm_app_and_who_asked_never_changes_alone(
+    kind: str, crm: SimpleNamespace, on: FakeGraph, migrator: DB
+) -> None:
+    mine, allowed, guard = connected(crm), set(), f"channel_accounts_{kind}_sync_guard"
+    stamp = f", {kind}_sync_requested_by = gen_random_uuid(), {kind}_sync_requested_at = now()"
+    for source in ALL:
+        if forced(migrator, mine, kind, source):  # solo quién pidió, sin otro cambio (D4)
+            assert moved(crm.a, mine, f"{kind}_sync_requested_by = gen_random_uuid()") == guard
+        for target in (t for t in ALL if t != source):
+            forced(migrator, mine, kind, source)
+            sets = f"{kind}_sync_state = %s" + stamp * (target == "REQUESTED")
+            if moved(crm.a, mine, sets, target) is None:
+                allowed.add((source, target))
+    assert allowed == STEPS[kind]  # p. ej., ni libreta IN_PROGRESS→EXPIRED (D2) ni vuelta (D6)
+
+
+@pytest.mark.parametrize("how", ["SUSPENDED", "inactive_user"])
+def test_an_owner_suspended_or_deactivated_before_the_task_never_calls(
+    how: str, crm: SimpleNamespace, on: FakeGraph, migrator: DB
+) -> None:
+    connected(crm, sync_history=True)
+    if how == "SUSPENDED":  # A1: la membresía tiene que seguir activa
+        migrator.execute("UPDATE organization_memberships SET status = 'SUSPENDED'"
+                         " WHERE user_id = %s", [crm.ana.pk])  # fmt: skip
+    else:  # A2: y la persona también
+        migrator.execute("UPDATE users SET is_active = false WHERE id = %s", [crm.ana.pk])
+    for kwargs in wanted(migrator):
+        tasks.request_sync.run(**kwargs)
+    assert asked(on) == 0
+    assert migrator.execute(STATES).fetchall() == [("NOT_REQUESTED", "NOT_REQUESTED")]
+
+
+def test_the_24_hour_window_is_read_on_the_database_clock(
+    crm: SimpleNamespace, on: FakeGraph, migrator: DB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = connected(crm, sync_history=True)
+    later = timezone.now() + dt.timedelta(days=3)  # el reloj del worker adelantado (A7)
+    monkeypatch.setattr(timezone, "now", lambda: later)
+    assert syncs.request(crm.a, mine, "history", crm.ana.pk) == "REQUESTED"
+    assert asked(on) == 1

@@ -2,17 +2,19 @@
 
 Solo si la cuenta pidió la libreta (`HISTORY_OPEN` en `contacts_sync_state`; lo pone el alta de
 #1322 con su ajuste y un Owner, nunca esto); si no, `NOT_AUTHORIZED` y el payload se vacía. La
-primera entrada leída pasa la cuenta de `REQUESTED` a `IN_PROGRESS`, una vez y auditada con ids.
+primera entrada leída pasa la cuenta de `REQUESTED` a `IN_PROGRESS` con un `UPDATE` condicional (sin
+bloquear la cuenta en cada ítem), una vez y auditada con ids.
 
 Minimizada (D-COEX-03, «solo los contactos relacionados con conversaciones, minimizados», en su
 lectura conservadora): la libreta **nunca** crea, cambia, fusiona ni borra un contacto del CRM y no
 guarda su nombre, su usuario ni su BSUID; rellenar el nombre (ADR-032 §7) queda a decisión del
 propietario. De cada `add` solo se mira, con el bloqueo del teléfono de `inbound`, si ese número
 tiene o tuvo una conversación en esta cuenta (en vivo o importada) y se cuenta. Un número sin
-conversación espera, con intentos acotados, a que termine un historial pedido (F7-13j); después
-se ignora. `remove`, sin teléfono (BSUID: #1344) o con un teléfono que no vale: ignorados con su
-métrica. Sin outbox, consentimientos, tareas, IA ni automatizaciones. Solo códigos en registros y
-auditoría.
+conversación espera, con intentos acotados y sin fila en `webhook_failures` (`0084`), a que
+termine un historial pedido (F7-13j); después se ignora. La ingesta guarda del contacto solo el
+teléfono y el `user_id` hasta procesarlo (`meta_webhook`): el nombre nunca llega a la base.
+`remove`, sin teléfono (BSUID: #1344) o con un teléfono que no vale: ignorados con su métrica.
+Sin outbox, consentimientos, tareas, IA ni automatizaciones. Solo códigos en registros y auditoría.
 """
 
 from typing import Any
@@ -35,22 +37,16 @@ def receive(
 ) -> tuple[str, str | None]:
     """(estado, motivo) del ítem en el scope de la organización enrutada: `PROCESSED` (un número
     relacionado), `IGNORED` o `FAILED` (`HISTORY_WAIT`). Nada del contacto se escribe."""
-    alias = require_scope(ctx)
-    found = (
-        ChannelAccount.objects.using(alias).select_for_update(no_key=True)
-        .filter(pk=account_id, deleted_at__isnull=True, connection_mode="COEXISTENCE",
-                contacts_sync_state__in=HISTORY_OPEN)
-        .values_list("contacts_sync_state", "history_sync_state").first()
-    )  # fmt: skip
-    if found is None:
+    live = ChannelAccount.objects.using(require_scope(ctx)).filter(
+        pk=account_id, deleted_at__isnull=True, connection_mode="COEXISTENCE"
+    )
+    found = live.filter(contacts_sync_state__in=HISTORY_OPEN)
+    if (history_state := found.values_list("history_sync_state", flat=True).first()) is None:
         return "IGNORED", "NOT_AUTHORIZED"
-    state, history_state = found
-    if state == "REQUESTED":
-        ChannelAccount.objects.using(alias).filter(pk=account_id).update(
-            contacts_sync_state="IN_PROGRESS"
-        )
+    # F7-13d5: sin bloquear la cuenta en cada ítem; solo el primero que la ve `REQUESTED` la mueve
+    if live.filter(contacts_sync_state="REQUESTED").update(contacts_sync_state="IN_PROGRESS"):
         record(ctx, "channel_account.contacts_sync_started", Entity("channel_account",
-               account_id), {"contacts_sync_state": [state, "IN_PROGRESS"]})  # fmt: skip
+               account_id), {"contacts_sync_state": ["REQUESTED", "IN_PROGRESS"]})  # fmt: skip
     action = row["action"]
     status, reason = _outcome(ctx, account_id, row, history_state, attempts)
     logger.info("meta.webhook.contact_sync", channel_account_id=str(account_id), action=action,

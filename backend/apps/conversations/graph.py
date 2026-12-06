@@ -278,13 +278,19 @@ def exchange_code(code: str) -> str:
     return token
 
 
-def business_app(token: str, phone_number_id: str) -> None:
-    """`NotOnBusinessApp` si el número no está en la coexistencia ([S1])."""
+def business_app(token: str, phone_number_id: str, *, definite: bool = False) -> None:
+    """`NotOnBusinessApp` si el número no está en la coexistencia ([S1]). El alta cierra ante
+    cualquier respuesta que no diga `is_on_biz_app: true` con `CLOUD_API`. Con `definite` (la salud,
+    F7-13d5), solo un `is_on_biz_app: false` explícito es un «no»; una respuesta sin esos campos,
+    con otro tipo o con otra plataforma no se sabe: `GraphUnavailable`."""
     if not re.fullmatch(META_ID, phone_number_id):
         raise ValueError("identificador de Meta no válido")
     found = _ask("GET", f"{phone_number_id}?fields=is_on_biz_app,platform_type", token)
-    if found.get("is_on_biz_app") is not True or found.get("platform_type") != "CLOUD_API":
-        raise NotOnBusinessApp
+    if found.get("is_on_biz_app") is True and found.get("platform_type") == "CLOUD_API":
+        return
+    if definite and found.get("is_on_biz_app") is not False:
+        raise GraphUnavailable
+    raise NotOnBusinessApp
 
 
 SYNC_TYPES = {"contacts": "smb_app_state_sync", "history": "history"}  # ADR-032 [S1]

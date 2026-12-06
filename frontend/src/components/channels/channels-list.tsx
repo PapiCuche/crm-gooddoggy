@@ -181,11 +181,14 @@ function Account({
       ) : null}
       {route && account.status !== "DISCONNECTED" ? (
         <div className="flex flex-col gap-3">
-          <RotateToken
-            {...{ slug, route, accountId: account.id }}
-            onRotated={refresh}
-            onMissing={missing}
-          />
+          {/* En coexistencia el token sale del alta, nunca de uno pegado (F7-13d3) */}
+          {account.connection_mode === "COEXISTENCE" ? null : (
+            <RotateToken
+              {...{ slug, route, accountId: account.id }}
+              onRotated={refresh}
+              onMissing={missing}
+            />
+          )}
           <DisconnectAccount
             {...{ slug, route, accountId: account.id, name: account.name }}
             onDisconnected={() => {

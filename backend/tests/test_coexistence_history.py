@@ -337,6 +337,37 @@ def test_new_contacts_stop_at_the_import_cap_and_known_ones_still_import(
         assert list(made) == [2, 0]
 
 
+def test_the_cap_counts_the_contacts_a_resumed_chunk_already_made(
+    asked: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, migrator: DB
+) -> None:
+    """F7-13d5: un trozo cortado tras su primer hilo y retomado solo anota su última pasada en
+    `history_chunks.contacts`; el tope cuenta los contactos `IMPORT` de verdad."""
+    monkeypatch.setattr(history, "CONTACTS_MAX", 2)
+    real, calls = history._thread, []
+
+    def cut(*args: Any, **kwargs: Any) -> int:
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("cortado")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(history, "_thread", cut)
+    with tenant_scope(ctx(asked.a)):  # un `IMPORT` de otra vía, sin conversación aquí: no cuenta
+        Contact.objects.create(display_name="CSV", primary_phone_e164="+51900000009",
+                               source=Contact.Source.IMPORT)  # fmt: skip
+    assert send(sim.chunk(customer("51900000002", 1), customer("51900000003", 1))) == {
+        "FAILED": 1
+    }  # el primer hilo ya quedó escrito
+    migrator.execute("UPDATE webhook_ingress SET next_attempt_at = now()")
+    assert ingress.process() == {"PROCESSED": 1}
+    assert send(sim.chunk(customer("51900000004", 2), order=2)) == {"PROCESSED": 1}
+    with tenant_scope(ctx(asked.a)):
+        phones = Contact.objects.values_list("primary_phone_e164", flat=True)
+        assert sorted(phones) == ["+51900000002", "+51900000003", "+51900000009"]  # el tope
+        made = HistoryChunk.objects.order_by("chunk_order").values_list("contacts", flat=True)
+        assert list(made) == [1, 0]  # lo que anota el trozo: no sirve para el tope
+
+
 # --- El rechazo del negocio -------------------------------------------------------------------
 
 
