@@ -69,12 +69,11 @@ REFUSED = {
     "MEDIA_SCAN_UNAVAILABLE": (503, "El antivirus no respondió: no se envió nada. Reinténtalo."),
 }
 FORM = "Un formulario multipart/form-data con un solo archivo, en `file`."
-# MEDIA-01/02: lo único que el almacén sirve `inline` a un `<img>` o un `<audio>`; SVG, GIF, PDF,
-# AMR, video y el resto, nunca.
-INLINE = (
-    frozenset({"image/jpeg", "image/png", "image/webp"})
-    | frozenset({"audio/ogg", "audio/mp4", "audio/mpeg", "audio/aac"})
-) & storage.INLINE_TYPES
+# MEDIA-01/02: lo único que se pide `inline` (`<img>`, `<audio>`), dentro de `storage.INLINE_TYPES`
+# (el almacén lo vuelve a exigir); SVG, GIF, PDF, AMR, video y el resto, nunca.
+INLINE = frozenset({
+    "image/jpeg", "image/png", "image/webp", "audio/ogg", "audio/mp4", "audio/mpeg", "audio/aac",
+})  # fmt: skip
 
 
 class MessageAttachmentUrlSerializer(serializers.Serializer[Any]):

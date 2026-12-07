@@ -7,8 +7,7 @@ export function newNonce(): string {
   return btoa(String.fromCharCode(...bytes));
 }
 
-// MEDIA-01: el origen del almacén desde el que el chat pinta una imagen recibida (MEDIA-02: y
-// reproduce un audio)
+// MEDIA-01/02: el origen del almacén desde el que el chat pinta una imagen o reproduce un audio
 // (`STORAGE_PUBLIC_ENDPOINT_URL`, el mismo con el que el backend firma). Solo `http(s)`, sin
 // credenciales, y solo su origen: ni ruta, ni comodines, ni otra fuente. Si no, `null` y la CSP no
 // cambia (la burbuja sigue con «Descargar»). `URL` deja pasar `*`, `,` y `;` en el host: un nombre

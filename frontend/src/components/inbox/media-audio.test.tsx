@@ -8,14 +8,7 @@ import { renderApp } from "@/test-utils";
 import { MediaFile } from "./media-file";
 import { MediaOriginProvider } from "./media-origin";
 
-const tenant: SelfContext = {
-  user: { id: "u1", email: "ana@acme.pe", first_name: "Ana", last_name: "López" },
-  organization: { id: "o1", slug: "acme", name: "Acme SAC" },
-  membership_id: "m1",
-  mfa: { required: false, missing: false },
-  roles: [],
-  permissions: [{ code: "conversations.view", scopes: [] }],
-};
+const tenant = { user: { id: "u1" }, organization: { id: "o1", slug: "acme" } } as SelfContext;
 const STORE = "http://localhost:3900";
 const signedFor = (n: number) => `${STORE}/crm-local/org/o1/message-media/x?X-Amz-Signature=s${n}`;
 // Cada caso usa su propio adjunto: uno que cae a «Descargar» ya no se pide en esta vista.
@@ -34,8 +27,8 @@ let playMock: ReturnType<typeof vi.fn>;
 let codecs: (type: string) => CanPlayTypeResult;
 const reply = (status: number, body: unknown) => async () =>
   new Response(JSON.stringify(body), { status });
-const urls = (...n: number[]) =>
-  n.forEach((one) => replies.push(reply(200, { url: signedFor(one), expires_at: "x" })));
+const json = (n: number) => ({ url: signedFor(n), expires_at: "x" });
+const urls = (...n: number[]) => n.forEach((one) => replies.push(reply(200, json(one))));
 
 beforeEach(() => {
   replies = [];
@@ -43,16 +36,15 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   codecs = () => "probably";
   vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockImplementation((type) => codecs(type));
-  playMock = vi.fn(function (this: HTMLMediaElement) {
-    this.dispatchEvent(new Event("play"));
-    return Promise.resolve();
-  });
+  // jsdom no reproduce: `play()` y `pause()` solo avisan con su evento.
+  const emit = (type: string) =>
+    function (this: HTMLMediaElement) {
+      this.dispatchEvent(new Event(type));
+      return Promise.resolve();
+    };
+  playMock = vi.fn(emit("play"));
   vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(playMock as never);
-  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(function (
-    this: HTMLMediaElement,
-  ) {
-    this.dispatchEvent(new Event("pause"));
-  });
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(emit("pause") as never);
 });
 
 afterEach(() => {
@@ -84,6 +76,18 @@ const metadata = (node: HTMLAudioElement, duration: number) => {
 };
 const play = (index = 0) =>
   fireEvent.click(screen.getAllByRole("button", { name: /^Reproducir el audio/ })[index]!);
+const buffered = (node: HTMLAudioElement, end: number) =>
+  Object.defineProperty(node, "buffered", { value: { length: 1, start: () => 0, end: () => end } });
+// La respuesta de la API cuando lo diga la prueba (una petición en curso).
+const later = (n: number) => {
+  let answer!: () => void;
+  fetchMock.mockImplementationOnce(
+    () => new Promise<Response>((done) => (answer = () => done(reply(200, json(n))()))),
+  );
+  return () => act(() => answer());
+};
+// Una petición pendiente sale en una microtarea: se espera antes de afirmar que no hubo ninguna.
+const settle = () => act(() => new Promise((done) => setTimeout(done, 0)));
 const fetched = () => fetchMock.mock.calls.map(([url]) => String(url));
 
 describe("MediaAudio (MEDIA-02)", () => {
@@ -94,10 +98,14 @@ describe("MediaAudio (MEDIA-02)", () => {
     const node = media(container);
     expect(node).toHaveAttribute("preload", "none");
     expect(node).not.toHaveAttribute("src");
+    fireEvent.error(node); // nada cargado todavía: no es una firma caducada
+    await settle();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(screen.getByRole("slider", { name: "Posición del audio" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: /Descargar/ })).toBeNull(); // en el menú
     play();
+    fireEvent.click(screen.getByRole("button", { name: "Pausar el audio" }));
+    play(); // mientras se pide: ninguna otra
     await waitFor(() => expect(node).toHaveAttribute("src", signedFor(1)));
     expect(fetched()).toEqual([route(one)]);
     expect(playMock).toHaveBeenCalledOnce();
@@ -111,30 +119,14 @@ describe("MediaAudio (MEDIA-02)", () => {
     expect(JSON.stringify(states)).not.toContain("X-Amz");
     fireEvent.click(screen.getByRole("button", { name: "Pausar el audio" }));
     play(); // ya tiene URL: no la vuelve a pedir
+    await settle();
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(playMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("pulsar otra vez mientras se pide no pide otra URL; un error sin URL no pide nada", async () => {
-    let answer!: () => void;
-    fetchMock.mockImplementationOnce(
-      () =>
-        new Promise<Response>((done) => {
-          answer = () => done(new Response(JSON.stringify({ url: signedFor(1), expires_at: "x" })));
-        }),
-    );
-    const { container } = show([voice()]);
-    const node = media(container);
-    fireEvent.error(node); // nada cargado todavía: no es una firma caducada
-    expect(fetchMock).not.toHaveBeenCalled();
-    play();
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce()); // la petición, en curso
-    fireEvent.click(screen.getByRole("button", { name: "Pausar el audio" }));
-    play();
-    act(() => answer());
-    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(1)));
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("alert")).toBeNull();
+    const more = screen.getByRole("button", { name: "Más opciones del audio" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: /Descargar el archivo \(OGG/ })).toBeVisible();
   });
 
   it("controles: duración en el nombre, barra con teclado ±5 s y velocidad 1× → 1.5× → 2× → 1×", async () => {
@@ -158,43 +150,20 @@ describe("MediaAudio (MEDIA-02)", () => {
     fireEvent.change(bar, { target: { value: "41" } });
     fireEvent.keyDown(bar, { key: "ArrowUp" });
     expect(node.currentTime).toBe(42); // ni después del final
-    for (const [label, rate] of [
-      ["1.5×", 1.5],
-      ["2×", 2],
-      ["1×", 1],
-    ] as const) {
+    for (const label of ["1.5×", "2×", "1×"]) {
+      const rate = Number.parseFloat(label);
       fireEvent.click(screen.getByRole("button", { name: /^Velocidad/ }));
       expect(screen.getByRole("button", { name: `Velocidad ${label}` })).toHaveTextContent(label);
       expect([node.playbackRate, node.defaultPlaybackRate]).toEqual([rate, rate]);
     }
-  });
-
-  it("una duración Infinity oculta el total y la barra", async () => {
-    urls(1);
-    const { container } = show([voice()]);
-    const node = media(container);
-    play();
-    await waitFor(() => expect(node).toHaveAttribute("src"));
-    act(() => metadata(node, Infinity));
-    expect(container).toHaveTextContent("0:00");
+    act(() => metadata(node, Infinity)); // sin total ni barra
     expect(container.textContent).not.toContain("/");
-    expect(screen.getByRole("slider")).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Pausar el audio" })).toBeVisible();
-  });
-
-  it("«Descargar» queda en el menú de la burbuja", () => {
-    show([voice()]);
-    const more = screen.getByRole("button", { name: "Más opciones del audio" });
-    expect(more).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(more);
-    expect(more).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: /Descargar el archivo \(OGG/ })).toBeVisible();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(bar).toBeDisabled();
   });
 
   it("caduca al avanzar después de 60 s: otra URL, la misma posición y sigue; dos veces", async () => {
     const one = voice();
-    urls(1, 2, 3);
+    urls(1, 2, 3, 4);
     const { container } = show([one]);
     const node = media(container);
     play();
@@ -202,51 +171,145 @@ describe("MediaAudio (MEDIA-02)", () => {
     act(() => metadata(node, 120));
     fireEvent.canPlay(node);
     fireEvent.click(screen.getByRole("button", { name: /Velocidad/ })); // 1.5×
-    for (const [at, n] of [
-      [70, 2],
-      [110, 3],
-    ] as const) {
+    for (const [n, at] of [70, 110].entries()) {
       node.currentTime = at; // el avance pide un Range con la firma caducada: 403
       fireEvent.error(node);
-      await waitFor(() => expect(node).toHaveAttribute("src", signedFor(n)));
+      await waitFor(() => expect(node).toHaveAttribute("src", signedFor(n + 2)));
       node.currentTime = 0; // la carga nueva empieza desde cero
       act(() => metadata(node, 120));
       expect(node.currentTime).toBe(at);
       fireEvent.canPlay(node);
     }
-    expect(fetched()).toEqual([route(one), route(one), route(one)]);
+    expect(fetched()).toEqual(Array(3).fill(route(one)));
     expect(playMock).toHaveBeenCalledTimes(3); // sigue sonando tras cada URL nueva
     expect(node.defaultPlaybackRate).toBe(1.5); // la velocidad sobrevive a la recarga
-    expect(screen.getByRole("button", { name: "Pausar el audio" })).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Pausar el audio" }));
+    node.currentTime = 90; // en pausa: la posición vuelve, pero no suena
+    fireEvent.error(node);
+    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(4)));
+    act(() => metadata(node, 120));
+    expect(node.currentTime).toBe(90);
+    expect(playMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("sin permiso del navegador para sonar (NotAllowedError) queda en pausa, sin otra URL", async () => {
+    urls(1);
+    const { container } = show([voice()]);
+    const node = media(container);
+    playMock.mockImplementationOnce(() => Promise.reject(new DOMException("x", "NotAllowedError")));
+    play();
+    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(1)));
+    expect(await screen.findByRole("button", { name: "Reproducir el audio" })).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("una URL vieja: avanzar fuera de lo cargado pide otra antes de que el almacén la rechace", async () => {
+    urls(1, 2); // `expires_at` ilegible: vale 50 s
+    const { container } = show([voice()]);
+    const node = media(container);
+    buffered(node, 30);
+    play();
+    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(1)));
+    act(() => metadata(node, 120));
+    fireEvent.canPlay(node);
+    node.currentTime = 70;
+    fireEvent.seeking(node); // fresca: nada
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 51_000);
+    node.currentTime = 20;
+    fireEvent.seeking(node); // vieja, pero ya cargado: nada
+    await settle();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    node.currentTime = 70;
+    fireEvent.seeking(node); // WebKit no avisaría con `error`
+    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(2)));
+    node.currentTime = 0;
+    act(() => metadata(node, 120));
+    expect(node.currentTime).toBe(70);
+    expect(playMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("mientras llega la URL nueva: ni otra petición ni un reintento, y vale la última posición", async () => {
+    urls(1);
+    const { container } = show([voice()]);
+    const node = media(container);
+    Object.defineProperty(node, "buffered", { value: { length: 0 } });
+    play();
+    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(1)));
+    Object.defineProperty(node, "readyState", { value: HTMLMediaElement.HAVE_METADATA });
+    act(() => metadata(node, 120));
+    fireEvent.canPlay(node);
+    const answer = later(2);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 51_000);
+    node.currentTime = 70;
+    fireEvent.seeking(node);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    node.currentTime = 40; // sigue avanzando con la URL vieja
+    fireEvent.seeking(node);
+    fireEvent.timeUpdate(node);
+    fireEvent.error(node); // el 403 de la vieja: la nueva ya viene
+    answer();
+    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(2)));
+    node.currentTime = 0;
+    fireEvent.timeUpdate(node); // la carga nueva empieza en 0: no cuenta
+    expect(screen.getByRole("slider")).toHaveAttribute("aria-valuetext", "0:40 de 2:00");
+    act(() => metadata(node, 120));
+    expect(node.currentTime).toBe(40); // la última, no la del momento de pedirla (70)
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // El error ignorado no gastó el reintento: la URL nueva falla antes de `canplay` y pide otra.
+    urls(3);
+    fireEvent.error(node);
+    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(3)));
+    node.currentTime = 0;
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "ArrowLeft" }); // antes de los metadatos
+    act(() => metadata(node, 120));
+    expect(node.currentTime).toBe(35);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("en pausa, el reintento restaura la posición sin ponerlo a sonar", async () => {
-    urls(1, 2);
-    const { container } = show([voice()]);
-    const node = media(container);
-    play();
-    await waitFor(() => expect(node).toHaveAttribute("src"));
-    act(() => metadata(node, 120));
-    fireEvent.canPlay(node);
-    fireEvent.click(screen.getByRole("button", { name: "Pausar el audio" }));
-    node.currentTime = 90;
-    fireEvent.error(node);
-    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(2)));
-    act(() => metadata(node, 120));
-    expect(node.currentTime).toBe(90);
-    expect(playMock).toHaveBeenCalledOnce();
-  });
+  it.each([
+    ["en hora", 20_000, 9_000, 10_500], // hasta 10 s antes de `expires_at`
+    ["adelantado", -120_000, 4_000, 6_000], // nunca menos de 5 s
+    ["atrasado", 600_000, 49_000, 51_000], // ni más de 50 s
+  ])(
+    "esperando datos con un reloj %s: otra URL solo si la vieja caduca",
+    async (_, skew, before, after) => {
+      const real = Date.now();
+      replies.push(
+        reply(200, { url: signedFor(1), expires_at: new Date(real + skew).toISOString() }),
+      );
+      urls(2);
+      const { container } = show([voice()]);
+      const node = media(container);
+      play();
+      await waitFor(() => expect(node).toHaveAttribute("src", signedFor(1)));
+      vi.spyOn(Date, "now").mockReturnValue(real + before);
+      fireEvent.waiting(node);
+      await settle();
+      expect(fetchMock).toHaveBeenCalledOnce();
+      buffered(node, 30); // esperando dentro de lo cargado: también cuenta
+      vi.spyOn(Date, "now").mockReturnValue(real + after);
+      fireEvent.waiting(node);
+      await waitFor(() => expect(node).toHaveAttribute("src", signedFor(2)));
+    },
+  );
 
   it("si la URL nueva vuelve a fallar: «No se pudo reproducir» con «Descargar», y nada más", async () => {
     const one = voice();
     urls(1, 2);
     const { container } = show([one]);
     const node = media(container);
+    // La firma caduca antes de los metadatos: play() se rechaza, pero la URL nueva vuelve a sonar.
+    playMock.mockImplementationOnce(() =>
+      Promise.reject(new DOMException("", "NotSupportedError")),
+    );
     play();
     await waitFor(() => expect(node).toHaveAttribute("src"));
     fireEvent.error(node);
     await waitFor(() => expect(node).toHaveAttribute("src", signedFor(2)));
+    expect(playMock).toHaveBeenCalledTimes(2);
     fireEvent.error(node); // sin `canplay` en medio: el mismo episodio
     expect(await screen.findByRole("alert")).toHaveTextContent("No se pudo reproducir.");
     expect(screen.getByRole("button", { name: /Descargar el archivo/ })).toBeVisible();
@@ -273,17 +336,11 @@ describe("MediaAudio (MEDIA-02)", () => {
   });
 
   it.each([
-    ["un 404 de la API", () => replies.push(reply(404, { code: "NOT_FOUND" }))],
-    [
-      "otro origen",
-      () => replies.push(reply(200, { url: "https://evil.example/x", expires_at: "x" })),
-    ],
-    [
-      "un javascript:",
-      () => replies.push(reply(200, { url: "javascript:alert(1)", expires_at: "x" })),
-    ],
-  ])("%s: cae a «Descargar» sin poner nada en el audio", async (_, given) => {
-    given();
+    ["un 404 de la API", 404, { code: "NOT_FOUND" }],
+    ["otro origen", 200, { url: "https://evil.example/x", expires_at: "x" }],
+    ["un javascript:", 200, { url: "javascript:alert(1)", expires_at: "x" }],
+  ])("%s: cae a «Descargar» sin poner nada en el audio", async (_, status, body) => {
+    replies.push(reply(status, body));
     const { container } = show([voice()]);
     const node = media(container);
     play();
@@ -331,13 +388,11 @@ describe("MediaAudio (MEDIA-02)", () => {
     },
   );
 
-  it.each(["PENDING", "INFECTED", "ERROR"])(
-    "antivirus %s: su texto, nunca un reproductor ni una URL",
-    (scan) => {
-      const { container } = show([voice({ scan_status: scan as never, available: false })]);
-      expect(container.querySelector("audio")).toBeNull();
-      expect(screen.queryByRole("button")).toBeNull();
-      expect(fetchMock).not.toHaveBeenCalled();
-    },
-  );
+  it("antivirus PENDING, INFECTED o ERROR: su texto, nunca un reproductor ni una URL", () => {
+    const scans = ["PENDING", "INFECTED", "ERROR"] as never[];
+    const { container } = show(scans.map((scan) => voice({ scan_status: scan, available: false })));
+    expect(container.querySelector("audio")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
