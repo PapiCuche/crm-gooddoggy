@@ -190,7 +190,7 @@ def test_discovery_returns_only_ids_of_live_coexistence_accounts_with_something_
     assert meta == [(True, "crm_migrator", "s", True, False)]
 
 
-def test_another_organization_never_closes_an_account_it_does_not_own(
+def test_a_close_touches_only_the_named_account_of_its_own_organization(
     orgs: dict[str, UUID], migrator: DB
 ) -> None:
     mine = coex(orgs["A"], history_sync_state="REQUESTED")
@@ -198,6 +198,11 @@ def test_another_organization_never_closes_an_account_it_does_not_own(
     with tenant_scope(ctx(orgs["B"])) as scope:  # el id de A en el scope de B: RLS
         assert syncs.close_stale(scope, mine) == 0
     assert states(orgs["A"], mine) == ("NOT_REQUESTED", "REQUESTED") and expired(migrator) == []
+    sibling = coex(orgs["A"], **number(1), history_sync_state="REQUESTED")
+    age(migrator, sibling, "history", 40 * DAY)
+    with tenant_scope(ctx(orgs["A"])) as scope:  # solo la cuenta pedida, aunque otra venza
+        assert syncs.close_stale(scope, mine) == 1
+    assert states(orgs["A"], sibling)[1] == "REQUESTED" and states(orgs["A"], mine)[1] == "EXPIRED"
 
 
 # --- Lo que llega tarde: los procesadores ya no lo aceptan, y nada se repite --------------------
