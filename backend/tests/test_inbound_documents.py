@@ -231,3 +231,5 @@ def test_the_migrations_go_back_and_forward_and_back_refuses_with_documents(
         call_command("migrate", "conversations", BEFORE, verbosity=0)
     assert migrator.execute(VALID).fetchall() == [(n, True) for n in names]  # nada cambió
     assert len(attachments(migrator)) == 1
+    with as_migrator():  # la `0091` (sin paso atrás) quedó desmarcada antes de la negativa
+        call_command("migrate", "conversations", verbosity=0)

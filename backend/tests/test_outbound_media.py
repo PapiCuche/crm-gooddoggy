@@ -474,7 +474,7 @@ def test_the_database_ties_a_file_of_the_same_organization_to_an_outbound_media_
     for direction, typed, state_, file, rule in (
         (out, "IMAGE", "QUEUED", None, "messages_file_ck"),
         (out, "DOCUMENT", "QUEUED", None, "messages_file_ck"),
-        (inb, "DOCUMENT", None, None, "messages_file_ck"),  # un documento nunca es entrante
+        (inb, "DOCUMENT", None, mine, "messages_file_ck"),  # MEDIA-03: entrante, sin archivo
         (inb, "IMAGE", None, mine, "messages_file_ck"),
         (out, "TEXT", "QUEUED", mine, "messages_file_ck"),
         (out, "IMAGE", "QUEUED", theirs, "messages_file_fk"),  # el archivo de otra organización

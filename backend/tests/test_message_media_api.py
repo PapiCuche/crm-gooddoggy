@@ -243,7 +243,9 @@ def test_svg_gif_pdf_amr_and_video_are_never_served_inline() -> None:
         "audio/ogg", "audio/mp4", "audio/mpeg", "audio/aac",
     }  # fmt: skip
     assert media.INLINE <= storage.INLINE_TYPES  # el almacén también las sirve en línea
-    for mime in ("audio/amr", "video/mp4", "video/3gpp", "application/pdf"):  # siempre adjunto
+    # MEDIA-03: el almacén sí admite un PDF en línea (otros propósitos); el recibido, la vista nunca
+    assert "application/pdf" in EXTENSIONS and "application/pdf" not in media.INLINE
+    for mime in ("audio/amr", "video/mp4", "video/3gpp"):  # en el mapa, pero siempre adjunto
         assert mime in EXTENSIONS and mime not in media.INLINE, mime
         header = storage.disposition_header("x", "inline", mime)
         assert header.startswith("attachment;"), mime  # tampoco el almacén lo deja pasar
