@@ -431,7 +431,7 @@ def check_account(organization_id: UUID, account_id: UUID) -> str:
     `APP_GONE`)."""
     ctx = TenantContext(organization_id, "celery")
     with tenant_scope(ctx):
-        syncs.close_stale(ctx, account_id)  # F7-13d2: una petición sin datos no queda abierta
+        syncs.close_stale(ctx, account_id)  # F7-13d2/d6: lo vencido, como `close_stale_syncs`
         target = accounts.health_target(ctx, channel_account_id=account_id)
     if target is None:
         return "SKIPPED"
@@ -569,6 +569,14 @@ def request_sync(
     outcome = syncs.request(UUID(organization_id), UUID(account_id), kind, UUID(requested_by))
     log = logger.info if outcome in ("REQUESTED", "SKIPPED") else logger.error
     log("channel.sync_request", channel_account_id=account_id, sync_type=kind, outcome=outcome)
+
+
+@platform_task(name="conversations.close_stale_syncs", ignore_result=True)
+def close_stale_syncs(limit: int = syncs.SWEEP_LIMIT) -> dict[str, int]:
+    """F7-13d6 (#1364): cierra las sincronizaciones de la coexistencia vencidas de toda cuenta viva
+    en coexistencia (también `ERROR` o `DISCONNECTED`, que la comprobación de salud no visita), con
+    el canal encendido o apagado: nunca llama a Meta. Solo cifras en el registro."""
+    return syncs.sweep(limit)
 
 
 @platform_task(name="conversations.healthcheck_accounts", ignore_result=True)

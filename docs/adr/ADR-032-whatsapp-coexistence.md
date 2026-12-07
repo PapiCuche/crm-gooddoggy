@@ -278,6 +278,17 @@ El propietario aceptó este ADR el 2026-12-05 en el chat de la sesión del progr
 - **E1 (D-COEX-01; «Alternatives considered», fila del Solution Partner).** Un BSP no es una salida por defecto si Meta no aprueba la app como Tech Provider: solo entra como plan B, con un ADR propio y si de verdad acorta la activación.
 - **E2 (D-COEX-02; §8).** Además de que el aviso de privacidad lo cubra, pedir el historial exige cobertura legal y la autorización específica del propietario el mismo día del alta. Sin esa autorización, el historial no se pide (y no se puede pedir después).
 
+## Registro de decisiones del propietario (2026-12-06): plazos de las sincronizaciones
+
+El propietario decidió en el chat de la sesión del programa autónomo los dos plazos que cierran las sincronizaciones de una sola vez de §2.6, §7 y §8. El texto literal está en [este comentario de #1364](https://github.com/PapiCuche/crm-gooddoggy/issues/1364#issuecomment-7462298340). **No cambia ninguna otra decisión de este ADR ni es un GO de despliegue.**
+
+| Plazo | Decisión del propietario | Ajuste (valor por omisión) |
+| --- | --- | --- |
+| Una petición `REQUESTED` (libreta o historial) sin datos | `EXPIRED` a los **7 días** de la petición | `META_COEX_SYNC_WAIT_DAYS` (7) |
+| Una importación `IN_PROGRESS` que Meta deja a medias | `EXPIRED` a los **30 días** de la petición original | `META_COEX_SYNC_RUN_DAYS` (30) |
+
+Además pidió: una pasada propia, independiente de la comprobación de salud; el estado `EXPIRED` para lo vencido; pruebas de las transiciones; rechazar con seguridad los trozos que lleguen tarde; aislamiento por organización; una auditoría sin contenido personal; y que una sincronización de una sola vez nunca quede abierta para siempre ni se vuelva a pedir a ciegas, porque Meta solo la admite una vez. Lo implementa F7-13d6 ([#1364](https://github.com/PapiCuche/crm-gooddoggy/issues/1364)): la tarea `conversations.close_stale_syncs` corre cada hora y la migración `0089` añade el paso `IN_PROGRESS` → `EXPIRED` a las guardias de la base.
+
 ## Notas de verificación de F7-13c (2026-12-05)
 
 Al construir el simulador ([#740](https://github.com/PapiCuche/crm-gooddoggy/issues/740)) se releyeron [S1], [S4]–[S9] el 2026-12-05. Esta nota **no cambia ninguna decisión**: registra dónde la documentación actual difiere del Context o resuelve un SIN VERIFICAR, para que lo tengan en cuenta los work items que la citan. Cambiar una decisión por esto exige una revisión de este ADR.

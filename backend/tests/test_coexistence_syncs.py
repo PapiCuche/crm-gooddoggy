@@ -345,7 +345,7 @@ def test_the_database_keeps_history_transitions_forward_and_who_asked_fixed(
         assert moved(org, mine, f"{state}, {STAMP}", back) == guard
     assert moved(org, mine, state, "IN_PROGRESS") is None
     assert moved(org, mine, state, "REQUESTED") == guard
-    assert moved(org, mine, state, "EXPIRED") == guard  # con datos, el plazo ya no la cierra
+    assert moved(org, mine, f"{state}, {STAMP}", "EXPIRED") == guard  # F7-13d6: sin quién ni cuándo
     assert moved(org, mine, state, "DECLINED") is None
     for back in ("NOT_REQUESTED", "REQUESTED", "IN_PROGRESS", "COMPLETE", "EXPIRED"):
         assert moved(org, mine, state, back) == guard, back  # `DECLINED` es final
@@ -394,10 +394,12 @@ ALL = ("NOT_REQUESTED", "REQUESTED", "IN_PROGRESS", "COMPLETE", "DECLINED", "EXP
 STEPS = {
     "contacts": {("NOT_REQUESTED", "REQUESTED"), ("NOT_REQUESTED", "DECLINED"),
                  ("NOT_REQUESTED", "EXPIRED"), ("REQUESTED", "IN_PROGRESS"),
-                 ("REQUESTED", "COMPLETE"), ("REQUESTED", "EXPIRED"), ("IN_PROGRESS", "COMPLETE")},
+                 ("REQUESTED", "COMPLETE"), ("REQUESTED", "EXPIRED"), ("IN_PROGRESS", "COMPLETE"),
+                 ("IN_PROGRESS", "EXPIRED")},  # F7-13d6 (0089): solo este paso más
     "history": {("NOT_REQUESTED", "REQUESTED"), ("NOT_REQUESTED", "EXPIRED"),
                 ("REQUESTED", "IN_PROGRESS"), ("REQUESTED", "COMPLETE"), ("REQUESTED", "DECLINED"),
-                ("REQUESTED", "EXPIRED"), ("IN_PROGRESS", "COMPLETE"), ("IN_PROGRESS", "DECLINED")},
+                ("REQUESTED", "EXPIRED"), ("IN_PROGRESS", "COMPLETE"), ("IN_PROGRESS", "DECLINED"),
+                ("IN_PROGRESS", "EXPIRED")},  # F7-13d6 (0089): solo este paso más
 }  # fmt: skip
 
 
@@ -434,7 +436,7 @@ def test_every_transition_as_crm_app_and_who_asked_never_changes_alone(
             sets = f"{kind}_sync_state = %s" + stamp * (target == "REQUESTED")
             if moved(crm.a, mine, sets, target) is None:
                 allowed.add((source, target))
-    assert allowed == STEPS[kind]  # p. ej., ni libreta IN_PROGRESS→EXPIRED (D2) ni vuelta (D6)
+    assert allowed == STEPS[kind]  # p. ej., ninguna vuelta atrás (D6)
 
 
 @pytest.mark.parametrize("how", ["SUSPENDED", "inactive_user"])
