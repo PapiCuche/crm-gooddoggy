@@ -993,8 +993,8 @@ class Message(TenantModel):
                 condition=models.Q(policy_decision__isnull=True) | models.Q(direction="OUTBOUND"),
                 name="messages_policy_ck",
             ),
-            models.CheckConstraint(  # un archivo solo en un medio saliente, que siempre lo lleva;
-                condition=models.Q(  # un documento nunca es entrante (aún sin antivirus)
+            models.CheckConstraint(  # un archivo solo en un medio saliente, que siempre lo lleva
+                condition=models.Q(
                     file_id__isnull=False, direction="OUTBOUND", message_type__in=OUTBOUND_MEDIA
                 )
                 | (
@@ -1002,7 +1002,9 @@ class Message(TenantModel):
                     & ~models.Q(message_type="DOCUMENT")
                     & ~models.Q(direction="OUTBOUND", message_type="IMAGE")
                 )  # F7-13h: la imagen del teléfono va en su adjunto, sin archivo propio
-                | models.Q(file_id__isnull=True, origin="PHONE_APP", message_type="IMAGE"),
+                | models.Q(file_id__isnull=True, origin="PHONE_APP", message_type="IMAGE")
+                # MEDIA-03: el PDF del cliente también va en su adjunto (con antivirus)
+                | models.Q(file_id__isnull=True, direction="INBOUND", message_type="DOCUMENT"),
                 name="messages_file_ck",
             ),
         ]
@@ -1011,12 +1013,12 @@ class Message(TenantModel):
         return str(self.pk)
 
 
-MEDIA_KINDS = ("IMAGE", "AUDIO", "VIDEO", "STICKER")  # documentos: cuando haya antivirus
+MEDIA_KINDS = ("IMAGE", "AUDIO", "VIDEO", "STICKER", "DOCUMENT")  # documento: solo PDF
 MEDIA_STATUSES = ("PENDING", "DOWNLOADING", "DONE", "FAILED", "EXPIRED")
 MEDIA_FAILURES = (
     "TOKEN_INVALID", "CHANNEL_UNAVAILABLE", "UNAVAILABLE", "TOO_LARGE", "TYPE_NOT_ALLOWED",
-    "TYPE_MISMATCH",
-)  # fmt: skip
+    "TYPE_MISMATCH", "ENCRYPTED",
+)  # fmt: skip  # `ENCRYPTED`: un PDF cifrado, que el antivirus no puede revisar entero (MEDIA-03)
 
 
 class MessageAttachment(TenantModel):

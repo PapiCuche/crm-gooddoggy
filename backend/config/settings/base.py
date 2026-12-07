@@ -403,6 +403,8 @@ SPECTACULAR_SETTINGS = {
         "MessagingPolicyModeEnum": ["FREE_FORM", "BLOCKED", "HUMAN_AGENT_TAG"],  # F7-05a, F7b-05a
         # F7b-06a: la cuenta de una red social; la lista entera conserva su nombre.
         "SocialPlatformEnum": ["MESSENGER", "INSTAGRAM"],
+        # MEDIA-03: por qué falló el archivo de un adjunto; otro `failure_code` no se lo queda.
+        "MediaFailureCodeEnum": "apps.conversations.selectors.FILE_FAILURES",
         "CoexistenceSyncStateEnum": "apps.conversations.models.HISTORY_STATES",  # F7-13d2
         "PlatformEnum": "apps.conversations.models.Platform",
         "RevokedEnum": ["REVOKED"],  # el único estado que la API pone a una invitación (F2-82)

@@ -67,6 +67,11 @@ class MessageAttachmentSerializer(serializers.Serializer[Any]):
     available = serializers.BooleanField(
         help_text="Si `…/attachments/{id}/url/` lo sirve ahora (solo con antivirus `CLEAN`)."
     )
+    failure_code = serializers.ChoiceField(
+        choices=[(c, c) for c in selectors.FILE_FAILURES], allow_null=True,
+        help_text="Con `FAILED`, si fue por el archivo: `TOO_LARGE`, `TYPE_NOT_ALLOWED`, "
+        "`TYPE_MISMATCH` o `ENCRYPTED` (un PDF cifrado: bloqueado por seguridad). Si no, `null`.",
+    )  # fmt: skip
 
 
 class MessageSerializer(serializers.Serializer[Any]):

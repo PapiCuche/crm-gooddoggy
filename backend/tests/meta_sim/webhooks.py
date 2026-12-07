@@ -117,6 +117,22 @@ def other_message(
     return {"from": sender, "id": wamid, "timestamp": str(at), "type": kind, kind: body}
 
 
+def document_message(
+    media_id: str,
+    *,
+    wamid: str = "wamid.SIMIN000005",
+    sender: str = CUSTOMER,
+    filename: str = "../../cotizacion<script>.pdf",
+    caption: str = "mi comprobante",
+) -> dict[str, Any]:
+    """Un documento del cliente con la forma de Meta (`messages[].document`: `caption`,
+    `filename`, `mime_type`, `sha256` e `id`). El nombre y el pie son hostiles a propósito."""
+    inner = {"caption": caption, "filename": filename, "mime_type": "application/pdf",
+             "sha256": "f" * 64, "id": media_id}  # fmt: skip
+    return {"from": sender, "id": wamid, "timestamp": "1700000000", "type": "document",
+            "document": inner}  # fmt: skip
+
+
 def reaction(
     target: str, emoji: str = "👍", *, wamid: str = "wamid.SIMIN000003", sender: str = CUSTOMER
 ) -> dict[str, Any]:

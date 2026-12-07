@@ -52,16 +52,27 @@ CODES = {"sim-code-valid": "valid", "sim-code-expired": "expired"}  # código ->
 SYNC_TYPES = ("smb_app_state_sync", "history")
 
 
+# MEDIA-03: un PDF limpio y otro con el archivo de prueba EICAR (armado en dos trozos: el
+# repositorio no guarda la cadena entera) en un objeto `stream`, que clamd extrae y reconoce.
+PDF = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"
+EICAR = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+EICAR_PDF = (
+    b"%PDF-1.4\n1 0 obj\n<< /Length 68 >>\nstream\n" + EICAR + b"\nendstream\nendobj\n%%EOF\n"
+)
+
+
 @dataclass
 class FakeMedia:
     """Un medio de Meta: la consulta del id (`lookup`) y la descarga (`blob`) con su estado, el host
-    de la URL que se devuelve y las cabeceras de la descarga."""
+    de la URL que se devuelve, las cabeceras de la descarga y el tipo que Meta declara (`mime`, que
+    el CRM nunca cree)."""
 
     content: bytes
     lookup: int = 200
     blob: int = 200
     host: str = MEDIA_HOST
     headers: dict[str, str] = field(default_factory=dict)
+    mime: str = "image/jpeg"
 
 
 class Cut(Exception):  # noqa: N818 — la conexión se cortó antes de la respuesta
@@ -148,7 +159,7 @@ class FakeGraph:
                     reply = {"error": {"message": "Media unavailable", "code": 100}}
                     return item.lookup, {}, json.dumps(reply).encode()
                 return self._ok({
-                    "messaging_product": "whatsapp", "id": media, "mime_type": "image/jpeg",
+                    "messaging_product": "whatsapp", "id": media, "mime_type": item.mime,
                     "file_size": len(item.content), "sha256": "0" * 64,
                     "url": f"https://{item.host}/blob/{media}",
                 })  # fmt: skip

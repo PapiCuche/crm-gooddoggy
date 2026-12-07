@@ -544,8 +544,8 @@ const META_ERROR = /^[0-9]{1,10}(\/[0-9]{1,10})?$/; // como `messages_error_deta
 // `MARKS` (`t.has` dice que sí de claves del prototipo como `constructor`).
 const STATES: readonly string[] = Object.keys(MARKS);
 // Un medio (F7-09a2b): su clase con un icono y un rótulo fijos, y debajo su archivo si es entrante
-// (`MediaFile`, F7-09a3). Un documento solo sale (F7-09b3). `Object.hasOwn`: ni `constructor` ni otra
-// clave del prototipo.
+// (`MediaFile`, F7-09a3). Un documento sale (F7-09b3) y, solo PDF, también entra (MEDIA-03).
+// `Object.hasOwn`: ni `constructor` ni otra clave del prototipo.
 const MEDIA: Record<string, ReactNode> = {
   IMAGE: <ImageIcon aria-hidden className="size-3.5" />,
   AUDIO: <AudioLines aria-hidden className="size-3.5" />,

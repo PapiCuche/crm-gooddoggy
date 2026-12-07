@@ -13,7 +13,8 @@ Un texto (ya saneado) que es exactamente una palabra de baja o de alta de la org
 o levanta una baja de palabra, con el mensaje como evidencia, y si cambió algo encola una
 confirmación fija con el nombre del canal: en la transacción del mensaje y solo la primera vez que
 llega. Vale igual en Instagram y Messenger (F7b-05b, ADR-035 §5); en `standby` la baja queda, pero
-no se responde. Una imagen, un audio, un video o un sticker con un id válido
+no se responde. Una imagen, un audio, un video, un sticker o un documento (MEDIA-03; solo se
+mira su id, nunca su nombre ni su pie) con un id válido
 (`media.found`) es un mensaje de su tipo (F7-09a2b; el sticker, `IMAGE`) con la frase fija como
 cuerpo, y su adjunto nace con él en `record_inbound` (un webhook repetido no lo vuelve a crear); sin
 id válido sigue siendo `UNSUPPORTED`.

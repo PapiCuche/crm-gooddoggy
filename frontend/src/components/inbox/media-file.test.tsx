@@ -80,8 +80,8 @@ describe("MediaFile (F7-09a3)", () => {
 
   it.each([
     ["PENDING", "primero tiene que pasar la revisión de seguridad."],
-    ["INFECTED", "El antivirus encontró un virus en este archivo."],
-    ["ERROR", "No se pudo revisar este archivo con el antivirus"],
+    ["INFECTED", "Bloqueado por seguridad: el antivirus encontró un virus en este archivo."],
+    ["ERROR", "Bloqueado por seguridad: no se pudo revisar este archivo con el antivirus"],
     [null, "primero tiene que pasar la revisión de seguridad."],
   ])(
     "DONE con antivirus %s sin `available` lo explica y nunca pide la URL (F7-15)",
@@ -92,6 +92,52 @@ describe("MediaFile (F7-09a3)", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["ENCRYPTED", "Bloqueado por seguridad: es un PDF con contraseña"],
+    [
+      "TYPE_NOT_ALLOWED",
+      "este tipo de archivo no está permitido. De los documentos, solo se reciben PDF.",
+    ],
+    ["TYPE_MISMATCH", "este tipo de archivo no está permitido."],
+    ["TOO_LARGE", "pasa del tamaño permitido (un PDF, hasta 16 MB)"],
+    [null, "No se pudo recibir el archivo."],
+    ["constructor", "No se pudo recibir el archivo."],
+  ])("un PDF FAILED por %s dice por qué y nunca pide la URL (MEDIA-03)", (code, text) => {
+    const pdf = { kind: "DOCUMENT", mime_type: null, size_bytes: null, scan_status: null } as const;
+    const { container } = show(
+      file({ ...pdf, status: "FAILED", failure_code: code as never, available: false }),
+    );
+    expect(container).toHaveTextContent(text);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(container.querySelector(none)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("un motivo de fallo en un estado que no es FAILED no cambia el texto (MEDIA-03)", () => {
+    const { container } = show(
+      file({ status: "DONE", scan_status: "PENDING", failure_code: "ENCRYPTED", available: false }),
+    );
+    expect(container).toHaveTextContent("primero tiene que pasar la revisión de seguridad.");
+  });
+
+  it("un PDF disponible: solo «Descargar» con su tipo y tamaño, nunca en línea (MEDIA-03)", async () => {
+    replies.push(reply(200, { url: SIGNED, expires_at: "2026-11-13T10:00:00Z" }));
+    const pdf = file({ kind: "DOCUMENT", mime_type: "application/pdf", size_bytes: 2_097_152 });
+    const { container } = renderApp(
+      <TenantProvider value={tenant}>
+        <MediaOriginProvider origin="http://localhost:3900">
+          <MediaFile conversationId="c9" attachment={pdf} />
+        </MediaOriginProvider>
+      </TenantProvider>,
+    );
+    expect(container.querySelector(none)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled(); // nada se pide antes de pulsar
+    fireEvent.click(screen.getByRole("button", { name: "Descargar el archivo (PDF · 2 MB)" }));
+    await waitFor(() => expect(opened).toHaveLength(1));
+    expect(String(fetchMock.mock.calls[0]![0])).toMatch(new RegExp(`${ROUTE}$`)); // sin `inline`
+    expect(opened[0]!.rel).toBe("noopener noreferrer");
+  });
 
   it("un veredicto en un estado que no es DONE no cambia el texto del estado", () => {
     const { container } = show(

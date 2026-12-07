@@ -30,6 +30,7 @@ import type { ApiError } from "@/lib/http";
 // MEDIA-01 (D-MEDIA-04): una imagen o un sticker JPEG, PNG o WebP se pinta en la burbuja solo si la
 // CSP admite el almacén (`useMediaOrigin`); si no, sigue «Descargar».
 // MEDIA-02: igual un audio Ogg, M4A, MP3 o AAC se escucha en la burbuja (`MediaAudio`); AMR, no.
+// MEDIA-03: un PDF del cliente nunca se muestra en la burbuja: solo «Descargar» (siempre adjunto).
 const INLINE_KINDS = new Set(["IMAGE", "STICKER"]);
 const INLINE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 // Por montaje: la URL y una sola más tras un error de carga (firma caducada). Un adjunto que cae a
@@ -48,7 +49,15 @@ const UNKNOWN = { icon: <TriangleAlert aria-hidden />, text: "unknown" };
 // F7-15: el veredicto del antivirus de un archivo DONE que no se ofrece (PENDING sigue en `waiting`).
 const SCANS: Record<string, { icon: ReactNode; text: string }> = {
   INFECTED: { icon: <ShieldAlert aria-hidden />, text: "infected" },
-  ERROR: { icon: <TriangleAlert aria-hidden />, text: "scanFailed" },
+  ERROR: { icon: <ShieldAlert aria-hidden />, text: "scanFailed" },
+};
+// MEDIA-03: por qué no se guardó el archivo de un adjunto FAILED (un código cerrado de la API). Un
+// PDF cifrado queda bloqueado por seguridad: el antivirus no lo puede revisar entero.
+const FAILURES: Record<string, { icon: ReactNode; text: string }> = {
+  ENCRYPTED: { icon: <ShieldAlert aria-hidden />, text: "encrypted" },
+  TYPE_NOT_ALLOWED: { icon: <TriangleAlert aria-hidden />, text: "typeNotAllowed" },
+  TYPE_MISMATCH: { icon: <TriangleAlert aria-hidden />, text: "typeNotAllowed" },
+  TOO_LARGE: { icon: <TriangleAlert aria-hidden />, text: "tooLarge" },
 };
 
 // Un enlace que no está en el documento, a otra pestaña sin `opener` ni `Referer` (la URL del CRM no
@@ -86,8 +95,10 @@ export function MediaFile({
   if (!attachment.available) {
     // `Object.hasOwn`: un estado que esta pantalla no conoce (o `constructor`) no llega a `t()`.
     const scan = attachment.status === "DONE" ? (attachment.scan_status ?? "") : "";
+    const failure = attachment.status === "FAILED" ? (attachment.failure_code ?? "") : "";
     const state =
       (Object.hasOwn(SCANS, scan) && SCANS[scan]) ||
+      (Object.hasOwn(FAILURES, failure) && FAILURES[failure]) ||
       (Object.hasOwn(STATES, attachment.status) && STATES[attachment.status]) ||
       UNKNOWN;
     return (

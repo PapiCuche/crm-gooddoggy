@@ -259,7 +259,13 @@ describe("Inbox, lista (F6-03)", () => {
     } as const;
     const at = { edited_at: "2026-11-04T15:31:00Z" };
     const file = { id: "a1", status: "DONE", mime_type: "image/jpeg", size_bytes: 9 } as const;
-    const attachment = { ...file, kind: "IMAGE", scan_status: "CLEAN", available: true } as const;
+    const attachment = {
+      ...file,
+      kind: "IMAGE",
+      scan_status: "CLEAN",
+      available: true,
+      failure_code: null,
+    } as const;
     serve({
       [LIST]: page([rosa]),
       [MESSAGES("1")]: page([
@@ -286,6 +292,7 @@ describe("Inbox, lista (F6-03)", () => {
       mime_type: "image/jpeg",
       size_bytes: 9,
       scan_status: "CLEAN",
+      failure_code: null,
     } as const;
     const media = (id: string, type: string, changes: Partial<Message> = {}) =>
       message(id, { message_type: type, ...changes });

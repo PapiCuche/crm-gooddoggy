@@ -33,7 +33,10 @@ from tests.test_self_context import NOT_FOUND, reply, signed
 __all__ = ["crm", "inbox", "real_stack"]  # los fixtures, para pytest
 pytestmark = pytest.mark.usefixtures("tenant_db")
 DB = psycopg.Connection[Any]
-KINDS = {"IMAGE": "image/jpeg", "STICKER": "image/webp", "AUDIO": "audio/ogg", "VIDEO": "video/mp4"}
+KINDS = {
+    "IMAGE": "image/jpeg", "STICKER": "image/webp", "AUDIO": "audio/ogg", "VIDEO": "video/mp4",
+    "DOCUMENT": "application/pdf",
+}  # fmt: skip
 FILE = (
     "INSERT INTO files (id, organization_id, storage_key, original_name, mime_type, size_bytes, "
     "sha256, purpose, scan_status) VALUES (%s, %s, %s, 'evil.html', %s, 1234, %s, %s, %s)"
@@ -42,7 +45,8 @@ FILE = (
 
 def attach(
     migrator: DB, org: UUID, convo: UUID, status: str = "DONE", kind: str = "IMAGE",
-    mime: str | None = None, purpose: str = "message-media", scan: str = "CLEAN", **over: Any,
+    mime: str | None = None, purpose: str = "message-media", scan: str = "CLEAN",
+    failure: str = "TOO_LARGE", **over: Any,
 ) -> SimpleNamespace:  # fmt: skip
     """Un mensaje entrante (u `over`) con su adjunto, llevado a `status` por las transiciones
     permitidas."""
@@ -54,7 +58,7 @@ def attach(
         [pk, org, message.pk, kind])  # fmt: skip
     if status == "FAILED":
         run("UPDATE message_attachments SET download_status = 'FAILED', "
-            "failure_code = 'TOO_LARGE' WHERE id = %s", [pk])  # fmt: skip
+            "failure_code = %s WHERE id = %s", [failure, pk])  # fmt: skip
     if status in ("DOWNLOADING", "DONE", "EXPIRED"):
         run("UPDATE message_attachments SET download_status = 'DOWNLOADING', attempts = 1, "
             "attempt_id = %s, lease_until = now() + interval '5 minutes' WHERE id = %s",
@@ -106,11 +110,11 @@ def test_the_message_list_shows_kind_state_real_type_and_size_and_nothing_else(
     assert sorted(rows.values(), key=str)[0] is None  # el texto, sin adjunto
     assert rows[str(ready.message)] == {
         "id": str(ready.pk), "kind": "IMAGE", "status": "DONE", "mime_type": "image/jpeg",
-        "size_bytes": 1234, "scan_status": "CLEAN", "available": True,
+        "size_bytes": 1234, "scan_status": "CLEAN", "available": True, "failure_code": None,
     }  # fmt: skip
     assert rows[str(waiting.message)] == {
         "id": str(waiting.pk), "kind": "AUDIO", "status": "PENDING", "mime_type": None,
-        "size_bytes": None, "scan_status": None, "available": False,
+        "size_bytes": None, "scan_status": None, "available": False, "failure_code": None,
     }  # fmt: skip
     assert rows[str(unscanned.message)]["mime_type"] == "video/mp4"
     assert rows[str(unscanned.message)]["available"] is False  # antivirus `PENDING`: no
@@ -121,7 +125,7 @@ def test_the_message_list_shows_kind_state_real_type_and_size_and_nothing_else(
         assert (row["scan_status"], row["available"]) == (verdict, False), verdict
     assert rows[str(smuggled.message)] | {"id": None} == {
         "id": None, "kind": "IMAGE", "status": "DONE", "mime_type": None, "size_bytes": None,
-        "scan_status": None, "available": False,
+        "scan_status": None, "available": False, "failure_code": None,
     }  # fmt: skip  # el archivo de otro propósito ni se describe
     text = response.content.decode()
     for hidden in ("900000000000009", "org/", "evil.html", str(ready.attempt), "quote-pdf"):
@@ -174,7 +178,7 @@ def test_attachments_cost_two_queries_per_page_whatever_their_number(
     ("IMAGE", "image/jpeg", "image.jpg"), ("IMAGE", "image/png", "image.png"),
     ("STICKER", "image/webp", "sticker.webp"), ("AUDIO", "audio/ogg", "audio.ogg"),
     ("AUDIO", "audio/mpeg", "audio.mp3"), ("VIDEO", "video/mp4", "video.mp4"),
-    ("VIDEO", "video/3gpp", "video.3gp"),
+    ("VIDEO", "video/3gpp", "video.3gp"), ("DOCUMENT", "application/pdf", "documento.pdf"),
 ])  # fmt: skip
 def test_the_url_forces_attachment_the_real_type_no_cache_and_a_short_expiry(
     inbox: SimpleNamespace, migrator: DB, blobs: InMemoryStorage, kind: str, mime: str, name: str
@@ -239,11 +243,11 @@ def test_svg_gif_pdf_amr_and_video_are_never_served_inline() -> None:
         "audio/ogg", "audio/mp4", "audio/mpeg", "audio/aac",
     }  # fmt: skip
     assert media.INLINE <= storage.INLINE_TYPES  # el almacén también las sirve en línea
-    for mime in ("audio/amr", "video/mp4", "video/3gpp"):  # en el mapa, pero siempre adjunto
+    for mime in ("audio/amr", "video/mp4", "video/3gpp", "application/pdf"):  # siempre adjunto
         assert mime in EXTENSIONS and mime not in media.INLINE, mime
         header = storage.disposition_header("x", "inline", mime)
         assert header.startswith("attachment;"), mime  # tampoco el almacén lo deja pasar
-    for mime in ("image/svg+xml", "text/html", "image/gif", "application/pdf"):
+    for mime in ("image/svg+xml", "text/html", "image/gif"):
         assert mime not in media.INLINE and mime not in EXTENSIONS, mime  # ni llega a la ruta
     header = storage.disposition_header("image.svg", "inline", "image/svg+xml")
     assert header.startswith("attachment;")  # y el almacén lo vuelve a forzar
@@ -294,6 +298,12 @@ def test_every_other_case_is_the_same_404_and_the_permission_comes_first(
     for scan in ("PENDING", "INFECTED", "ERROR"):  # MEDIA-02: un audio sin CLEAN, igual
         made = attach(migrator, a, mine, kind="AUDIO", scan=scan)
         cases[f"audio antivirus {scan}"] = url_of(mine, made.pk)
+    for scan in ("PENDING", "INFECTED", "ERROR"):  # MEDIA-03: un PDF sin CLEAN, igual
+        made = attach(migrator, a, mine, kind="DOCUMENT", scan=scan, message_type="DOCUMENT")
+        cases[f"PDF antivirus {scan}"] = url_of(mine, made.pk)
+    for code in ("ENCRYPTED", "TYPE_NOT_ALLOWED", "TOO_LARGE"):
+        made = attach(migrator, a, mine, "FAILED", "DOCUMENT", failure=code)
+        cases[f"PDF {code}"] = url_of(mine, made.pk)
     audio = attach(migrator, a, inbox.convs["sam"], kind="AUDIO")
     cases["audio de otra conversación"] = url_of(mine, audio.pk)
     amr = attach(migrator, a, inbox.convs["sam"], kind="AUDIO", mime="audio/amr")
@@ -351,3 +361,41 @@ def test_a_real_s3_signature_carries_only_the_forced_headers_and_the_expiry(
         "X-Amz-SignedHeaders", "X-Amz-Signature", "response-content-type",
         "response-content-disposition", "response-cache-control",
     }  # fmt: skip
+
+
+# ---- MEDIA-03: el PDF que manda el cliente ----
+
+
+def test_a_received_pdf_is_always_an_attachment_named_documento_pdf(
+    inbox: SimpleNamespace, migrator: DB, blobs: InMemoryStorage
+) -> None:
+    convo = inbox.convs["ana"]
+    made = attach(migrator, inbox.a, convo, kind="DOCUMENT", message_type="DOCUMENT")
+    for asked in ("", "?disposition=inline", "?disposition=attachment"):
+        response = signed(inbox.ana).get(url_of(convo, made.pk) + asked)
+        assert response.status_code == 200, asked
+        query = parse_qs(urlsplit(response.json()["url"]).query)
+        assert query["type"] == ["application/pdf"] and query["expires"] == ["60"], asked
+        assert query["disposition"] == [
+            "attachment; filename=\"documento.pdf\"; filename*=UTF-8''documento.pdf"
+        ], asked  # nunca `inline` ni el nombre del archivo guardado (`evil.html`)
+        assert "evil" not in response.content.decode(), asked
+
+
+def test_the_list_says_why_a_file_failed_only_for_reasons_of_the_file(
+    inbox: SimpleNamespace, migrator: DB
+) -> None:
+    convo = inbox.convs["ana"]
+    made = {
+        code: attach(migrator, inbox.a, convo, "FAILED", "DOCUMENT", failure=code)
+        for code in ("ENCRYPTED", "TYPE_NOT_ALLOWED", "TYPE_MISMATCH", "TOO_LARGE",
+                     "TOKEN_INVALID", "CHANNEL_UNAVAILABLE", "UNAVAILABLE")
+    }  # fmt: skip
+    shown = signed(inbox.ana).get(f"{BASE}{convo}/messages/").json()["results"]
+    rows = {r["id"]: r["attachment"] for r in shown}
+    for code, row in made.items():
+        wanted = code if code in ("ENCRYPTED", "TYPE_NOT_ALLOWED", "TYPE_MISMATCH",
+                                  "TOO_LARGE") else None  # fmt: skip
+        found = rows[str(row.message)]
+        assert (found["kind"], found["status"], found["available"]) == ("DOCUMENT", "FAILED", False)
+        assert found["failure_code"] == wanted, code

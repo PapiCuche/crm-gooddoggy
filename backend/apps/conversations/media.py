@@ -6,9 +6,10 @@ Un intento: **reclamar** en una transacción (tope por organización, cuenta `CO
 credencial viva, `attempt_id` nuevo, plazo de 300 s; la espera y el plazo con el reloj de la
 base, que también los hace cumplir, `0022`), preguntar el id a la Graph API y bajar el binario
 **fuera** de toda transacción (presupuesto de 120 s; la URL no se guarda), mirar el tipo real por
-magic bytes, guardar el blob con la clave del intento y **cerrar** solo si el reclamo sigue siendo
-suyo. Lo que declara Meta (tipo, tamaño, nombre, `sha256`) no se guarda. Registros: ids, códigos
-y la clase de un error; nunca la URL, el token ni el texto de un error."""
+magic bytes (MEDIA-03: un documento, solo PDF y nunca cifrado), guardar el blob con la clave del
+intento y **cerrar** solo si el reclamo sigue siendo suyo. Lo que declara Meta (tipo, tamaño,
+nombre, pie, `sha256`) no se guarda. Registros: ids, códigos y la clase de un error; nunca la URL,
+el token ni el texto de un error."""
 
 import datetime as dt
 import hashlib
@@ -43,10 +44,29 @@ from core.tenancy.context import TenantContext, current
 from core.tenancy.scope import require_scope, tenant_scope
 
 logger = get_logger(__name__)
-KINDS = {"image": "IMAGE", "audio": "AUDIO", "video": "VIDEO", "sticker": "STICKER"}
+KINDS = {
+    "image": "IMAGE", "audio": "AUDIO", "video": "VIDEO", "sticker": "STICKER",
+    "document": "DOCUMENT",
+}  # fmt: skip
 # El `message_type` del mensaje de cada clase: un sticker es una imagen (su adjunto dice cuál).
-TYPES = {"IMAGE": "IMAGE", "STICKER": "IMAGE", "AUDIO": "AUDIO", "VIDEO": "VIDEO"}
-CAPS = {"IMAGE": 5 << 20, "STICKER": 1 << 20, "AUDIO": 16 << 20, "VIDEO": 16 << 20}  # a confirmar
+TYPES = {"IMAGE": "IMAGE", "STICKER": "IMAGE", "AUDIO": "AUDIO", "VIDEO": "VIDEO",
+         "DOCUMENT": "DOCUMENT"}  # fmt: skip
+# MEDIA-03 (D-MEDIA-05): un documento, solo PDF y hasta 16 MB, por debajo de `StreamMaxLength 32M`
+# de clamd (`scan.CAP` es el mayor de estos topes).
+CAPS = {
+    "IMAGE": 5 << 20, "STICKER": 1 << 20, "AUDIO": 16 << 20, "VIDEO": 16 << 20,
+    "DOCUMENT": 16 << 20,
+}  # fmt: skip
+PDF = re.compile(rb"%PDF-[12]\.[0-9]")  # la cabecera, al principio y con su versión
+# C2 de la revisión de MEDIA-03: el antivirus no revisa entero un PDF cifrado, así que no se guarda.
+# La clave `/Encrypt` del tráiler o del diccionario de un flujo de referencias va siempre en claro;
+# se busca en todo el archivo y también escrita con `#xx` (el mismo nombre para un lector de PDF).
+# Si aparece en otro sitio (un texto sin comprimir), el PDF también se rechaza: ante la duda, no.
+ENCRYPT = re.compile(
+    b"/"
+    + b"".join(b"(?:%s|#(?i:%02x))" % (bytes([c]), c) for c in b"Encrypt")
+    + rb"(?=[\x00\t\n\x0c\r ()<>\[\]{}/%]|\Z)"
+)
 MAX_ATTEMPTS = 5
 # Segundos de espera tras el intento 1, 2, 3 y 4. Ninguna pasa de `MAX_COUNTDOWN`: la tarea vuelve
 # una sola vez, a su hora, y nunca a medio esperar (que `EARLY` tomaría por un duplicado).
@@ -75,7 +95,7 @@ FTYP = {  # la marca principal de una caja `ftyp`, por clase
 EXTENSIONS = {
     "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "audio/ogg": "ogg",
     "audio/amr": "amr", "audio/aac": "aac", "audio/mpeg": "mp3", "audio/mp4": "m4a",
-    "video/mp4": "mp4", "video/3gpp": "3gp",
+    "video/mp4": "mp4", "video/3gpp": "3gp", "application/pdf": "pdf",
 }  # fmt: skip
 
 
@@ -96,13 +116,19 @@ class Claim:
 
 
 def found(kind: Any, payload: dict[str, Any]) -> tuple[str, str] | None:
-    """La clase y el id del medio de un mensaje de Meta, o `None` si no es imagen, audio, video ni
-    sticker (un documento aún no: sin antivirus) o su id no es de solo dígitos (va en la URL)."""
+    """La clase y el id del medio de un mensaje de Meta, o `None` si no es imagen, audio, video,
+    sticker ni documento o su id no es de solo dígitos (va en la URL). Del documento solo se mira
+    el id: su nombre, su pie y su tipo declarado nunca se leen (MEDIA-03)."""
     media = payload.get(kind) if isinstance(kind, str) and kind in KINDS else None
     media_id = media.get("id") if isinstance(media, dict) else None
     if not isinstance(media_id, str) or not re.fullmatch(META_ID, media_id):
         return None
     return KINDS[str(kind)], media_id
+
+
+def generated(kind: str, mime: str) -> str:
+    """El nombre de un medio recibido: uno fijo por clase, nunca el que manda el cliente."""
+    return f"{'documento' if kind == 'DOCUMENT' else kind.lower()}.{EXTENSIONS[mime]}"
 
 
 def attach(ctx: TenantContext, message: Message, kind: str, media_id: str) -> None:
@@ -247,6 +273,8 @@ def sniff(blob: IO[bytes]) -> tuple[str, str] | None:
         return "AUDIO", "audio/ogg"
     if head[:6] == b"#!AMR\n":
         return "AUDIO", "audio/amr"
+    if PDF.match(head):
+        return "DOCUMENT", "application/pdf"
     if head[4:8] == b"ftyp" and int.from_bytes(head[:4], "big") >= 16:
         return FTYP.get(head[8:12])
     if head[:3] == b"ID3" and len(head) >= 10:
@@ -256,6 +284,18 @@ def sniff(blob: IO[bytes]) -> tuple[str, str] | None:
         blob.seek(10 + size + (10 if head[5] & 0x10 else 0))
         return _frame(blob.read(4), True)
     return _frame(head[:4], False)
+
+
+def encrypted(blob: IO[bytes]) -> bool:
+    """¿Lleva el PDF la clave `/Encrypt`? Por trozos, con un solape mayor que la clave."""
+    blob.seek(0)
+    tail = b""
+    while chunk := blob.read(1 << 20):
+        window = tail + chunk
+        if ENCRYPT.search(window):
+            return True
+        tail = window[-32:]
+    return False
 
 
 class Sink:
@@ -388,8 +428,8 @@ def store(ctx: TenantContext, got: Claim, sink: Sink, mime: str) -> tuple[str, i
             alias = require_scope(ctx)
             if _mine(alias, got) is not None:
                 File.objects.using(alias).create(
-                    id=got.attempt_id, storage_key=key, original_name=f"{got.kind.lower()}."
-                    f"{EXTENSIONS[mime]}", mime_type=mime, size_bytes=sink.size,
+                    id=got.attempt_id, storage_key=key, original_name=generated(got.kind, mime),
+                    mime_type=mime, size_bytes=sink.size,
                     sha256=sink.digest.hexdigest(), purpose="message-media",
                     scan_status="PENDING",
                 )  # fmt: skip
@@ -440,6 +480,8 @@ def fetch(organization_id: UUID, attachment_id: UUID) -> tuple[str, int | None]:
         found = sniff(sink.file)
         if found is None or found[0] != got.kind:
             raise Stop("TYPE_NOT_ALLOWED" if found is None else "TYPE_MISMATCH")
+        if found[0] == "DOCUMENT" and encrypted(sink.file):
+            raise Stop("ENCRYPTED")  # sin blob: el antivirus no lo revisaría entero
         if time.monotonic() - started > LEASE.total_seconds() - STORE_RESERVE:
             raise Stop(RETRY)  # sin tiempo para guardar antes de que otro pueda reclamarlo
         return store(ctx, got, sink, found[1])
