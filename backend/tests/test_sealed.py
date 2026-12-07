@@ -3,6 +3,7 @@ Sin base de datos."""
 
 import base64
 import hashlib
+import hmac
 import importlib
 import logging
 import os
@@ -123,9 +124,33 @@ def test_without_keys_nothing_is_sealed_or_opened(settings: Any) -> None:
         lambda: stale(box),
         lambda: sealed.has_key(1),
         sealed.current,
+        lambda: sealed.digest("ingress.wa_contact", PLAIN),
     ):
         with pytest.raises(ImproperlyConfigured, match=VAR):
             call()
+
+
+def test_a_digest_is_an_hmac_under_its_own_purpose_key_from_the_current_master(
+    settings: Any,
+) -> None:
+    """F7-13d4: recalculado aparte (si cambia, cambian las claves de la ingesta); otro dominio que
+    el cifrado, otro propósito u otra clave maestra dan otro resumen; sin clave no se comprueba."""
+    data = "BSUID.ñ".encode()
+    info = b"good-doggy-crm/digest/v1/ingress.wa_contact"
+    settings.SECRETS_KEKS = {1: OLD, 2: NEW}
+    mine = sealed.digest("ingress.wa_contact", data)
+    key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info).derive(NEW)
+    assert mine == hmac.new(key, data, hashlib.sha256).hexdigest()[:32]
+    assert mine != hashlib.sha256(data).hexdigest()[:32]
+    sealing = HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+                   info=b"good-doggy-crm/sealed/v1/ingress.wa_contact").derive(NEW)  # fmt: skip
+    assert mine != hmac.new(sealing, data, hashlib.sha256).hexdigest()[:32]
+    assert mine != sealed.digest("ingress.wa_other", data)
+    settings.SECRETS_KEKS = {1: OLD}
+    assert mine != sealed.digest("ingress.wa_contact", data)  # rota con la clave maestra
+    with pytest.raises(ValueError, match="purpose") as error:
+        sealed.digest("Mal Propósito", data)
+    assert "Mal" not in str(error.value)
 
 
 def test_it_refuses_what_is_not_a_purpose_an_owner_or_a_secret_without_echoing_it(
