@@ -9,7 +9,7 @@ import type { ConversationAttachmentUrlDisposition } from "./conversationAttachm
 
 export type ConversationAttachmentUrlParams = {
   /**
-   * `inline` solo cambia algo para una imagen JPEG, PNG o WebP (el chat la muestra); cualquier otro tipo sale como adjunto.
+   * `inline` solo cambia algo para una imagen JPEG, PNG o WebP o un audio Ogg, M4A, MP3 o AAC (el chat los muestra); cualquier otro tipo, AMR incluido, sale como adjunto.
    */
   disposition?: ConversationAttachmentUrlDisposition;
 };

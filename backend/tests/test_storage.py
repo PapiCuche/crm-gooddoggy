@@ -54,6 +54,9 @@ def test_content_disposition_is_safe() -> None:
     assert h == "inline; filename=\"..foto .png\"; filename*=UTF-8''..%2F%22foto%20%C3%B1%22.png"
     for content_type in ("text/html", "image/svg+xml", "application/octet-stream"):  # activo
         assert disposition_header("x", "inline", content_type).startswith("attachment;")
+    for content_type in ("audio/ogg", "audio/mp4", "audio/mpeg", "audio/aac"):  # MEDIA-02; AMR no
+        assert disposition_header("x", "inline", content_type).startswith("inline;")
+    assert disposition_header("x", "inline", "audio/amr").startswith("attachment;")
 
 
 def test_storage_backend_comes_from_settings() -> None:

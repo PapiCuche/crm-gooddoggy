@@ -2409,7 +2409,16 @@
       "image": "Imagen del cliente",
       "enlarge": "Ver la imagen del cliente en grande",
       "loadingImage": "Cargando la imagen…",
-      "close": "Cerrar"
+      "close": "Cerrar",
+      "audioPlay": "Reproducir el audio",
+      "audioPlayFor": "Reproducir el audio, {total}",
+      "audioPause": "Pausar el audio",
+      "audioPosition": "Posición del audio",
+      "audioAt": "{time} de {total}",
+      "audioSpeed": "Velocidad {rate}",
+      "audioMore": "Más opciones del audio",
+      "audioFailed": "No se pudo reproducir. Descárgalo.",
+      "audioUnsupported": "Tu navegador no reproduce este audio. Descárgalo."
     },
     "filters": {
       "landmark": "Filtros de conversaciones",

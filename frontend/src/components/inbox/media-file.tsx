@@ -13,6 +13,7 @@ import {
 } from "react";
 
 import { useTenant } from "@/components/app-shell/tenant-context";
+import { AUDIO_TYPES, MediaAudio } from "@/components/inbox/media-audio";
 import { useMediaOrigin } from "@/components/inbox/media-origin";
 import { Button } from "@/components/ui/button";
 import { conversationAttachmentUrl } from "@/lib/api/client";
@@ -28,6 +29,7 @@ import type { ApiError } from "@/lib/http";
 // `attachment`, el CRM y el borrador no se pierden.
 // MEDIA-01 (D-MEDIA-04): una imagen o un sticker JPEG, PNG o WebP se pinta en la burbuja solo si la
 // CSP admite el almacén (`useMediaOrigin`); si no, sigue «Descargar».
+// MEDIA-02: igual un audio Ogg, M4A, MP3 o AAC se escucha en la burbuja (`MediaAudio`); AMR, no.
 const INLINE_KINDS = new Set(["IMAGE", "STICKER"]);
 const INLINE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 // Por montaje: la URL y una sola más tras un error de carga (firma caducada). Un adjunto que cae a
@@ -100,10 +102,13 @@ export function MediaFile({
     INLINE_KINDS.has(attachment.kind) &&
     INLINE_TYPES.has(attachment.mime_type ?? "") &&
     !GAVE_UP.has(attachment.id);
+  const download = <MediaDownload conversationId={conversationId} attachment={attachment} />;
+  if (origin !== null && attachment.kind === "AUDIO" && AUDIO_TYPES.has(attachment.mime_type ?? ""))
+    return <MediaAudio {...{ conversationId, attachment, origin, download }} />;
   return inline ? (
     <MediaImage conversationId={conversationId} attachment={attachment} origin={origin} />
   ) : (
-    <MediaDownload conversationId={conversationId} attachment={attachment} />
+    download
   );
 }
 

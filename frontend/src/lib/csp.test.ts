@@ -113,12 +113,15 @@ describe("storageOrigin (MEDIA-01)", () => {
     expect(buildCsp("abc")).toBe(TODAY);
   });
 
-  it("con origen, solo img-src gana exactamente ese origen", () => {
+  it("con origen, solo img-src y media-src (MEDIA-02) ganan exactamente ese origen", () => {
     const origin = storageOrigin("https://media.example.net/crm");
     const policy = directives(buildCsp("abc", false, origin));
     expect(policy["img-src"]).toEqual(["'self'", "blob:", "data:", "https://media.example.net"]);
-    const others = Object.entries(policy).filter(([name]) => name !== "img-src");
-    expect(others).toEqual(Object.entries(directives(TODAY)).filter(([n]) => n !== "img-src"));
+    expect(policy["media-src"]).toEqual(["'self'", "https://media.example.net"]); // ni blob:
+    const changed = new Set(["img-src", "media-src"]);
+    const others = Object.entries(policy).filter(([name]) => !changed.has(name));
+    expect(others).toEqual(Object.entries(directives(TODAY)).filter(([n]) => !changed.has(n)));
+    expect(directives(TODAY)["media-src"]).toBeUndefined(); // sin origen: hereda default-src
   });
 });
 

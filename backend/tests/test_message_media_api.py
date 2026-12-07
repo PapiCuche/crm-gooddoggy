@@ -199,13 +199,16 @@ def test_the_url_forces_attachment_the_real_type_no_cache_and_a_short_expiry(
 
 @pytest.mark.parametrize(("kind", "mime", "inline"), [
     ("IMAGE", "image/jpeg", True), ("IMAGE", "image/png", True), ("STICKER", "image/webp", True),
-    ("AUDIO", "audio/amr", False), ("AUDIO", "audio/ogg", False), ("VIDEO", "video/mp4", False),
+    ("AUDIO", "audio/ogg", True), ("AUDIO", "audio/mp4", True), ("AUDIO", "audio/mpeg", True),
+    ("AUDIO", "audio/aac", True), ("AUDIO", "audio/amr", False), ("VIDEO", "video/mp4", False),
+    ("VIDEO", "video/3gpp", False),
 ])  # fmt: skip
-def test_inline_is_only_for_jpeg_png_and_webp_and_changes_nothing_else(
+def test_inline_is_only_for_images_and_playable_audio_and_changes_nothing_else(
     inbox: SimpleNamespace, migrator: DB, blobs: InMemoryStorage, kind: str, mime: str,
     inline: bool,
 ) -> None:  # fmt: skip
-    """MEDIA-01: `?disposition=inline` pinta una imagen; otro tipo sigue `attachment` sin avisar."""
+    """MEDIA-01/02: `?disposition=inline` pinta una imagen o reproduce un audio (AMR no: ningún
+    navegador); otro tipo sigue `attachment` sin avisar."""
     convo = inbox.convs["ana"]
     made = attach(migrator, inbox.a, convo, kind=kind, mime=mime)
     asked: list[str] = []
@@ -230,8 +233,16 @@ def test_inline_is_only_for_jpeg_png_and_webp_and_changes_nothing_else(
     assert parse_qs(urlsplit(plain.json()["url"]).query)["disposition"][0].startswith("attach")
 
 
-def test_svg_gif_and_pdf_are_never_served_inline() -> None:
-    assert media.INLINE == {"image/jpeg", "image/png", "image/webp"}
+def test_svg_gif_pdf_amr_and_video_are_never_served_inline() -> None:
+    assert media.INLINE == {
+        "image/jpeg", "image/png", "image/webp",
+        "audio/ogg", "audio/mp4", "audio/mpeg", "audio/aac",
+    }  # fmt: skip
+    assert media.INLINE <= storage.INLINE_TYPES  # el almacén también las sirve en línea
+    for mime in ("audio/amr", "video/mp4", "video/3gpp"):  # en el mapa, pero siempre adjunto
+        assert mime in EXTENSIONS and mime not in media.INLINE, mime
+        header = storage.disposition_header("x", "inline", mime)
+        assert header.startswith("attachment;"), mime  # tampoco el almacén lo deja pasar
     for mime in ("image/svg+xml", "text/html", "image/gif", "application/pdf"):
         assert mime not in media.INLINE and mime not in EXTENSIONS, mime  # ni llega a la ruta
     header = storage.disposition_header("image.svg", "inline", "image/svg+xml")
@@ -280,10 +291,17 @@ def test_every_other_case_is_the_same_404_and_the_permission_comes_first(
     for case, made in not_inbound(migrator, inbox, mine).items():
         cases[case] = url_of(mine, made.pk)
     cases["SVG"] = url_of(mine, attach(migrator, a, mine, mime="image/svg+xml").pk)
+    for scan in ("PENDING", "INFECTED", "ERROR"):  # MEDIA-02: un audio sin CLEAN, igual
+        made = attach(migrator, a, mine, kind="AUDIO", scan=scan)
+        cases[f"audio antivirus {scan}"] = url_of(mine, made.pk)
+    audio = attach(migrator, a, inbox.convs["sam"], kind="AUDIO")
+    cases["audio de otra conversación"] = url_of(mine, audio.pk)
+    amr = attach(migrator, a, inbox.convs["sam"], kind="AUDIO", mime="audio/amr")
+    cases["AMR fuera del alcance"] = url_of(inbox.convs["sam"], amr.pk)
     for case, url in cases.items():
         assert reply(vera.get(url)) == NOT_FOUND, case
         assert reply(vera.get(url + "?disposition=inline")) == NOT_FOUND, case  # MEDIA-01
-        if case not in ("fuera del alcance", "de otra conversación"):
+        if case not in ("fuera del alcance", "de otra conversación", "AMR fuera del alcance"):
             assert reply(ana.get(url)) == NOT_FOUND, case  # ni con todo el alcance
     assert reply(signed(inbox.bea).get(url_of(mine, ok.pk))) == DENIED  # sin el permiso: 403
     assert reply(signed(inbox.bea).get(url_of(mine, uuid4()))) == DENIED  # sin mirar nada
