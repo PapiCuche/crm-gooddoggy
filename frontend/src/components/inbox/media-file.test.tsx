@@ -278,7 +278,7 @@ describe("MediaFile en línea (MEDIA-01)", () => {
 
   it.each([
     ["sin el origen del almacén", null, {}],
-    ["un audio", STORE, { kind: "AUDIO", mime_type: "audio/ogg" }],
+    ["un audio AMR", STORE, { kind: "AUDIO", mime_type: "audio/amr" }],
     ["un video aunque diga imagen", STORE, { kind: "VIDEO", mime_type: "image/jpeg" }],
     ["un GIF", STORE, { mime_type: "image/gif" }],
     ["un SVG", STORE, { mime_type: "image/svg+xml" }],

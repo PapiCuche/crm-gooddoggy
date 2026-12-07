@@ -8508,7 +8508,7 @@ export const getConversationAttachmentUrlUrl = (
 };
 
 /**
- * Una URL firmada de corta vida (60 s) para el medio de un mensaje: como adjunto, o en línea si se pide y es una imagen JPEG, PNG o WebP, con el tipo real del archivo y sin caché. Pide `conversations.view` sobre la conversación y `contacts.view` sobre su contacto. Solo un adjunto `DONE` cuyo archivo pasó el antivirus. 404 en cualquier otro caso: no existe, es de otra organización o conversación, queda fuera del alcance o no se puede servir.
+ * Una URL firmada de corta vida (60 s) para el medio de un mensaje: como adjunto, o en línea si se pide y es una imagen JPEG, PNG o WebP o un audio Ogg, M4A, MP3 o AAC, con el tipo real del archivo y sin caché. Pide `conversations.view` sobre la conversación y `contacts.view` sobre su contacto. Solo un adjunto `DONE` cuyo archivo pasó el antivirus. 404 en cualquier otro caso: no existe, es de otra organización o conversación, queda fuera del alcance o no se puede servir.
  */
 export const conversationAttachmentUrl = async (
   orgSlug: string,

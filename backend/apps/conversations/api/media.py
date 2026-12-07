@@ -9,7 +9,8 @@ haría esperar a quien está fuera del alcance detrás de otro, y eso ya es una 
 
 La URL dura `EXPIRES` segundos, con un nombre generado, el tipo del mapa y `private, no-store`
 firmados; la respuesta no se guarda en caché y nunca se registra. `attachment` salvo que se pida
-`?disposition=inline` (MEDIA-01) para una imagen de `INLINE` (JPEG, PNG, WebP): el chat la pinta.
+`?disposition=inline` (MEDIA-01) para un tipo de `INLINE`: una imagen JPEG, PNG o WebP que el chat
+pinta, o un audio Ogg, M4A, MP3 o AAC que el chat reproduce (MEDIA-02; AMR no: ningún navegador).
 Otro tipo sigue `attachment` sin avisar; un valor desconocido es 400 antes de mirar nada (no revela
 si existe).
 
@@ -68,8 +69,11 @@ REFUSED = {
     "MEDIA_SCAN_UNAVAILABLE": (503, "El antivirus no respondió: no se envió nada. Reinténtalo."),
 }
 FORM = "Un formulario multipart/form-data con un solo archivo, en `file`."
-# MEDIA-01: lo único que el almacén sirve `inline` a un `<img>`; SVG, GIF, PDF y el resto, nunca.
-INLINE = frozenset({"image/jpeg", "image/png", "image/webp"}) & storage.INLINE_TYPES
+# MEDIA-01/02: lo único que se pide `inline` (`<img>`, `<audio>`), dentro de `storage.INLINE_TYPES`
+# (el almacén lo vuelve a exigir); SVG, GIF, PDF, AMR, video y el resto, nunca.
+INLINE = frozenset({
+    "image/jpeg", "image/png", "image/webp", "audio/ogg", "audio/mp4", "audio/mpeg", "audio/aac",
+})  # fmt: skip
 
 
 class MessageAttachmentUrlSerializer(serializers.Serializer[Any]):
@@ -95,13 +99,15 @@ class AttachmentUrlQuerySerializer(serializers.Serializer[Any]):
                 str,
                 enum=["attachment", "inline"],
                 default="attachment",
-                description="`inline` solo cambia algo para una imagen JPEG, PNG o WebP (el chat "
-                "la muestra); cualquier otro tipo sale como adjunto.",
+                description="`inline` solo cambia algo para una imagen JPEG, PNG o WebP o un audio "
+                "Ogg, M4A, MP3 o AAC (el chat los muestra); cualquier otro tipo, AMR incluido, "
+                "sale como adjunto.",
             ),
         ],
         responses={200: MessageAttachmentUrlSerializer, **errors(400, 401, 403, 404)},
         description="Una URL firmada de corta vida (60 s) para el medio de un mensaje: como "
-        "adjunto, o en línea si se pide y es una imagen JPEG, PNG o WebP, con el tipo real del "
+        "adjunto, o en línea si se pide y es una imagen JPEG, PNG o WebP o un audio Ogg, M4A, "
+        "MP3 o AAC, con el tipo real del "
         "archivo y sin caché. Pide "
         "`conversations.view` sobre la conversación y `contacts.view` sobre su contacto. Solo "
         "un adjunto `DONE` cuyo archivo pasó el antivirus. 404 en cualquier otro caso: no "
