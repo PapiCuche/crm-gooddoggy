@@ -38,10 +38,15 @@ guardar: Meta prohíbe guardar esa media.
 
 La coexistencia con la app WhatsApp Business (F7-13f, ADR-032 §3): un ítem por eco
 (`wa:echo:<id>`), por trozo de historial (`wa:history:<número>:<fase>:<orden>:<resumen>`, o
-`…:declined:<entry.time>`), por contacto y acción (`wa:contact:<número>:<resumen del BSUID>:
-<acción>:<hora>`) y por evento de cuenta (`account`, con el WABA de `waba_info`:
+`…:declined:<entry.time>`), por contacto y acción (`wa:contact:<número>:<resumen con clave del
+BSUID>:<acción>:<hora>`) y por evento de cuenta (`account`, con el WABA de `waba_info`:
 `wa:account_update:<WABA>:<entry.time>:<resumen>`). Sin `entry.time` válido, la hora de recepción
-en segundos (F7-13d3). Los demás `account_update` siguen como `other`, con su clave de siempre.
+en segundos (F7-13d3). Los demás `account_update` siguen como `other`.
+
+El resumen del BSUID y el de un cambio `other` de WhatsApp son un HMAC con una clave del servidor
+(`core.sealed.digest`, F7-13d4): un `sha256` sin clave se podía comprobar contra un BSUID o un
+teléfono conocidos (ADR-032 §10). La `0085` evita que un contacto ya guardado con la clave anterior
+(`sha256`) se guarde otra vez con la nueva.
 """
 
 import hashlib
@@ -61,6 +66,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 from apps.conversations import ingest_alerts, ingress
 from apps.conversations.models import EXTERNAL_ID, HIST, META_ID
+from core import sealed
 from core.observability.logging import get_logger
 
 logger = get_logger(__name__)
@@ -278,8 +284,8 @@ def _chunk(waba: str, number: str, chunk: dict[str, Any], at: Any) -> Item:
 def _contact(waba: str, number: str, row: dict[str, Any], at: Any) -> Item:
     """Un contacto de la libreta y su acción, minimizado antes de guardarlo (F7-13d5, D-COEX-03):
     solo el teléfono y el usuario; nombres y alias nunca llegan a la base ni a un registro. El
-    BSUID va resumido en la clave: es un dato personal y la clave sale en el listado de la ingesta
-    (ADR-032 §10)."""
+    BSUID va resumido con clave (HMAC, F7-13d4) en la clave: es un dato personal y la clave sale en
+    el listado de la ingesta (ADR-032 §10)."""
     person, meta, action = row.get("contact"), row.get("metadata"), row.get("action")
     user = person.get("user_id") if isinstance(person, dict) else None
     when = meta.get("timestamp") if isinstance(meta, dict) else None
@@ -287,7 +293,7 @@ def _contact(waba: str, number: str, row: dict[str, Any], at: Any) -> Item:
         raise Invalid("contact")
     if not isinstance(user, str) or not user or not re.fullmatch(r"[0-9]{1,12}", str(when)):
         raise Invalid("contact")
-    who = hashlib.sha256(user.encode("utf-8", "surrogatepass")).hexdigest()[:32]
+    who = sealed.digest("ingress.wa_contact", user.encode("utf-8", "surrogatepass"))
     key = f"wa:contact:{number}:{who}:{action}:{when}"  # por número (ADR-040)
     assert isinstance(person, dict)  # noqa: S101 — con `user_id` de texto, es un objeto
     kept = {k: person[k] for k in ("phone_number", "user_id") if k in person}
@@ -332,7 +338,8 @@ def _change(waba: str, change: Any, rejected: list[str], at: Any = None) -> list
             parent = _parent(waba, value)  # el WABA y la hora en la clave: sin ellos, el mismo
             key = f"wa:{field}:{parent}:{_at(at)}:{digest[:32]}"  # evento de otro WABA se perdía
             return [Item("account", key, parent, None, change)]
-        return [Item("other", f"wa:{field}:{digest[:32]}", waba, None, change)]
+        keyed = sealed.digest("ingress.wa_other", json.dumps(change, sort_keys=True).encode())
+        return [Item("other", f"wa:{field}:{keyed}", waba, None, change)]  # F7-13d4
     metadata = value.get("metadata")
     number = metadata.get("phone_number_id") if isinstance(metadata, dict) else None
     if not isinstance(number, str) or not ID.fullmatch(number):
