@@ -57,7 +57,7 @@ DISCOVER = (
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("conversations", "0087_validate_history_queue_and_guards"),
+        ("conversations", "0088_coexistence_keyed_digests"),
     ]
 
     operations = [

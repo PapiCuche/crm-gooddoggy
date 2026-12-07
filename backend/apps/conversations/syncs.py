@@ -12,7 +12,7 @@ sin datos al cabo de `META_COEX_SYNC_WAIT_DAYS`, o una importación que Meta dej
 `META_COEX_SYNC_RUN_DAYS` desde la petición, se cierra (`EXPIRED`, `close_stale`; F7-13d6, #1364):
 así deja de abrir la puerta de los procesadores de #746 y #747. La cierran la comprobación de salud
 y, para toda cuenta viva en coexistencia, la pasada propia (`sweep`). La base guarda las
-transiciones (migraciones `0082` y `0088`); quién es Owner, los ajustes, los plazos y la llamada
+transiciones (migraciones `0082` y `0089`); quién es Owner, los ajustes, los plazos y la llamada
 única son de la aplicación. Ni el token ni nada personal llega a registros, auditoría u outbox.
 """
 

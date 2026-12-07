@@ -2,11 +2,15 @@
 
 Para lo que no admite un hash: el secreto TOTP de una cuenta, la credencial de un proveedor.
 AES-256-GCM con una clave derivada, por propósito, de la clave maestra vigente (`SECRETS_KEKS`).
-Lo cifrado queda atado a su propósito y a su dueño: copiado a otra fila, no se abre.
+Lo cifrado queda atado a su propósito y a su dueño: copiado a otra fila, no se abre. `digest` da,
+con otra derivación de la misma clave maestra, un resumen con clave (HMAC) de un dato que no debe
+poder comprobarse sin ella (el BSUID en la clave de la ingesta, F7-13d4).
 
 Nada de aquí registra ni devuelve en un error la clave, el texto en claro ni el cifrado.
 """
 
+import hashlib
+import hmac
 import os
 import re
 
@@ -22,6 +26,7 @@ PURPOSE = re.compile(r"[a-z][a-z0-9_.]{0,31}")  # una constante del código: `mf
 OWNER_MAX = 200
 PLAINTEXT_MAX = 4096  # bytes: aquí caben secretos, no documentos
 _INFO = b"good-doggy-crm/sealed/v1/"
+_DIGEST = b"good-doggy-crm/digest/v1/"  # otro dominio: ninguna clave de cifrado sirve de HMAC
 _HEAD, _NONCE, _TAG = 3, 12, 16  # formato y versión de la clave; nonce; etiqueta de GCM
 
 
@@ -49,6 +54,18 @@ def _cipher(version: int, purpose: str) -> AESGCM:
         raise SealError
     info = _INFO + purpose.encode()
     return AESGCM(HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info).derive(master))
+
+
+def digest(purpose: str, data: bytes) -> str:
+    """HMAC-SHA256 de `data` con la clave de ese propósito, derivada de la clave maestra vigente
+    (HKDF-SHA256, como `_cipher` pero en otro dominio), en 32 caracteres hexadecimales. Sin la
+    clave no se puede comprobar contra un valor conocido. Cambia si rota la clave maestra."""
+    if not PURPOSE.fullmatch(purpose):
+        raise ValueError("purpose: un identificador en minúsculas de hasta 32 caracteres")
+    keys = _keys()
+    info = _DIGEST + purpose.encode()
+    key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info).derive(keys[max(keys)])
+    return hmac.new(key, data, hashlib.sha256).hexdigest()[:32]
 
 
 def _keys() -> dict[int, bytes]:

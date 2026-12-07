@@ -39,7 +39,7 @@ EXPIRED_AUDIT = (
     "SELECT changes::text, metadata::text FROM audit_logs"
     " WHERE action = 'channel_account.sync_expired' ORDER BY occurred_at, id"
 )
-_0088 = import_module("apps.conversations.migrations.0088_coexistence_sync_deadlines")
+_0089 = import_module("apps.conversations.migrations.0089_coexistence_sync_deadlines")
 
 
 def age(migrator: DB, pk: UUID, kind: str, seconds: float) -> None:
@@ -383,7 +383,7 @@ def test_rolling_back_restores_the_exact_previous_guards_and_drops_the_discovery
     exists = "SELECT to_regprocedure('public.channel_accounts_sync_due(interval,interval,integer)')"
     now = migrator.execute(sql).fetchall()
     with as_migrator():
-        call_command("migrate", "conversations", _0088.Migration.dependencies[0][1], verbosity=0)
+        call_command("migrate", "conversations", _0089.Migration.dependencies[0][1], verbosity=0)
         old = migrator.execute(sql).fetchall()
         gone = migrator.execute(exists).fetchone()
         call_command("migrate", verbosity=0)
@@ -392,9 +392,9 @@ def test_rolling_back_restores_the_exact_previous_guards_and_drops_the_discovery
     for (name, source, definer, config), (_, before, *rest), kind in zip(
         now, old, ("contacts", "history"), strict=True
     ):
-        previous = _0088._0082.GUARD.format(k=kind, steps=_0088._0082.STEPS[kind])
+        previous = _0089._0082.GUARD.format(k=kind, steps=_0089._0082.STEPS[kind])
         assert before == previous.split("$fn$")[1], name  # el cuerpo de la `0082`, tal cual
-        assert source.replace(_0088.STEP, "") == before and source != before  # solo el paso
+        assert source.replace(_0089.STEP, "") == before and source != before  # solo el paso
         assert rest == [definer, config] and definer is False  # INVOKER, `search_path` fijo
 
 

@@ -395,11 +395,11 @@ STEPS = {
     "contacts": {("NOT_REQUESTED", "REQUESTED"), ("NOT_REQUESTED", "DECLINED"),
                  ("NOT_REQUESTED", "EXPIRED"), ("REQUESTED", "IN_PROGRESS"),
                  ("REQUESTED", "COMPLETE"), ("REQUESTED", "EXPIRED"), ("IN_PROGRESS", "COMPLETE"),
-                 ("IN_PROGRESS", "EXPIRED")},  # F7-13d6 (0088): solo este paso más
+                 ("IN_PROGRESS", "EXPIRED")},  # F7-13d6 (0089): solo este paso más
     "history": {("NOT_REQUESTED", "REQUESTED"), ("NOT_REQUESTED", "EXPIRED"),
                 ("REQUESTED", "IN_PROGRESS"), ("REQUESTED", "COMPLETE"), ("REQUESTED", "DECLINED"),
                 ("REQUESTED", "EXPIRED"), ("IN_PROGRESS", "COMPLETE"), ("IN_PROGRESS", "DECLINED"),
-                ("IN_PROGRESS", "EXPIRED")},  # F7-13d6 (0088): solo este paso más
+                ("IN_PROGRESS", "EXPIRED")},  # F7-13d6 (0089): solo este paso más
 }  # fmt: skip
 
 
