@@ -1,10 +1,10 @@
 # ADR-054: Medios de Instagram y Messenger, notas de voz salientes con conversión, política del navegador y retención de los medios
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-06, aceptada por el propietario en el chat de la sesión; texto literal en [#1356](https://github.com/PapiCuche/crm-gooddoggy/issues/1356): D-MEDIA-01 a D-MEDIA-10 con las condiciones C1 a C9, entre ellas ffmpeg solo en el contenedor `media-convert` con un cambio de infraestructura de clase C, ninguna purga de datos reales hasta verificar su cobertura legal, un ADR propio para la transcripción y ninguna función multimedia nueva activa en producción hasta su release autorizado. No es un GO de despliegue. Registro y condiciones en «Registro de decisiones del propietario (2026-12-06)»)
 - **Date:** 2026-12-06
-- **Deciders:** propuesto por el programa autónomo (ADR-015 §5) para la decisión del propietario. **No lo acepta el programa:** añade un binario que procesa entradas no confiables, amplía la lista de hosts de ADR-029 §10 y fija cuánto tiempo se guardan los medios de los clientes (D-F7-06). Mientras esté `Proposed` no obliga al código y **ningún corte que dependa de él empieza**: MEDIA-04a, MEDIA-04b, MEDIA-06a, MEDIA-06b, MEDIA-07, MEDIA-08 y MEDIA-10 (§10). Las preguntas al propietario están en «Decisiones requeridas del propietario».
+- **Deciders:** propuesto por el programa autónomo (ADR-015 §5) para la decisión del propietario. **No lo acepta el programa:** añade un binario que procesa entradas no confiables, amplía la lista de hosts de ADR-029 §10 y fija cuánto tiempo se guardan los medios de los clientes (D-F7-06). Mientras esté `Proposed` no obliga al código y **ningún corte que dependa de él empieza**: MEDIA-04a, MEDIA-04b, MEDIA-06a, MEDIA-06b, MEDIA-07, MEDIA-08 y MEDIA-10 (§10). Las preguntas al propietario están en «Decisiones requeridas del propietario». **Aceptado por el propietario el 2026-12-06** ([#1356](https://github.com/PapiCuche/crm-gooddoggy/issues/1356)): ya no está `Proposed` y esos cortes pueden empezar cuando se cierren sus propias dependencias, con las condiciones C1 a C9 del registro; ninguna función multimedia nueva se activa en producción hasta su release autorizado y sus comprobaciones.
 - **Número:** ADR-052 (correo) y ADR-053 (entrega continua, fase 2a) ya existen en `main`; este toma el 054.
-- **Work items:** MEDIA-00 ([#1263](https://github.com/PapiCuche/crm-gooddoggy/issues/1263), archiva este ADR como `Proposed`). La serie completa, en §10 y en [phase-7.md](../phases/phase-7.md) («Serie MEDIA»).
+- **Work items:** MEDIA-00 ([#1263](https://github.com/PapiCuche/crm-gooddoggy/issues/1263), archiva este ADR como `Proposed`), MEDIA-ACC ([#1356](https://github.com/PapiCuche/crm-gooddoggy/issues/1356), aceptación). La serie completa, en §10 y en [phase-7.md](../phases/phase-7.md) («Serie MEDIA»).
 - **Related:** [ADR-008](ADR-008-object-storage.md) (lo amplía en §8), [ADR-010](ADR-010-messaging-policy.md) (no cambia), [ADR-013](ADR-013-platform-audit.md), [ADR-015](ADR-015-autonomous-delivery-program.md), [ADR-029](ADR-029-whatsapp-cloud-api-channel.md) §7 y §10 (amplía §10 en §4), [ADR-033](ADR-033-production-hosting.md) (memoria del servidor), [ADR-035](ADR-035-instagram-messenger-channels.md) §11 (cubre lo que dejó fuera), [ADR-039](ADR-039-tiktok-channel.md) (TikTok, fuera), [ADR-046](ADR-046-shared-host-variant.md), F7-09 y F7-15 en [phase-7.md](../phases/phase-7.md), MEDIA-01 ([#1260](https://github.com/PapiCuche/crm-gooddoggy/issues/1260), PR [#1321](https://github.com/PapiCuche/crm-gooddoggy/pull/1321)), antivirus en producción (F7b-TT-D3, [#1278](https://github.com/PapiCuche/crm-gooddoggy/issues/1278), PR [#1317](https://github.com/PapiCuche/crm-gooddoggy/pull/1317)), F7-15d ([#858](https://github.com/PapiCuche/crm-gooddoggy/issues/858)).
 
 ## Context
@@ -87,6 +87,7 @@ Los topes propios quedan **por debajo** de los de Meta: imagen 5 MB y PDF 10 MB 
   - **Opción (a), recomendada: por familia.** Entradas con forma de sufijo (`.fbcdn.net`) o de host exacto (`lookaside.fbsbx.com`). Un sufijo casa solo en límite de etiqueta (`host == sufijo sin el punto` o `host.endswith(sufijo)`), en minúsculas, sin IP literal. Motivo: los nombres de la CDN cambian por región y nodo (SIN VERIFICAR 3), así que una lista exacta falla con cada nodo nuevo. Riesgo que queda: cualquier subdominio de esa familia; todos los controla Meta, la IP sigue fijada y pública, no hay redirecciones ni token, y el contenido es el mismo que el cliente podría mandar de todas formas.
   - **Opción (b): hosts exactos**, añadidos uno a uno por un cambio de configuración revisado, como pide hoy ADR-029 §10. Más estricta y frágil: un nodo nuevo deja el medio `FAILED` (motivo `HOST_NOT_ALLOWED`) hasta el siguiente cambio.
   - Las entradas de la lista se fijan en MEDIA-04a con lo que muestren el simulador y la app real; ninguna se añade sin su prueba.
+  - **Decidido el 2026-12-06 (D-MEDIA-10, [#1356](https://github.com/PapiCuche/crm-gooddoggy/issues/1356)):** opción (a), por familia, con la condición C5 del registro (restricciones estrictas de hosts, validación del destino y protección anti-SSRF; nunca un token a la CDN ni una redirección insegura). La descarga de este apartado sigue sin seguir ninguna redirección.
 
 ### 4. Envío de medios a Instagram y Messenger (MEDIA-07, MEDIA-08)
 
@@ -130,6 +131,7 @@ F7-15d (#858, sacar el escaneo de la transacción del tenant) aplica igual a la 
 - **Lo que esos límites no cubren:** un fallo explotable en un demuxer o un decodificador ejecutaría código con el mismo usuario del backend. Ese proceso podría leer `/proc/<padre>/environ` (el `runtime.env` de producción lleva las credenciales de la base y del almacén y la clave maestra `SECRETS_KEKS`) y abrir conexiones a la base, a Redis y al almacén, que comparten red con el backend. El entorno vacío del hijo no lo impide. Por eso D-MEDIA-01 pregunta también **dónde** corre ffmpeg:
   - **(a) Proceso hijo dentro de `backend`**: lo más simple; el riesgo anterior queda aceptado y escrito.
   - **(b) Contenedor propio `media-convert`, recomendado**: la imagen base fijada por digest más el paquete de Debian; sin `env_file` ni secretos; solo en una red interna compartida con `backend` (sin salida ni DNS de fuera, como `av`); `read_only`, `tmpfs` para el temporal, usuario sin privilegios, `cap_drop: ALL`, `no-new-privileges`, `pids_limit`, `mem_limit` (del orden de 384 MB, a medir) y los mismos límites por proceso dentro. El backend le pasa los bytes ya escaneados por un protocolo mínimo en esa red (como `clamd-relay`; no por `core.http`, que es para salir a Internet) y vuelve a comprobar y escanear la salida. Más trabajo de infraestructura (servicio, digest, healthcheck, `validate.sh`, clase de despliegue C), pero un fallo de ffmpeg no alcanza ningún secreto ni la base.
+  - **Decidido el 2026-12-06 (D-MEDIA-01, [#1356](https://github.com/PapiCuche/crm-gooddoggy/issues/1356)):** opción (b), con la condición C1 del registro. La opción (a) no se usa.
 - **Memoria (ADR-033):** hoy `backend` tiene `mem_limit: 768m`. En (a), dos conversiones a 256 MB pueden dejar sin memoria al proceso web; en (b) la memoria queda fuera del backend. MEDIA-06a mide el pico real con 120 s de audio en el stack local reconstruido y ajusta `VOICE_SLOTS` o el límite antes de producción.
 
 **Origen del binario y actualizaciones (D-MEDIA-01).** El proyecto FFmpeg solo publica el código fuente [F1].
@@ -166,6 +168,7 @@ F7-15d (#858, sacar el escaneo de la transacción del tenant) aplica igual a la 
 - **Al borrar un contacto:** hoy el borrado es lógico. Propuesta: los medios de las conversaciones de un contacto borrado hace más de un plazo de gracia (30 días, para deshacer un error) entran en la misma purga, con la misma auditoría por lote. La transcripción (MEDIA-11) se borrará con su audio.
 - **Copias:** si el almacén tiene versionado o copias de seguridad, el borrado real llega cuando caducan; el runbook lo dice y no se afirma un borrado inmediato.
 - **Lo que no cambia:** la ingesta, 90 días (D-F7-06); las historias, nunca guardadas.
+- **Decidido el 2026-12-06 (D-MEDIA-06, [#1356](https://github.com/PapiCuche/crm-gooddoggy/issues/1356)):** 365 días para `message-media` y `message-media-out`, purga por lotes auditada y 30 días de gracia para los medios de contactos eliminados, con la condición C2 del registro: pruebas y simulaciones antes de ejecutar borrados productivos, respetar las obligaciones legales de conservación y **no activar la purga de datos reales hasta verificar su cobertura legal**.
 
 ### 9. Prohibido en todos los cortes
 
@@ -195,6 +198,8 @@ F7-15d (#858, sacar el escaneo de la transacción del tenant) aplica igual a la 
 
 **Ojo con el orquestador:** las dependencias de #1264, #1267, #1269 y #1272 se satisfacen al **cerrar** #1263, es decir, al archivar este ADR como `Proposed`, no al aceptarlo. Hasta que el propietario lo acepte, esos cortes no empiezan aunque aparezcan `status:ready` (lo mismo que hizo ADR-035 con F7b-02).
 
+**Aceptado el 2026-12-06** (MEDIA-ACC, [#1356](https://github.com/PapiCuche/crm-gooddoggy/issues/1356)): los cortes marcados «Sí» pueden empezar cuando se cierren sus propias dependencias, con las condiciones C1 a C9 del registro. MEDIA-06a incluye el contenedor `media-convert` y es de clase C (C1); MEDIA-10 se construye y se prueba, pero su purga no se activa sobre datos reales hasta verificar su cobertura legal (C2).
+
 ## Alternatives considered
 
 | Alternativa | Por qué se descarta |
@@ -204,7 +209,7 @@ F7-15d (#858, sacar el escaneo de la transacción del tenant) aplica igual a la 
 | Guardar la URL de la CDN en claro en el adjunto | Es una URL portadora de un medio del cliente; sellada y borrada al cerrar basta |
 | Enviar medios a Meta por una URL nuestra | §4: caducidad de 60 s, URL portadora a un tercero, almacén expuesto |
 | Conversión en el navegador, remux en Python o asíncrona | §5 |
-| ffmpeg dentro de `backend` sin más aislamiento (opción (a) de D-MEDIA-01) | Queda como opción; un fallo explotable alcanza los secretos y la base (§5) |
+| ffmpeg dentro de `backend` sin más aislamiento (opción (a) de D-MEDIA-01) | Fue una opción; descartada el 2026-12-06 (C1): un fallo explotable alcanza los secretos y la base (§5) |
 | Sin retención (guardar siempre) | Crecimiento sin límite y ninguna vía para borrar los medios de un cliente |
 | Regla de ciclo de vida del bucket como único mecanismo | Borra el blob sin tocar la fila ni auditar; deja burbujas rotas. Podría servir como red de seguridad con margen, después |
 
@@ -234,7 +239,7 @@ F7-15d (#858, sacar el escaneo de la transacción del tenant) aplica igual a la 
 
 ## Decisiones requeridas del propietario
 
-Sin responder. D-MEDIA-06 completa la parte de medios de D-F7-06 («la media, según la política del negocio»).
+**Respondidas por el propietario el 2026-12-06** ([#1356](https://github.com/PapiCuche/crm-gooddoggy/issues/1356)): lo que decidió está en «Registro de decisiones del propietario (2026-12-06)», justo debajo. La tabla queda como se propuso. D-MEDIA-06 completa la parte de medios de D-F7-06 («la media, según la política del negocio»).
 
 | ID | Pregunta | Recomendación | Si la respuesta es «no» |
 | --- | --- | --- | --- |
@@ -248,6 +253,39 @@ Sin responder. D-MEDIA-06 completa la parte de medios de D-F7-06 («la media, se
 | D-MEDIA-08 | ¿Transcripción? | Apagada; se decide en su propio ADR (MEDIA-11) | — |
 | D-MEDIA-09 | ¿Video saliente por WhatsApp? | Ahora no (exige H.264/AAC comprobado o recodificado) | Un corte propio con su conversión de video |
 | D-MEDIA-10 | ¿Hosts de la CDN de Meta por familia o exactos? | Por familia (opción (a) de §3), sin token | Hosts exactos: cada nodo nuevo de la CDN deja medios `FAILED` hasta un cambio de configuración |
+
+## Registro de decisiones del propietario (2026-12-06)
+
+El propietario aceptó este ADR el 2026-12-06 en el chat de la sesión del programa autónomo; el texto literal está en [#1356](https://github.com/PapiCuche/crm-gooddoggy/issues/1356). El programa no decide: solo registra. **Esta aceptación no es un GO de despliegue y no activa nada en producción.**
+
+| ID | Decisión del propietario (texto literal) |
+| --- | --- |
+| D-MEDIA-01 | **SÍ.** Autorizar ffmpeg desde paquetes oficiales de Debian, en contenedor independiente `media-convert`, sin secretos, sin acceso directo a la base de datos y con límites de recursos. El cambio de infraestructura será clase C. |
+| D-MEDIA-02 | **120 segundos.** Duración máxima de una nota de voz. |
+| D-MEDIA-03 | **SOLO DESCARGA.** Para navegadores antiguos incompatibles con Ogg, ofrecer descarga. No convertir todos los audios entrantes. |
+| D-MEDIA-04 | **SÍ.** Autorizar imágenes y audios en línea mediante URLs firmadas de 60 segundos, controles de acceso y CSP restringida, exactamente bajo las condiciones de seguridad de ADR-054. |
+| D-MEDIA-05 | **16 MB.** Documentos entrantes: solo PDF en el primer corte, con antivirus y validación del tipo real. |
+| D-MEDIA-06 | **365 DÍAS.** Retención de `message-media` y `message-media-out`. Purga por lotes auditada, con 30 días de gracia para medios de contactos eliminados. Implementar pruebas y simulaciones antes de ejecutar borrados productivos. Respetar obligaciones legales de conservación y no activar la purga de datos reales hasta verificar su cobertura legal. |
+| D-MEDIA-07 | **CONTADOR POR ORGANIZACIÓN.** No crear auditorías individuales para cada visualización, manteniendo auditoría de operaciones de seguridad y purga. |
+| D-MEDIA-08 | **TRANSCRIPCIÓN APAGADA.** Preparar ADR independiente para transcripción de audio. |
+| D-MEDIA-09 | **VIDEO SALIENTE NO.** No incluir envío de video por WhatsApp en este corte. |
+| D-MEDIA-10 | **HOSTS CDN POR FAMILIA.** Aceptar la opción (a) de ADR-054, con las restricciones estrictas de hosts, validación de destino y protección anti-SSRF. Nunca enviar tokens a CDN ni permitir redirecciones inseguras. |
+
+Además, literal: «No activar funciones multimedia nuevas en producción hasta su release autorizado y sus comprobaciones.»
+
+Ninguna respuesta se aparta de la recomendación de la tabla anterior. **Cada fila literal de esta tabla obliga** a los cortes de §10 igual que el resto del ADR; las condiciones C1 a C9 solo detallan lo que dicen, sin sustituirlas ni acotarlas:
+
+- **C1 (D-MEDIA-01; §5).** ffmpeg sale solo de los paquetes oficiales de Debian y corre solo en el contenedor independiente `media-convert` (opción (b) de §5), sin secretos, sin acceso directo a la base de datos y con límites de recursos. La opción (a), ffmpeg dentro de `backend`, no se usa. El cambio de infraestructura es de **clase C** (ADR-048): MEDIA-06a lo declara así.
+- **C2 (D-MEDIA-06; §8).** Antes de ejecutar borrados productivos, la purga tiene pruebas y simulaciones. Se respetan las obligaciones legales de conservación. **La purga no se activa sobre datos reales hasta verificar su cobertura legal.** MEDIA-10 se puede construir y probar; activarla sobre datos reales exige esa verificación.
+- **C3 (D-MEDIA-08; §1).** La transcripción queda apagada y se decide en un ADR independiente (MEDIA-11, [#1273](https://github.com/PapiCuche/crm-gooddoggy/issues/1273)). Nada de transcripción se construye con este ADR.
+- **C4 (D-MEDIA-04; §6).** Las imágenes y los audios en línea, solo exactamente bajo las condiciones de seguridad de §6 (URL firmada de 60 s, controles de acceso, CSP restringida). Ninguna se relaja.
+- **C5 (D-MEDIA-10; §3).** Restricciones estrictas de hosts, validación del destino y protección anti-SSRF. Nunca se envía un token a la CDN ni se permite una redirección insegura; §3 (sin redirecciones) sigue vigente.
+- **C6 (todas).** Ninguna función multimedia nueva se activa en producción hasta su release autorizado y sus comprobaciones. Eso incluye encender MEDIA-01 en producción (D-MEDIA-04).
+- **C7 (D-MEDIA-05; §2).** Los documentos entrantes son solo PDF en el primer corte, con un máximo de 16 MB, con antivirus y validación del tipo real por magic bytes (MEDIA-03).
+- **C8 (D-MEDIA-07; §7).** Un contador por organización y ninguna fila de auditoría por vista. La auditoría sigue para las operaciones de seguridad (veredicto infectado o en error, `MEDIA_UNREADABLE`) y para cada lote de la purga.
+- **C9 (D-MEDIA-09; §4).** Sin envío de video por WhatsApp en este corte.
+
+**Alcance autorizado ahora:** construir y probar los cortes de §10 que necesitaban este ADR aceptado (MEDIA-04a, MEDIA-04b, MEDIA-06a, MEDIA-06b, MEDIA-07, MEDIA-08 y MEDIA-10) cuando se cierren sus propias dependencias y con C1 a C9. El propietario pidió desbloquear los trabajos de imágenes, documentos, audios y notas de voz que dependen de este ADR; las revisiones y los gates normales siguen igual.
 
 ## Fuentes
 
