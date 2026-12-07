@@ -31,11 +31,11 @@ STEP = ", ('IN_PROGRESS', 'EXPIRED')"
 
 def body(kind: str, steps: str) -> str:
     """Solo el `CREATE OR REPLACE FUNCTION` de la guardia de la `0082` (sin sus disparadores)."""
-    return _0082.GUARD.format(k=kind, steps=steps).split("REVOKE ALL")[0]
+    return str(_0082.GUARD.format(k=kind, steps=steps).split("REVOKE ALL")[0])
 
 
-FORWARD = [LOCK, *(body(k, _0082.STEPS[k] + STEP) for k in ("contacts", "history"))]
-BACKWARD = [LOCK, *(body(k, _0082.STEPS[k]) for k in ("contacts", "history"))]
+FORWARD = (LOCK, *(body(k, _0082.STEPS[k] + STEP) for k in ("contacts", "history")))
+BACKWARD = (LOCK, *(body(k, _0082.STEPS[k]) for k in ("contacts", "history")))
 DISCOVER = (
     "SELECT a.organization_id, a.id FROM public.channel_accounts a, (SELECT"
     " statement_timestamp() - greatest(p_wait, interval '1 day') AS waited,"
