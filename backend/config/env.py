@@ -155,9 +155,9 @@ def check_meta(
     verify_token: str,
     version: str,
     throttle: tuple[int, int],
-    send_limit: tuple[int, int] = (20, 1),
-    broker: str = "redis://",
-    coex_limit: tuple[int, int] = (5, 1),
+    send_limit: tuple[int, int],
+    broker: str,
+    coex_limit: tuple[int, int],
 ) -> None:
     """Valida los ajustes del canal de WhatsApp (ADR-029) con el canal encendido. Los errores solo
     nombran la variable: los valores son secretos."""
@@ -186,7 +186,8 @@ def check_meta(
             "CHANNEL_SEND_LIMIT (1 a 60 envíos, ventana de 1 a 60 s) y CELERY_BROKER_URL"
         )
     # F7-13d5 (ADR-032 §9): la coexistencia tiene un rendimiento fijo de 20 por segundo; su tope,
-    # por debajo en cada segundo: ventana de 1 s (una más larga dejaría ráfagas de más de 20).
+    # por debajo, con ventana de 1 s. Es fija: en el borde de dos ventanas salen hasta el doble del
+    # tope (10 con el 5 del código; 19 dejaría 38), así que el margen lo da el valor del código.
     if not (1 <= coex_limit[0] < 20 and coex_limit[1] == 1):
         raise ImproperlyConfigured("CHANNEL_COEX_SEND_LIMIT: de 1 a 19 envíos por ventana de 1 s")
 

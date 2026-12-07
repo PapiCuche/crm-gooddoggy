@@ -19,6 +19,7 @@ from collections import Counter, defaultdict
 from typing import Any
 from uuid import UUID
 
+from django.db import IntegrityError
 from django.db.models import Exists, OuterRef
 from django.db.models.functions import Length
 
@@ -44,6 +45,7 @@ from core.text import shows_all
 
 logger = get_logger(__name__)
 KINDS = ("history", "history_declined")
+GUARD = "messages_history_guard"  # la puerta de la base para cada mensaje importado
 DECLINED = 2593109  # el negocio no compartió el historial [S7]
 BYTES_MAX, THREADS_MAX, MESSAGES_MAX = 4_000_000, 5_000, 30_000  # por trozo
 CONTACTS_MAX = 20_000  # contactos nuevos de toda la importación de una cuenta
@@ -86,7 +88,8 @@ def receive(
     """(estado, motivo) del ítem: `PROCESSED`, `IGNORED` o `FAILED` (`CHUNK_WAIT`). El trozo, el
     progreso y la auditoría solo se escriben al final: si algo falla antes, se reintenta entero.
     Pasado `BUDGET`, cede (`RATE_LIMITED`: no gasta un intento) si escribió algún hilo; si no,
-    `CHUNK_STALLED`, que sí lo gasta: un trozo que no avanza acaba `DEAD` (nunca da vueltas)."""
+    `CHUNK_STALLED`, que sí lo gasta: un trozo que no avanza acaba `DEAD` (nunca da vueltas).
+    Si la cuenta se cierra a mitad del trozo (`EXPIRED`, F7-13d6): `NOT_AUTHORIZED`, final."""
     started = _now()
     if kind == "history_declined":
         return _declined(ctx, account_id, chunk)
@@ -118,8 +121,14 @@ def receive(
             logger.info("meta.webhook.history_chunk_paused", channel_account_id=str(account_id),
                         threads=counts["threads"])  # fmt: skip
             return "FAILED", "RATE_LIMITED" if counts["threads"] else "CHUNK_STALLED"
-        with tenant_scope(ctx):  # la base repite la puerta en cada mensaje (su disparador)
-            room -= _thread(ctx, account_id, phone, threads[phone], room, counts, words)
+        try:
+            with tenant_scope(ctx):  # la base repite la puerta en cada mensaje (su disparador)
+                room -= _thread(ctx, account_id, phone, threads[phone], room, counts, words)
+        except IntegrityError as error:  # F7-13d6: cerrada (`EXPIRED`) a mitad del trozo
+            if not _closed(ctx, account_id, error):
+                raise
+            logger.info("meta.webhook.history_chunk_closed", channel_account_id=str(account_id))
+            return "IGNORED", "NOT_AUTHORIZED"  # final: lo escrito antes del cierre se queda
     if counts["no_phone"]:  # sin teléfono: solo el BSUID (#1344); nada se guarda
         logger.info("meta.webhook.history_no_phone", channel_account_id=str(account_id),
                     threads=counts["no_phone"])  # fmt: skip
@@ -128,6 +137,15 @@ def receive(
             return "IGNORED", "NOT_AUTHORIZED"
         _finish(ctx, account, phase, order, progress, counts)
     return "PROCESSED", None
+
+
+def _closed(ctx: TenantContext, account_id: UUID, error: IntegrityError) -> bool:
+    """¿Rechazó la base el hilo porque la cuenta ya no tiene el historial abierto? Solo entonces el
+    trozo termina sin reintento; otro rechazo sigue siendo un fallo."""
+    if getattr(getattr(error.__cause__, "diag", None), "constraint_name", None) != GUARD:
+        return False
+    with tenant_scope(ctx):
+        return _account(ctx, account_id) is None
 
 
 def _pending(

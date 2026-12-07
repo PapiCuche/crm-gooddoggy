@@ -224,6 +224,13 @@ CELERY_BEAT_SCHEDULE = {
         "task": "conversations.healthcheck_accounts",
         "schedule": 300.0,  # F7-06b: cada 5 minutos revisa las cuentas a las que les toca
     },
+    # F7-13d6: cada hora cierra las sincronizaciones de la coexistencia vencidas (cola por omisión,
+    # nunca la de `media`, la del historial); hasta 500 por pasada, el resto en la siguiente.
+    "conversations.close_stale_syncs": {
+        "task": "conversations.close_stale_syncs",
+        "schedule": 3600.0,
+        "options": {"expires": 3600},
+    },
     # F3-34: cada 5 minutos encola, por organización activa, el vencimiento de sus reservas.
     "inventory.expire_reservations_sweep": {
         "task": "inventory.expire_reservations_sweep",
@@ -482,6 +489,15 @@ META_EMBEDDED_SIGNUP_CONFIG_ID = env.optional("META_EMBEDDED_SIGNUP_CONFIG_ID", 
 # autorización del propietario para esa alta (E2 de D-COEX-02); en `production`, no hasta F7-13k.
 META_COEX_HISTORY_SYNC_ALLOWED = env.boolean("META_COEX_HISTORY_SYNC_ALLOWED", False)
 META_COEX_CONTACTS_SYNC_ALLOWED = env.boolean("META_COEX_CONTACTS_SYNC_ALLOWED", False)
+# F7-13d6 (#1364; ADR-032, decisión del propietario del 2026-12-06): los días que una sincronización
+# de una sola vez puede seguir abierta, desde que se pidió: `REQUESTED` sin datos (7) e
+# `IN_PROGRESS` que Meta dejó a medias (30). Después, `EXPIRED` (`conversations.close_stale_syncs`).
+META_COEX_SYNC_WAIT_DAYS = env.integer("META_COEX_SYNC_WAIT_DAYS", 7)
+META_COEX_SYNC_RUN_DAYS = env.integer("META_COEX_SYNC_RUN_DAYS", 30)
+if not 1 <= META_COEX_SYNC_WAIT_DAYS <= META_COEX_SYNC_RUN_DAYS <= 90:
+    raise ImproperlyConfigured(
+        "META_COEX_SYNC_WAIT_DAYS y META_COEX_SYNC_RUN_DAYS: 1 <= espera <= importación <= 90 días"
+    )
 # F7-05c: envíos por cuenta y ventana en segundos (muy por debajo del tope de Meta); Redis, el del
 # broker. Validado al arrancar con el canal encendido (`env.check_meta`).
 CHANNEL_SEND_LIMIT = (20, 1)
