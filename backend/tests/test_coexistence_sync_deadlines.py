@@ -276,7 +276,9 @@ def test_any_other_refusal_of_a_thread_stays_a_failure_that_is_retried(
 ) -> None:
     mine = coex(orgs["A"], history_sync_state="REQUESTED")
     refused = IntegrityError("x")
-    refused.__cause__ = SimpleNamespace(diag=SimpleNamespace(constraint_name=name))  # type: ignore[assignment]
+    cause = Exception()
+    cause.diag = SimpleNamespace(constraint_name=name)  # type: ignore[attr-defined]  # psycopg
+    refused.__cause__ = cause
 
     def failing(*args: Any) -> int:
         if state == "EXPIRED":
