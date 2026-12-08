@@ -454,3 +454,90 @@ describe("MediaFile en línea (MEDIA-01)", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 });
+
+// MEDIA-05: lo que envió el equipo. La ruta la elige `sent` (la dirección del mensaje): la del
+// mensaje para un saliente, la de los adjuntos para un entrante; nunca la otra.
+describe("MediaFile saliente (MEDIA-05)", () => {
+  const SENT = "/api/v1/o/acme/conversations/c9/messages/";
+  const out = (attachment: MessageAttachment, origin: string | null = STORE) =>
+    renderApp(
+      <TenantProvider value={tenant}>
+        <MediaOriginProvider origin={origin}>
+          <MediaFile conversationId="c9" attachment={attachment} sent />
+        </MediaOriginProvider>
+      </TenantProvider>,
+    );
+  const asked = () => fetchMock.mock.calls.map((call) => String(call[0]));
+
+  beforeEach(() => {
+    watchers = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        private watcher = { see: (() => {}) as IntersectionObserverCallback, on: true };
+        constructor(see: IntersectionObserverCallback) {
+          this.watcher.see = see;
+          watchers.push(this.watcher);
+        }
+        observe() {}
+        disconnect() {
+          this.watcher.on = false;
+        }
+      },
+    );
+  });
+
+  it("la imagen enviada se pide en línea por la ruta del mensaje, sin Referer", async () => {
+    const sent = image();
+    replies.push(reply(200, { url: signedFor(7), expires_at: "x" }));
+    const { client } = out(sent);
+    appear();
+    const picture = await screen.findByRole("img", { name: "Imagen enviada" });
+    expect(asked()).toEqual([`${SENT}${sent.id}/file/url/?disposition=inline`]);
+    expect(picture).toHaveAttribute("referrerpolicy", "no-referrer");
+    expect(screen.getByRole("button", { name: "Ver en grande la imagen enviada" })).toBeVisible();
+    expect(client.getQueryCache().getAll()).toHaveLength(0);
+  });
+
+  it("el PDF enviado: «Abrir», nunca en línea, por la ruta del mensaje y sin Referer", async () => {
+    replies.push(reply(200, { url: SIGNED, expires_at: "x" }));
+    const pdf = image({ kind: "DOCUMENT", mime_type: "application/pdf", size_bytes: 2_097_152 });
+    const { container } = out(pdf);
+    expect(container.querySelector(none)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Abrir el archivo enviado (PDF · 2 MB)" }));
+    await waitFor(() => expect(opened).toHaveLength(1));
+    expect(asked()).toEqual([`${SENT}${pdf.id}/file/url/`]);
+    expect(opened[0]!.rel).toBe("noopener noreferrer");
+    expect(opened[0]!.referrerPolicy).toBe("no-referrer");
+    expect(screen.getByRole("button")).toHaveTextContent("Abrir");
+  });
+
+  it("sin el origen del almacén, la imagen enviada solo se abre (producción, hasta #1374)", async () => {
+    replies.push(reply(200, { url: SIGNED, expires_at: "x" }));
+    const sent = image();
+    const { container } = out(sent, null);
+    expect(container.querySelector(none)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Abrir el archivo enviado/ }));
+    await waitFor(() => expect(opened).toHaveLength(1));
+    expect(asked()).toEqual([`${SENT}${sent.id}/file/url/`]);
+  });
+
+  it("un audio enviado (aún no existe, MEDIA-06b) nunca va al reproductor de lo recibido", () => {
+    vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("probably");
+    const { container } = out(image({ kind: "AUDIO", mime_type: "audio/ogg" }));
+    expect(container.querySelector(none)).toBeNull();
+    expect(screen.getAllByRole("button")).toHaveLength(1); // solo «Abrir», sin reproductor
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("un entrante nunca pide la ruta del mensaje", async () => {
+    replies.push(reply(200, { url: signedFor(8), expires_at: "x" }));
+    const received = image();
+    inline(received);
+    appear();
+    await screen.findByRole("img", { name: "Imagen del cliente" });
+    expect(asked()).toEqual([route(received)]);
+    expect(asked().join(" ")).not.toContain("/messages/");
+  });
+});

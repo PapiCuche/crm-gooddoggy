@@ -6,8 +6,9 @@ confirmar). Pasa por el antivirus (F7-15b, D-F7-04) **antes** de guardarse: solo
 al almacén privado, antes de la transacción del comando, que crea el archivo (`scan_status =
 CLEAN`) y el mensaje; si el comando falla, o era un reintento, quien llama lo borra con `discard`.
 Infectado es `Infected` (con la firma) y sin veredicto, `antivirus.Unavailable`: nada se guarda.
-Un archivo saliente nunca se sirve al navegador (`selectors.SERVED` pide un adjunto entrante o
-del teléfono). Propósito `message-media-out` (F7-09b2), que el reclamo exige: un saliente nunca
+La ruta de los adjuntos (`selectors.SERVED`) nunca sirve un archivo saliente; MEDIA-05 lo sirve
+solo por `…/messages/{id}/file/url/` (`selectors.sent_file`), a quien puede ver el cuerpo de ese
+mensaje. Propósito `message-media-out` (F7-09b2), que el reclamo exige: un saliente nunca
 lleva un blob entrante. La ruta lo lee con `Capped`. Registros: ids y la clase de un error.
 
 F7-15c: como mucho `SCAN_SLOTS` escaneos de subida a la vez por proceso. La ruta escanea dentro de

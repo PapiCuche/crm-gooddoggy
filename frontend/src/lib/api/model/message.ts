@@ -98,6 +98,6 @@ export interface Message {
    * @nullable
    */
   revoked_at: string | null;
-  /** El medio de un mensaje entrante o enviado desde el teléfono; `null` si no tiene o se eliminó en el teléfono. */
+  /** El medio de un mensaje entrante o enviado desde el teléfono; `null` si no tiene o se eliminó en el teléfono. MEDIA-05: también el archivo de un medio saliente, con el `id` del mensaje (su URL es `…/messages/{id}/file/url/`). */
   readonly attachment: MessageAttachment | null;
 }

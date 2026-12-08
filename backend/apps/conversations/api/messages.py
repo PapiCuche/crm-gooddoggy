@@ -65,7 +65,8 @@ class MessageAttachmentSerializer(serializers.Serializer[Any]):
         "(nunca se sirve) o `ERROR` (no se pudo analizar; nunca se sirve).",
     )  # fmt: skip
     available = serializers.BooleanField(
-        help_text="Si `…/attachments/{id}/url/` lo sirve ahora (solo con antivirus `CLEAN`)."
+        help_text="Si su ruta (`…/attachments/{id}/url/`, o `…/messages/{id}/file/url/` en un "
+        "saliente) lo sirve ahora (solo con antivirus `CLEAN`)."
     )
     failure_code = serializers.ChoiceField(
         choices=[(c, c) for c in selectors.FILE_FAILURES], allow_null=True,
@@ -132,7 +133,8 @@ class MessageSerializer(serializers.Serializer[Any]):
     )  # fmt: skip
     attachment = serializers.SerializerMethodField(
         help_text="El medio de un mensaje entrante o enviado desde el teléfono; `null` si no "
-        "tiene o se eliminó en el teléfono."
+        "tiene o se eliminó en el teléfono. MEDIA-05: también el archivo de un medio saliente, "
+        "con el `id` del mensaje (su URL es `…/messages/{id}/file/url/`)."
     )
 
     @extend_schema_field(MessageAttachmentSerializer(allow_null=True))
@@ -270,6 +272,7 @@ class MessagesView(generics.ListAPIView):
     def paginate_queryset(self, queryset: QuerySet[Message]) -> list[Message] | None:
         page: list[Message] | None = super().paginate_queryset(queryset)
         self.attachments = selectors.attachments([m.pk for m in page or ()])  # dos consultas
+        self.attachments |= selectors.sent(page or [])  # MEDIA-05: una más, si hay salientes
         return page
 
     def get_serializer_context(self) -> dict[str, Any]:

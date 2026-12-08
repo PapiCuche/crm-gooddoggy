@@ -77,6 +77,11 @@ urlpatterns = [
         name="conversation-attachment-url",
     ),
     path(
+        "conversations/<uuid:conversation_id>/messages/<uuid:message_id>/file/url/",
+        media.MessageFileUrlView.as_view(),
+        name="conversation-message-file-url",
+    ),
+    path(
         "conversations/<uuid:conversation_id>/media/",
         media.SendMediaView.as_view(),
         name="conversation-media",

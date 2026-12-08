@@ -6,6 +6,7 @@ import { TenantProvider } from "@/components/app-shell/tenant-context";
 import {
   type Conversation,
   type Message,
+  type MessageAttachment,
   ProviderErrorCodeEnum,
   type SelfContext,
 } from "@/lib/api/model";
@@ -342,6 +343,122 @@ describe("Inbox, lista (F6-03)", () => {
     const owners = downloads.map((button) => button.closest("li"));
     expect(owners).toEqual(expect.arrayContaining([image, at("Sticker recibido")]));
     expect(panel).not.toHaveTextContent("Recibiendo el archivo"); // m8: oculto con el contenido
+  });
+
+  it("lo enviado muestra su archivo por la ruta del mensaje y su estado de entrega (MEDIA-05)", async () => {
+    const out = {
+      direction: "OUTBOUND",
+      origin: "CRM",
+      sender_type: "USER",
+      sender_user_id: "u1",
+    } as const;
+    const file = (id: string, kind: "IMAGE" | "DOCUMENT", available = true) =>
+      ({
+        ...{ id, kind, status: "DONE", size_bytes: 9, failure_code: null },
+        ...{ mime_type: kind === "IMAGE" ? "image/png" : "application/pdf" },
+        ...{ scan_status: available ? "CLEAN" : "PENDING", available },
+      }) as MessageAttachment;
+    const api = serve({
+      [LIST]: page([rosa]),
+      [MESSAGES("1")]: page([
+        message("m1", {
+          ...out,
+          message_type: "IMAGE",
+          body: "Mira",
+          delivery_status: "READ",
+          attachment: file("m1", "IMAGE"),
+        }),
+        message("m2", {
+          ...out,
+          message_type: "DOCUMENT",
+          body: "Documento",
+          delivery_status: "FAILED",
+          attachment: file("m2", "DOCUMENT"),
+        }),
+        message("m3", {
+          ...out,
+          message_type: "IMAGE",
+          body: "Sin revisar",
+          delivery_status: "SENT",
+          attachment: file("m3", "IMAGE", false),
+        }),
+        message("m4", {
+          ...out,
+          message_type: "IMAGE",
+          body: null,
+          attachment: file("m4", "IMAGE"),
+        }), // sin `contacts.view`: nada
+      ]),
+      [`${DETAIL("1")}messages/m2/file/url/`]: {
+        status: 200,
+        body: { url: "http://localhost:3900/x.pdf", expires_at: "x" },
+      },
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    show();
+    await open(/Rosa Díaz/);
+    const li = (text: string) => screen.getByText(text).closest("li")!;
+    expect(await screen.findByText("Mira")).toBeInTheDocument();
+    expect(li("Mira")).toHaveTextContent("Leído"); // el estado de entrega sigue igual
+    expect(
+      within(li("Mira")).getByRole("button", { name: /Abrir el archivo enviado/ }),
+    ).toBeVisible();
+    expect(li("No se pudo enviar")).toHaveTextContent("Abrir"); // un envío fallido también
+    expect(within(li("Sin revisar")).queryByRole("button")).toBeNull(); // no disponible: nada
+    expect(li("Sin revisar")).not.toHaveTextContent("Archivo recibido");
+    expect(screen.getAllByRole("button", { name: /Abrir el archivo enviado/ })).toHaveLength(2);
+    fireEvent.click(within(li("No se pudo enviar")).getByRole("button", { name: /Abrir/ }));
+    const urls = () => api.mock.calls.map((call) => String(call[0]));
+    await waitFor(() =>
+      expect(urls()).toContain("/api/v1/o/acme/conversations/1/messages/m2/file/url/"),
+    );
+    expect(urls().join(" ")).not.toContain("/attachments/"); // nunca la ruta de lo recibido
+  });
+
+  it("un eco del teléfono sigue con la ruta de los adjuntos y su estado (MEDIA-05)", async () => {
+    const phone = {
+      direction: "OUTBOUND",
+      origin: "PHONE_APP",
+      sender_type: "BUSINESS_APP",
+    } as const;
+    const file = (id: string, status: "DONE" | "PENDING") =>
+      ({
+        ...{ id, kind: "IMAGE", status, size_bytes: 9, failure_code: null },
+        ...{ mime_type: "image/png", scan_status: "CLEAN", available: status === "DONE" },
+      }) as MessageAttachment;
+    const api = serve({
+      [LIST]: page([rosa]),
+      [MESSAGES("1")]: page([
+        message("m1", {
+          ...phone,
+          message_type: "IMAGE",
+          body: "Eco listo",
+          attachment: file("a1", "DONE"),
+        }),
+        message("m2", {
+          ...phone,
+          message_type: "IMAGE",
+          body: "Eco en camino",
+          attachment: file("a2", "PENDING"),
+        }),
+      ]),
+      [`${DETAIL("1")}attachments/a1/url/`]: {
+        status: 200,
+        body: { url: "http://localhost:3900/x.png", expires_at: "x" },
+      },
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    show();
+    await open(/Rosa Díaz/);
+    const li = (text: string) => screen.getByText(text).closest("li")!;
+    expect(await screen.findByText("Eco en camino")).toBeInTheDocument();
+    expect(li("Eco en camino")).toHaveTextContent("Recibiendo el archivo del canal…");
+    fireEvent.click(within(li("Eco listo")).getByRole("button", { name: /^Descargar el archivo/ }));
+    const urls = () => api.mock.calls.map((call) => String(call[0]));
+    await waitFor(() =>
+      expect(urls()).toContain("/api/v1/o/acme/conversations/1/attachments/a1/url/"),
+    );
+    expect(urls().join(" ")).not.toContain("/file/url/");
   });
 
   it("sin permiso sobre el contacto explica en vez de dejar un hueco", async () => {
