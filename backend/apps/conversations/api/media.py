@@ -14,6 +14,10 @@ pinta, o un audio Ogg, M4A, MP3 o AAC que el chat reproduce (MEDIA-02; AMR no: n
 Otro tipo sigue `attachment` sin avisar, también un PDF recibido (MEDIA-03, siempre
 `documento.pdf`); un valor desconocido es 400 antes de mirar nada (no revela si existe).
 
+`GET …/conversations/{id}/messages/{message_id}/file/url/` (MEDIA-05): lo mismo para el archivo
+de un medio **saliente** de esa conversación (`selectors.sent_file`: `message-media-out`, `CLEAN`,
+JPEG, PNG o PDF con el tipo de su mensaje) y cuyo blob sigue en el almacén; en línea, solo imagen.
+
 `POST …/conversations/{id}/media/` (F7-09b2, `multipart/form-data`): tope por persona, permiso,
 alcance (404), un canal sin medios (409, F7b-16) y `Content-Length` (411, 413) **antes** de analizar
 el cuerpo. La política va después de leer el formulario y antes de guardar nada: un reintento
@@ -31,6 +35,7 @@ tiene otra clave). Un 422 deshace la transacción: su auditoría y su alerta las
 
 import datetime as dt
 import re
+from collections.abc import Callable
 from typing import Any
 
 from django.core.exceptions import SuspiciousOperation
@@ -50,6 +55,7 @@ from apps.conversations.api import inputs
 from apps.conversations.api.messages import REASONS, MessageSerializer, queue, shows_body
 from apps.conversations.media import generated
 from apps.conversations.models import Conversation
+from apps.files.models import File
 from core import antivirus, storage
 from core.api.errors import ApiError
 from core.api.schema import errors
@@ -68,6 +74,7 @@ REFUSED = {
     "MEDIA_TOO_COMPLEX": (422, "El archivo es demasiado complejo para revisarlo: no se envió."),
     "MEDIA_SCAN_UNAVAILABLE": (503, "El antivirus no respondió: no se envió nada. Reinténtalo."),
 }
+Finder = Callable[[Any], tuple[str, File] | None]  # la clase y el archivo que se sirven, o nada
 FORM = "Un formulario multipart/form-data con un solo archivo, en `file`."
 # MEDIA-01/02: lo único que se pide `inline` (`<img>`, `<audio>`), dentro de `storage.INLINE_TYPES`
 # (el almacén lo vuelve a exigir); SVG, GIF, PDF, AMR, video y el resto, nunca.
@@ -119,31 +126,71 @@ class AttachmentUrlView(APIView):
     required_permissions = {"GET": "conversations.view"}
 
     def get(self, request: Request, **kwargs: Any) -> Response:
-        ectx = request_context(request)
-        assert ectx is not None  # noqa: S101 — `HasPermission` ya lo comprobó
-        query = AttachmentUrlQuerySerializer(data=request.query_params)
-        query.is_valid(raise_exception=True)  # antes de buscar: un 400 no dice si existe
-        mine = scoped(ectx, "conversations.view", Conversation.objects.all())
-        found = mine.filter(pk=kwargs["conversation_id"]).first()
-        served = None
-        if found is not None and shows_body(ectx, found):
-            served = selectors.servable(found.pk, kwargs["attachment_id"])
-        if served is None:  # desconocido, ajeno, fuera del alcance o sin servir: el mismo 404
-            raise NotFound
-        attachment, file = served
-        inline = query.validated_data["disposition"] == "inline" and file.mime_type in INLINE
-        url = storage.storage().presign_get(
-            file.storage_key, expires_in=EXPIRES, content_type=file.mime_type,
-            filename=generated(attachment.kind, file.mime_type),
-            disposition="inline" if inline else "attachment",
-        )  # fmt: skip
-        expires_at = timezone.now() + dt.timedelta(seconds=EXPIRES)
-        response = Response(
-            MessageAttachmentUrlSerializer({"url": url, "expires_at": expires_at}).data
-        )
-        response["Cache-Control"] = storage.PRIVATE_CACHE
-        response["X-Content-Type-Options"] = "nosniff"
-        return response
+        def served(conversation_id: Any) -> tuple[str, File] | None:
+            found = selectors.servable(conversation_id, kwargs["attachment_id"])
+            return None if found is None else (found[0].kind, found[1])
+
+        return _signed(request, kwargs["conversation_id"], served)
+
+
+@extend_schema_view(
+    get=extend_schema(
+        operation_id="conversation_message_file_url",
+        tags=["conversations"],
+        parameters=[
+            OpenApiParameter(
+                "disposition",
+                str,
+                enum=["attachment", "inline"],
+                default="attachment",
+                description="`inline` solo cambia algo para una imagen JPEG o PNG; un PDF sale "
+                "siempre como adjunto.",
+            ),
+        ],
+        responses={200: MessageAttachmentUrlSerializer, **errors(400, 401, 403, 404)},
+        description="MEDIA-05: una URL firmada de corta vida (60 s) para el archivo de un medio "
+        "**saliente** (la imagen o el PDF que envió el equipo), con los mismos permisos, alcance "
+        "y 404 que `…/attachments/{id}/url/`: solo un archivo propio de un envío que pasó el "
+        "antivirus y sigue en el almacén.",
+    ),
+)
+class MessageFileUrlView(APIView):
+    required_permissions = {"GET": "conversations.view"}
+
+    def get(self, request: Request, **kwargs: Any) -> Response:
+        def served(conversation_id: Any) -> tuple[str, File] | None:
+            found = selectors.sent_file(conversation_id, kwargs["message_id"])
+            # Un blob que ya no está (purgado o perdido) es el mismo 404, nunca una URL rota.
+            gone = found is None or storage.storage().head(found[1].storage_key) is None
+            return None if gone else found
+
+        return _signed(request, kwargs["conversation_id"], served)
+
+
+def _signed(request: Request, conversation_id: Any, find: Finder) -> Response:
+    """La URL firmada de lo que `find` sirva en esa conversación, tras el permiso (`HasPermission`),
+    el alcance y `shows_body`; si no, el mismo 404."""
+    ectx = request_context(request)
+    assert ectx is not None  # noqa: S101 — `HasPermission` ya lo comprobó
+    query = AttachmentUrlQuerySerializer(data=request.query_params)
+    query.is_valid(raise_exception=True)  # antes de buscar: un 400 no dice si existe
+    mine = scoped(ectx, "conversations.view", Conversation.objects.all())
+    found = mine.filter(pk=conversation_id).first()
+    served = find(found.pk) if found is not None and shows_body(ectx, found) else None
+    if served is None:  # desconocido, ajeno, fuera del alcance o sin servir: el mismo 404
+        raise NotFound
+    kind, file = served
+    inline = query.validated_data["disposition"] == "inline" and file.mime_type in INLINE
+    url = storage.storage().presign_get(
+        file.storage_key, expires_in=EXPIRES, content_type=file.mime_type,
+        filename=generated(kind, file.mime_type),
+        disposition="inline" if inline else "attachment",
+    )  # fmt: skip
+    expires_at = timezone.now() + dt.timedelta(seconds=EXPIRES)
+    response = Response(MessageAttachmentUrlSerializer({"url": url, "expires_at": expires_at}).data)
+    response["Cache-Control"] = storage.PRIVATE_CACHE
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 def _refuse(code: str) -> ApiError:

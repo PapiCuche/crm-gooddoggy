@@ -10,9 +10,10 @@ from django.utils import timezone
 
 from apps.contacts.models import Contact
 from apps.contacts.selectors import is_revoked
-from apps.conversations import policy
+from apps.conversations import outbound_media, policy
 from apps.conversations.media import EXTENSIONS
 from apps.conversations.models import (
+    OUTBOUND_MEDIA,
     ChannelAccount,
     Conversation,
     Credential,
@@ -36,6 +37,14 @@ FILE_FAILURES = ("TOO_LARGE", "TYPE_NOT_ALLOWED", "TYPE_MISMATCH", "ENCRYPTED")
 SERVED = Q(download_status="DONE", message__revoked_at__isnull=True) & (
     Q(message__direction="INBOUND") | Q(message__origin="PHONE_APP")
 )
+# MEDIA-05: el archivo de un medio **saliente** que se puede servir: el suyo (`message-media-out`,
+# nunca un blob entrante ni de otro propósito), con el antivirus en `CLEAN` y un tipo que se envía
+# (`outbound_media.TYPES`: JPEG, PNG o PDF). `SERVED` y `SERVABLE` (lo entrante) no cambian.
+SENT_FILE = Q(purpose=outbound_media.PURPOSE)
+SENDABLE = SENT_FILE & Q(scan_status="CLEAN", mime_type__in=list(outbound_media.TYPES))
+# El mensaje: saliente, de un medio, con su archivo y no eliminado.
+SENT = Q(direction="OUTBOUND", message_type__in=OUTBOUND_MEDIA, file_id__isnull=False,
+         revoked_at__isnull=True)  # fmt: skip
 # Sin responder (F6-09): abierta (ni `RESOLVED` ni `CLOSED`) y lo último lo dijo el cliente. Una
 # nota interna no cuenta (no toca `last_message_direction`). F7b-14: una respuesta cuenta solo si
 # no terminó `FAILED` (`PROVIDER_UNKNOWN` sí cuenta: pudo salir); si ninguna desde el último
@@ -91,6 +100,37 @@ def servable(conversation_id: UUID, attachment_id: UUID) -> tuple[MessageAttachm
     ).first()
     file = None if row is None else File.objects.filter(SERVABLE, pk=row.file_id).first()
     return None if row is None or file is None else (row, file)
+
+
+def sent(page: list[Message]) -> dict[UUID, dict[str, Any]]:
+    """MEDIA-05: el archivo de cada medio saliente de la página, con la forma de `attachments` y
+    el id **del mensaje** (su ruta es `…/messages/{id}/file/url/`): una consulta, ninguna sin
+    salientes. Solo un archivo `message-media-out` se describe; `available`, la regla de
+    `sent_file` (sin mirar al contacto ni al blob)."""
+    mine = {m.file_id: m for m in page if m.direction == "OUTBOUND" and m.file_id
+            and m.message_type in OUTBOUND_MEDIA and m.revoked_at is None}  # fmt: skip
+    files = File.objects.filter(SENT_FILE, pk__in=mine).annotate(ok=SENDABLE) if mine else ()
+    found = {}
+    for file in files:
+        message = mine[file.pk]
+        found[message.pk] = {
+            "id": message.pk, "kind": message.message_type, "status": "DONE",
+            "mime_type": file.mime_type, "size_bytes": file.size_bytes,
+            "scan_status": file.scan_status, "failure_code": None,
+            "available": file.ok and outbound_media.TYPES[file.mime_type] == message.message_type,
+        }  # fmt: skip
+    return found
+
+
+def sent_file(conversation_id: UUID, message_id: UUID) -> tuple[str, File] | None:
+    """MEDIA-05: la clase y el archivo del medio saliente de esa conversación que se puede servir
+    (`SENT` y `SENDABLE`, con el tipo de su mensaje, como el reclamo del envío), o `None` por
+    cualquier otra razón (sin distinguir cuál)."""
+    row = Message.objects.filter(SENT, pk=message_id, conversation_id=conversation_id).first()
+    file = None if row is None else File.objects.filter(SENDABLE, pk=row.file_id).first()
+    if row is None or file is None or outbound_media.TYPES[file.mime_type] != row.message_type:
+        return None
+    return row.message_type, file
 
 
 def channel_accounts() -> QuerySet[ChannelAccount]:

@@ -16,8 +16,8 @@ import { useTenant } from "@/components/app-shell/tenant-context";
 import { AUDIO_TYPES, MediaAudio } from "@/components/inbox/media-audio";
 import { useMediaOrigin } from "@/components/inbox/media-origin";
 import { Button } from "@/components/ui/button";
-import { conversationAttachmentUrl } from "@/lib/api/client";
-import type { MessageAttachment } from "@/lib/api/model";
+import { conversationAttachmentUrl, conversationMessageFileUrl } from "@/lib/api/client";
+import type { ConversationAttachmentUrlParams, MessageAttachment } from "@/lib/api/model";
 import type { ApiError } from "@/lib/http";
 
 // El archivo de un medio entrante (F7-09a3). Solo se pide la URL firmada al pulsar «Descargar» y solo
@@ -31,6 +31,8 @@ import type { ApiError } from "@/lib/http";
 // CSP admite el almacén (`useMediaOrigin`); si no, sigue «Descargar».
 // MEDIA-02: igual un audio Ogg, M4A, MP3 o AAC se escucha en la burbuja (`MediaAudio`); AMR, no.
 // MEDIA-03: un PDF del cliente nunca se muestra en la burbuja: solo «Descargar» (siempre adjunto).
+// MEDIA-05: lo que envió el equipo (`sent`, por la dirección del mensaje que pasa la burbuja) usa su
+// propia ruta con el id del mensaje; nunca la de los adjuntos. Su imagen, igual; su PDF, «Abrir».
 const INLINE_KINDS = new Set(["IMAGE", "STICKER"]);
 const INLINE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 // Por montaje: la URL y una sola más tras un error de carga (firma caducada). Un adjunto que cae a
@@ -61,6 +63,18 @@ const FAILURES: Record<string, { icon: ReactNode; text: string }> = {
   TOO_LARGE: { icon: <TriangleAlert aria-hidden />, text: "tooLarge" },
 };
 
+// La URL firmada: la ruta la elige `sent` (la dirección del mensaje), nunca el adjunto.
+function signUrl(
+  slug: string,
+  conversationId: string,
+  attachment: MessageAttachment,
+  sent: boolean,
+  params?: ConversationAttachmentUrlParams,
+) {
+  const sign = sent ? conversationMessageFileUrl : conversationAttachmentUrl;
+  return sign(slug, conversationId, attachment.id, params);
+}
+
 // Un enlace que no está en el documento, a otra pestaña sin `opener` ni `Referer` (la URL del CRM no
 // llega al almacén) y solo a http(s): lo que devuelva la API no puede ser un `javascript:`.
 function leave(url: string) {
@@ -87,9 +101,11 @@ export function fileSize(format: ReturnType<typeof useFormatter>, bytes: number)
 export function MediaFile({
   conversationId,
   attachment,
+  sent = false,
 }: {
   conversationId: string;
   attachment: MessageAttachment;
+  sent?: boolean; // un medio saliente (MEDIA-05)
 }) {
   const t = useTranslations("inbox.file");
   const origin = useMediaOrigin();
@@ -115,14 +131,11 @@ export function MediaFile({
     INLINE_KINDS.has(attachment.kind) &&
     INLINE_TYPES.has(attachment.mime_type ?? "") &&
     !GAVE_UP.has(attachment.id);
-  const download = <MediaDownload conversationId={conversationId} attachment={attachment} />;
-  if (origin !== null && attachment.kind === "AUDIO" && AUDIO_TYPES.has(attachment.mime_type ?? ""))
+  const download = <MediaDownload {...{ conversationId, attachment, sent }} />;
+  const audio = attachment.kind === "AUDIO" && AUDIO_TYPES.has(attachment.mime_type ?? "");
+  if (origin !== null && audio && !sent)
     return <MediaAudio {...{ conversationId, attachment, origin, download }} />;
-  return inline ? (
-    <MediaImage conversationId={conversationId} attachment={attachment} origin={origin} />
-  ) : (
-    download
-  );
+  return inline ? <MediaImage {...{ conversationId, attachment, origin, sent }} /> : download;
 }
 
 // La imagen en línea (MEDIA-01): la URL `inline` se pide al acercarse a la vista, nunca toda la
@@ -132,10 +145,12 @@ function MediaImage({
   conversationId,
   attachment,
   origin,
+  sent,
 }: {
   conversationId: string;
   attachment: MessageAttachment;
   origin: string;
+  sent: boolean;
 }) {
   const t = useTranslations("inbox.file");
   const { organization } = useTenant();
@@ -159,12 +174,9 @@ function MediaImage({
   };
   const sign = useMutation<void, ApiError>({
     mutationFn: async () => {
-      const { url } = await conversationAttachmentUrl(
-        organization.slug,
-        conversationId,
-        attachment.id,
-        { disposition: "inline" },
-      );
+      const { url } = await signUrl(organization.slug, conversationId, attachment, sent, {
+        disposition: "inline",
+      });
       const target = new URL(url); // `javascript:` y `data:` tienen el origen `null`
       if (target.origin !== origin) throw new Error("unexpected origin");
       live.current = target.href;
@@ -212,7 +224,7 @@ function MediaImage({
   if (failed)
     return (
       <div ref={fallback}>
-        <MediaDownload conversationId={conversationId} attachment={attachment} />
+        <MediaDownload {...{ conversationId, attachment, sent }} />
       </div>
     );
   const picture = (className: string) =>
@@ -221,7 +233,7 @@ function MediaImage({
       // eslint-disable-next-line @next/next/no-img-element
       <img
         src={src}
-        alt={t("image")}
+        alt={t(sent ? "sentImage" : "image")}
         referrerPolicy="no-referrer"
         decoding="async"
         className={className}
@@ -235,7 +247,7 @@ function MediaImage({
           ref={thumb}
           type="button"
           aria-haspopup="dialog"
-          aria-label={t("enlarge")}
+          aria-label={t(sent ? "sentEnlarge" : "enlarge")}
           className="focus-visible:outline-foreground block overflow-hidden rounded-[10px] transition-transform duration-150 ease-out focus-visible:outline-2 focus-visible:outline-offset-2 active:scale-[0.97]"
           onClick={() => setBig(true)}
         >
@@ -249,7 +261,7 @@ function MediaImage({
       {big ? (
         <dialog
           ref={viewer}
-          aria-label={t("image")}
+          aria-label={t(sent ? "sentImage" : "image")}
           className="step-up-dialog m-0 h-dvh max-h-none w-screen max-w-none bg-black p-0 text-white backdrop:bg-black/80 open:flex"
           onClose={() => {
             setBig(false);
@@ -259,7 +271,7 @@ function MediaImage({
         >
           <div className="flex min-h-0 w-full flex-col gap-3 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
             <div className="flex items-start justify-end gap-2">
-              <MediaDownload conversationId={conversationId} attachment={attachment} />
+              <MediaDownload {...{ conversationId, attachment, sent }} />
               <Button
                 type="button"
                 variant="ghost"
@@ -278,22 +290,23 @@ function MediaImage({
   );
 }
 
-// «Descargar» (F7-09a3): la URL se pide al pulsar y se abre una vez en otra pestaña.
+// «Descargar» (F7-09a3), o «Abrir» lo enviado (MEDIA-05): la URL se pide al pulsar y se abre una vez
+// en otra pestaña.
 function MediaDownload({
   conversationId,
   attachment,
+  sent,
 }: {
   conversationId: string;
   attachment: MessageAttachment;
+  sent: boolean;
 }) {
   const t = useTranslations("inbox.file");
   const format = useFormatter();
   const { organization } = useTenant();
   const open = useMutation<void, ApiError>({
     mutationFn: async () =>
-      leave(
-        (await conversationAttachmentUrl(organization.slug, conversationId, attachment.id)).url,
-      ),
+      leave((await signUrl(organization.slug, conversationId, attachment, sent)).url),
     networkMode: "always",
     gcTime: 0,
   });
@@ -306,11 +319,11 @@ function MediaDownload({
         variant="accent"
         className="max-lg:h-11"
         aria-disabled={open.isPending}
-        aria-label={detail ? t("download", { detail }) : undefined}
+        aria-label={detail ? t(sent ? "sentOpen" : "download", { detail }) : undefined}
         onClick={() => open.isPending || open.mutate()}
       >
         <Download aria-hidden />
-        {open.isPending ? t("opening") : t("save")}
+        {open.isPending ? t("opening") : t(sent ? "open" : "save")}
       </Button>
       {detail ? <span className="text-muted text-xs">{detail}</span> : null}
       {open.isError && open.error?.status !== 401 ? (

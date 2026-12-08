@@ -89,6 +89,8 @@ export * from "./conversationAttachmentUrlDisposition";
 export * from "./conversationAttachmentUrlParams";
 export * from "./conversationContact";
 export * from "./conversationDetail";
+export * from "./conversationMessageFileUrlDisposition";
+export * from "./conversationMessageFileUrlParams";
 export * from "./conversationMessagesListParams";
 export * from "./conversationQuickRepliesListParams";
 export * from "./conversationsAccountOptionsParams";

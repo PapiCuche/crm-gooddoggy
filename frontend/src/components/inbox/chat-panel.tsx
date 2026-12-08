@@ -543,8 +543,8 @@ const META_ERROR = /^[0-9]{1,10}(\/[0-9]{1,10})?$/; // como `messages_error_deta
 // `delivery_status` es un texto libre en el servidor: solo un estado conocido llega a `t()` y a
 // `MARKS` (`t.has` dice que sí de claves del prototipo como `constructor`).
 const STATES: readonly string[] = Object.keys(MARKS);
-// Un medio (F7-09a2b): su clase con un icono y un rótulo fijos, y debajo su archivo si es entrante
-// (`MediaFile`, F7-09a3). Un documento sale (F7-09b3) y, solo PDF, también entra (MEDIA-03).
+// Un medio (F7-09a2b): su clase con un icono y un rótulo fijos, y debajo su archivo (`MediaFile`,
+// F7-09a3; el saliente, MEDIA-05). Un documento sale (F7-09b3) y, solo PDF, entra (MEDIA-03).
 // `Object.hasOwn`: ni `constructor` ni otra clave del prototipo.
 const MEDIA: Record<string, ReactNode> = {
   IMAGE: <ImageIcon aria-hidden className="size-3.5" />,
@@ -667,9 +667,17 @@ function Bubble({
           <Plain>{message.body}</Plain>
         </p>
       )}
-      {/* Sin `contacts.view` (cuerpo `null`) el contenido no se ve: tampoco el estado del archivo. */}
-      {media && message.attachment && message.body !== null ? (
-        <MediaFile conversationId={conversationId} attachment={message.attachment} />
+      {/* Sin `contacts.view` (cuerpo `null`) el contenido no se ve: tampoco el estado del archivo.
+          MEDIA-05: lo enviado, solo si se sirve (sus textos de espera hablan de lo recibido). */}
+      {media &&
+      message.attachment &&
+      message.body !== null &&
+      (!outbound || message.attachment.available) ? (
+        <MediaFile
+          conversationId={conversationId}
+          attachment={message.attachment}
+          sent={outbound}
+        />
       ) : null}
       <p className="flex flex-wrap items-center gap-x-2 text-xs opacity-80">
         <span>

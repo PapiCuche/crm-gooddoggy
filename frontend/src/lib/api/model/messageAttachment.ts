@@ -43,7 +43,7 @@ export interface MessageAttachment {
    * * `ERROR` - Error
    */
   scan_status: ScanStatusEnum | NullEnum | null;
-  /** Si `…/attachments/{id}/url/` lo sirve ahora (solo con antivirus `CLEAN`). */
+  /** Si su ruta (`…/attachments/{id}/url/`, o `…/messages/{id}/file/url/` en un saliente) lo sirve ahora (solo con antivirus `CLEAN`). */
   available: boolean;
   /**
    * Con `FAILED`, si fue por el archivo: `TOO_LARGE`, `TYPE_NOT_ALLOWED`, `TYPE_MISMATCH` o `ENCRYPTED` (un PDF cifrado: bloqueado por seguridad). Si no, `null`.
