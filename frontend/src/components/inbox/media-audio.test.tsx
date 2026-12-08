@@ -29,9 +29,19 @@ const reply = (status: number, body: unknown) => async () =>
   new Response(JSON.stringify(body), { status });
 const json = (n: number) => ({ url: signedFor(n), expires_at: "x" });
 const urls = (...n: number[]) => n.forEach((one) => replies.push(reply(200, json(one))));
+// El reloj de pared (caducidad de la URL) y el monótono (topes) avanzan juntos.
+let base: [number, number];
+let elapsed: number;
+const advance = (ms: number) => {
+  elapsed += ms;
+  vi.spyOn(Date, "now").mockReturnValue(base[0] + elapsed);
+  vi.spyOn(performance, "now").mockReturnValue(base[1] + elapsed);
+};
 
 beforeEach(() => {
   replies = [];
+  base = [Date.now(), performance.now()];
+  elapsed = 0;
   fetchMock = vi.fn(async () => (replies.shift() ?? reply(500, { code: "X" }))());
   vi.stubGlobal("fetch", fetchMock);
   codecs = () => "probably";
@@ -126,7 +136,12 @@ describe("MediaAudio (MEDIA-02)", () => {
     expect(more).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(more);
     expect(more).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: /Descargar el archivo \(OGG/ })).toBeVisible();
+    const save = screen.getByRole("button", { name: /Descargar el archivo \(OGG/ });
+    expect(save).toBeVisible();
+    expect(save).toHaveFocus(); // el foco entra al menú
+    expect(document.getElementById(more.getAttribute("aria-controls")!)).toContainElement(save);
+    fireEvent.click(more);
+    expect(screen.queryByRole("button", { name: /Descargar/ })).toBeNull();
   });
 
   it("controles: duración en el nombre, barra con teclado ±5 s y velocidad 1× → 1.5× → 2× → 1×", async () => {
@@ -156,9 +171,14 @@ describe("MediaAudio (MEDIA-02)", () => {
       expect(screen.getByRole("button", { name: `Velocidad ${label}` })).toHaveTextContent(label);
       expect([node.playbackRate, node.defaultPlaybackRate]).toEqual([rate, rate]);
     }
-    act(() => metadata(node, Infinity)); // sin total ni barra
+    act(() => metadata(node, Infinity)); // sin total, pero ±5 s con teclado y sin tope
     expect(container.textContent).not.toContain("/");
-    expect(bar).toBeDisabled();
+    expect(bar).toBeEnabled();
+    fireEvent.keyDown(bar, { key: "ArrowRight" });
+    fireEvent.keyDown(bar, { key: "ArrowRight" });
+    expect(node.currentTime).toBe(52);
+    expect(bar).toHaveValue("52");
+    expect(bar).toHaveAttribute("aria-valuetext", "0:52");
   });
 
   it("caduca al avanzar después de 60 s: otra URL, la misma posición y sigue; dos veces", async () => {
@@ -185,12 +205,74 @@ describe("MediaAudio (MEDIA-02)", () => {
     expect(node.defaultPlaybackRate).toBe(1.5); // la velocidad sobrevive a la recarga
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Pausar el audio" }));
-    node.currentTime = 90; // en pausa: la posición vuelve, pero no suena
+    node.currentTime = 90; // en pausa: ninguna petición hasta volver a reproducir
     fireEvent.error(node);
+    advance(51_000);
+    fireEvent.seeking(node);
+    await settle();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    play();
     await waitFor(() => expect(node).toHaveAttribute("src", signedFor(4)));
     act(() => metadata(node, 120));
     expect(node.currentTime).toBe(90);
-    expect(playMock).toHaveBeenCalledTimes(3);
+    expect(playMock).toHaveBeenCalledTimes(4);
+    fireEvent.click(screen.getByRole("button", { name: "Pausar el audio" }));
+    play(); // la pendiente ya se pidió: no otra
+    await settle();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("desmontado con la URL en camino: no la usa ni pide otra", async () => {
+    const answer = later(1);
+    show([voice()]);
+    play();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    cleanup();
+    answer();
+    await settle();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(playMock).not.toHaveBeenCalled();
+  });
+
+  it("un error no cuenta como pausa: la URL nueva sigue sonando", async () => {
+    urls(1, 2);
+    const { container } = show([voice()]);
+    const node = media(container);
+    play();
+    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(1)));
+    act(() => metadata(node, 120));
+    fireEvent.canPlay(node);
+    Object.defineProperty(node, "error", { value: { code: 2 }, configurable: true });
+    fireEvent.pause(node); // el navegador pausa por el error de red
+    expect(screen.getByRole("button", { name: "Pausar el audio" })).toBeVisible();
+    fireEvent.error(node);
+    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(2)));
+    expect(playMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("avanzar mientras llega la URL nueva, aún sin metadatos: vale la última posición pedida", async () => {
+    urls(1, 2);
+    const { container } = show([voice()]);
+    const node = media(container);
+    Object.defineProperty(node, "buffered", { value: { length: 0 } });
+    play();
+    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(1)));
+    act(() => metadata(node, 120));
+    fireEvent.canPlay(node);
+    node.currentTime = 40;
+    fireEvent.timeUpdate(node);
+    fireEvent.error(node);
+    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(2)));
+    node.currentTime = 0; // la carga nueva empieza en 0, aún sin metadatos (readyState 0)
+    const answer = later(3);
+    advance(51_000);
+    fireEvent.waiting(node); // vieja otra vez: pide la tercera con la posición 0 del elemento
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "ArrowRight" });
+    answer();
+    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(3)));
+    act(() => metadata(node, 120));
+    expect(node.currentTime).toBe(45);
   });
 
   it("sin permiso del navegador para sonar (NotAllowedError) queda en pausa, sin otra URL", async () => {
@@ -321,18 +403,64 @@ describe("MediaAudio (MEDIA-02)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("un almacén roto no repite peticiones: como mucho 5 URLs por montaje", async () => {
-    urls(1, 2, 3, 4, 5, 6);
-    const { container } = show([voice()]);
+  it("un almacén que suena un momento y falla cada 15 s: 3 reintentos y nunca más", async () => {
+    const one = voice();
+    urls(1, 2, 3, 4, 5, 6, 7, 8);
+    const { container } = show([one]);
     const node = media(container);
     play();
-    for (let n = 1; n <= 5; n += 1) {
+    for (let n = 1; n <= 4; n += 1) {
       await waitFor(() => expect(node).toHaveAttribute("src", signedFor(n)));
       fireEvent.canPlay(node); // cada URL «funciona» un momento y vuelve a fallar
+      advance(15_000);
       fireEvent.error(node);
     }
     expect(await screen.findByRole("alert")).toHaveTextContent("No se pudo reproducir.");
+    advance(600_000); // diez minutos después, ni otra petición ni un reproductor
+    cleanup();
+    show([one]);
+    await settle();
+    expect(screen.getByRole("alert")).toHaveTextContent("No se pudo reproducir.");
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("renovaciones seguidas (un reloj adelantado: valen 5 s): como mucho 5 URLs por minuto", async () => {
+    const old = new Date(0).toISOString();
+    for (let n = 1; n <= 6; n += 1)
+      replies.push(reply(200, { url: signedFor(n), expires_at: old }));
+    const { container } = show([voice()]);
+    const node = media(container);
+    Object.defineProperty(node, "buffered", { value: { length: 0 } });
+    play();
+    for (let n = 1; n <= 5; n += 1) {
+      await waitFor(() => expect(node).toHaveAttribute("src", signedFor(n)));
+      fireEvent.canPlay(node);
+      advance(6_000);
+      fireEvent.seeking(node);
+    }
+    expect(await screen.findByRole("alert")).toHaveTextContent("No se pudo reproducir.");
     expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it("un audio largo usado 11 minutos: renueva cada 55 s, por error o al avanzar, sin rendirse", async () => {
+    urls(...Array.from({ length: 14 }, (_, i) => i + 1));
+    const { container } = show([voice()]);
+    const node = media(container);
+    Object.defineProperty(node, "buffered", { value: { length: 0 } });
+    play();
+    for (let n = 1; n <= 13; n += 1) {
+      await waitFor(() => expect(node).toHaveAttribute("src", signedFor(n)));
+      act(() => metadata(node, 900));
+      fireEvent.canPlay(node);
+      advance(55_000);
+      node.currentTime = n * 50;
+      if (n % 2)
+        fireEvent.error(node); // el 403 de la URL caducada
+      else fireEvent.seeking(node);
+    }
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(14));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(playMock).toHaveBeenCalledTimes(14);
   });
 
   it.each([
@@ -362,6 +490,25 @@ describe("MediaAudio (MEDIA-02)", () => {
     expect(vi.mocked(HTMLMediaElement.prototype.pause).mock.contexts[0]).toBe(first);
     expect(screen.getAllByRole("button", { name: "Pausar el audio" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: /^Reproducir el audio/ })).toHaveLength(1);
+  });
+
+  it("gana el último audio que la persona pulsó, no la última URL en llegar", async () => {
+    const answer = later(1);
+    urls(2);
+    // Un audio que nunca sonó no avisa con `pause`: hay que olvidar que se quería oír.
+    vi.mocked(HTMLMediaElement.prototype.pause).mockImplementation(() => {});
+    const { container } = show([voice(), voice()]);
+    const [first, second] = [media(container, 0), media(container, 1)];
+    play(0);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    play(0); // el segundo (el primero aún espera su URL)
+    await waitFor(() => expect(second).toHaveAttribute("src", signedFor(2)));
+    answer();
+    await waitFor(() => expect(first).toHaveAttribute("src", signedFor(1)));
+    await settle();
+    expect(vi.mocked(playMock).mock.contexts).toEqual([second]);
+    expect(vi.mocked(HTMLMediaElement.prototype.pause).mock.contexts).not.toContain(second);
+    expect(screen.getAllByRole("button", { name: "Pausar el audio" })).toHaveLength(1);
   });
 
   it("un navegador sin Ogg/Opus: solo «Descargar», con su explicación y sin pedir nada", () => {

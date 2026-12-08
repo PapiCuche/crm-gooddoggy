@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
   useEffect,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
@@ -32,11 +33,18 @@ const STEP = 5; // segundos por tecla
 // La URL dura 60 s y `<audio>` la vuelve a pedir (Range) al avanzar: un error pide otra URL **una**
 // vez por episodio (se cierra cuando vuelve a haber datos, `canplay`), con la posición y el estado.
 // WebKit no avisa con `error` (repite el 403 en silencio): avanzar fuera de lo cargado, o quedarse
-// esperando datos, con una URL vieja (`freshFor`) pide otra antes. Tope por montaje: un almacén
-// roto nunca repite peticiones a la API sin fin.
+// esperando datos, con una URL vieja (`freshFor`) pide otra antes. Topes (reloj monótono): 5 URLs
+// en cualquier minuto, y 3 reintentos por montaje por una URL que falla antes de 30 s (no caducó:
+// el almacén la rechaza), aunque haya `canplay` entre medias. Las renovaciones de un audio largo
+// van cada ~50 s y no tocan ninguno; un almacén roto llega a un tope y se deja para siempre.
 const MAX_URLS = 5;
+const WINDOW = 60_000;
+const MAX_FAILS = 3;
+const YOUNG = 30_000;
 const GAVE_UP = new Set<string>(); // como la imagen: ya no se reintenta en esta vista de la página
-let current: HTMLAudioElement | null = null; // un solo audio suena a la vez en el chat
+// Un solo audio a la vez en el chat: el último que la persona eligió; `stop` apaga el anterior,
+// aunque su URL siga en camino (si no, al llegar arrancaría y pausaría al elegido).
+let current: { node: HTMLAudioElement; stop: () => void } | null = null;
 
 const noop = () => () => {};
 // Cuánto vale una URL aquí: hasta 10 s antes de su `expires_at` (60 s en el backend), entre 5 y 50 s:
@@ -71,17 +79,22 @@ export function MediaAudio({
   const holder = useRef<HTMLDivElement>(null);
   const fallback = useRef<HTMLDivElement>(null);
   const refocus = useRef(false);
-  const urls = useRef(0);
+  const asked = useRef<number[]>([]); // cuándo se pidió cada URL (`performance.now()`)
   const retried = useRef(false);
+  const failures = useRef(0); // errores de una URL joven (`YOUNG`) en este montaje
+  const gotAt = useRef(0); // cuándo llegó la URL actual (`performance.now()`)
   const want = useRef(false); // la persona quiere oírlo (sobrevive a un error y a la URL nueva)
   const resume = useRef<number | null>(null);
   const staleAt = useRef(0);
   const asking = useRef(false); // una URL en camino: ni otra petición ni un reintento por la vieja
+  const owed = useRef(false); // en pausa nunca se pide una URL: se pide al volver a reproducir
   const [on, setOn] = useState(false);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(Number.NaN);
   const [speed, setSpeed] = useState(0);
   const [menu, setMenu] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+  const menuId = useId();
   const [failed, setFailed] = useState(() => GAVE_UP.has(attachment.id));
   // En el servidor se supone que sí; el navegador lo corrige al hidratar.
   const playable = useSyncExternalStore(
@@ -99,6 +112,16 @@ export function MediaAudio({
     node.play().catch((error: unknown) => {
       if ((error as Error | null)?.name === "NotAllowedError") playing(false);
     });
+  const claim = (node: HTMLAudioElement) => {
+    if (current && current.node !== node) current.stop();
+    current = {
+      node,
+      stop: () => {
+        playing(false);
+        node.pause();
+      },
+    };
+  };
   const giveUp = () => {
     GAVE_UP.add(attachment.id);
     refocus.current = !!holder.current?.contains(document.activeElement);
@@ -120,10 +143,15 @@ export function MediaAudio({
       if (target.origin !== origin) throw new Error("unexpected origin");
       const node = audio.current;
       if (!node) return;
-      // La posición de ahora (la persona pudo seguir avanzando mientras llegaba), si ya la hay.
-      const position = node.readyState >= HTMLMediaElement.HAVE_METADATA ? node.currentTime : at;
+      // La posición de ahora (la persona pudo seguir avanzando mientras llegaba): la del elemento si
+      // ya tiene metadatos; si no, la última pedida (`resume`) antes que la del momento de pedirla.
+      const position =
+        node.readyState >= HTMLMediaElement.HAVE_METADATA
+          ? node.currentTime
+          : (resume.current ?? at);
       resume.current = position > 0 ? position : null;
       node.src = target.href;
+      gotAt.current = performance.now();
       staleAt.current = Date.now() + freshFor(expires_at);
       if (want.current) void start(node);
     },
@@ -136,8 +164,15 @@ export function MediaAudio({
   });
   const request = (at: number) => {
     if (asking.current) return;
-    if (urls.current >= MAX_URLS) return giveUp();
-    urls.current += 1;
+    if (!want.current) {
+      owed.current = true;
+      return;
+    }
+    owed.current = false;
+    const now = performance.now();
+    asked.current = asked.current.filter((then) => now - then < WINDOW);
+    if (asked.current.length >= MAX_URLS) return giveUp();
+    asked.current.push(now);
     asking.current = true;
     sign.mutate(at);
   };
@@ -150,13 +185,17 @@ export function MediaAudio({
       return;
     }
     playing(true);
-    if (node.getAttribute("src")) void start(node);
-    else request(0); // la primera URL, solo al pulsar
+    claim(node);
+    // La primera URL, solo al pulsar; o la que quedó pendiente en pausa.
+    if (!node.getAttribute("src") || owed.current) request(resume.current ?? node.currentTime);
+    else void start(node);
   };
   const broken = () => {
     const node = audio.current;
     if (!node?.getAttribute("src") || asking.current) return;
     if (retried.current) return giveUp();
+    const young = performance.now() - gotAt.current < YOUNG;
+    if (young && ++failures.current > MAX_FAILS) return giveUp();
     retried.current = true;
     request(resume.current ?? node.currentTime);
   };
@@ -171,7 +210,7 @@ export function MediaAudio({
   };
   const seek = (to: number) => {
     const node = audio.current;
-    if (!node || !Number.isFinite(duration)) return;
+    if (!node || Number.isNaN(duration)) return; // `Infinity` (sin total): se avanza igual
     const at = Math.min(Math.max(to, 0), duration);
     // La URL nueva aún carga: la posición se aplica al llegar sus metadatos.
     if (resume.current !== null) resume.current = at;
@@ -195,9 +234,12 @@ export function MediaAudio({
   useEffect(() => {
     const node = audio.current;
     return () => {
-      if (current === node) current = null;
+      if (current?.node === node) current = null;
     };
   }, []);
+  useEffect(() => {
+    if (menu) panel.current?.querySelector("button")?.focus();
+  }, [menu]);
   useEffect(() => {
     if (failed && refocus.current) fallback.current?.querySelector("button")?.focus();
   }, [failed]);
@@ -228,10 +270,10 @@ export function MediaAudio({
         <input
           type="range"
           min={0}
-          max={finite ? duration : 0}
+          max={finite ? duration : time}
           step="any"
-          value={finite ? Math.min(time, duration) : 0}
-          disabled={!finite}
+          value={finite ? Math.min(time, duration) : time}
+          disabled={Number.isNaN(duration)}
           aria-label={t("audioPosition")}
           aria-valuetext={total ? t("audioAt", { time: clock(time), total }) : clock(time)}
           className="accent-foreground h-11 min-w-0 flex-1 disabled:opacity-50"
@@ -255,18 +297,20 @@ export function MediaAudio({
           className="size-11 px-0"
           aria-label={t("audioMore")}
           aria-expanded={menu}
+          aria-controls={menuId}
           onClick={() => setMenu(!menu)}
         >
           <Ellipsis aria-hidden />
         </Button>
       </div>
-      {menu ? download : null}
+      <div ref={panel} id={menuId} hidden={!menu}>
+        {download}
+      </div>
       <audio
         ref={audio}
         preload="none"
         onPlay={(event) => {
-          if (current && current !== event.currentTarget) current.pause();
-          current = event.currentTarget;
+          claim(event.currentTarget);
           playing(true);
         }}
         onPause={(event) => event.currentTarget.error || playing(false)} // un error no es pausar
