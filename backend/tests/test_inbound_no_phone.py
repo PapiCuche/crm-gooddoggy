@@ -56,7 +56,7 @@ def test_a_message_without_a_phone_is_no_phone_creates_nothing_and_empties_the_p
     found = no_phone() if sender == "absent" else no_phone() | {"from": sender}
     assert run(found) == {"IGNORED": 1}
     assert run(found) == {}  # la misma entrega dos veces: una sola fila
-    row = rows(migrator)["wa:msg:wamid.1"]
+    row = rows(migrator)[webhooks.key("msg", "wamid.1")]
     assert (row["status"], row["ignored_reason"], row["payload"]) == ("IGNORED", "NO_PHONE", None)
     assert snap(crm.a) == SimpleNamespace(contacts=[], conversations=[], messages=[])
     audit = migrator.execute(
@@ -75,7 +75,7 @@ def test_a_present_but_malformed_phone_is_still_bad_phone(
     make(crm.a)
     caplog.set_level(logging.DEBUG)
     assert run(webhooks.text_message("Hola", wamid="wamid.1") | {"from": sender}) == {"IGNORED": 1}
-    assert rows(migrator)["wa:msg:wamid.1"]["ignored_reason"] == "BAD_PHONE"
+    assert rows(migrator)[webhooks.key("msg", "wamid.1")]["ignored_reason"] == "BAD_PHONE"
     assert snap(crm.a).contacts == [] and logged(caplog) == []
 
 
@@ -84,7 +84,7 @@ def test_a_reaction_without_a_phone_is_still_a_reaction(crm: SimpleNamespace, mi
     found = webhooks.reaction("wamid.OUT1") | {"from_user_id": BSUID}
     del found["from"]
     assert run(found) == {"IGNORED": 1}
-    assert rows(migrator)["wa:msg:wamid.SIMIN000003"]["ignored_reason"] == "REACTION"
+    assert rows(migrator)[webhooks.key("msg", "wamid.SIMIN000003")]["ignored_reason"] == "REACTION"
 
 
 def test_the_log_line_has_the_account_type_and_a_flag_never_the_user_id_text_or_name(
@@ -150,10 +150,10 @@ def test_a_non_text_from_with_a_forged_flag_is_bad_phone_and_the_flag_is_overwri
     raw = webhooks.encode(webhooks.envelope(found))
     assert raw.count(b'"SENDER"') == 1  # el cuerpo crudo: `1e999` no sale de `json.dumps`
     assert post(webhooks.deliver(raw.replace(b'"SENDER"', sender))).status_code == 200
-    stored = rows(migrator)["wa:msg:wamid.1"]["payload"]
+    stored = rows(migrator)[webhooks.key("msg", "wamid.1")]["payload"]
     assert stored["user_id_seen"] is False and stored["from"] is not None
     assert ingress.process() == {"IGNORED": 1}
-    row = rows(migrator)["wa:msg:wamid.1"]
+    row = rows(migrator)[webhooks.key("msg", "wamid.1")]
     assert (row["ignored_reason"], row["payload"]) == ("BAD_PHONE", None)
     assert logged(caplog) == [] and snap(crm.a).contacts == []
     private_free(caplog)
@@ -190,9 +190,9 @@ def test_the_number_of_a_writes_only_in_a_and_never_in_b(
     routed = {k: (r["routed_organization_id"], r["routed_channel_account_id"], r["ignored_reason"])
               for k, r in found.items()}  # fmt: skip
     assert routed == {
-        "wa:msg:wamid.1": (crm.a, mine.pk, "NO_PHONE"),
-        "wa:msg:wamid.2": (crm.b, theirs.pk, "NO_PHONE"),
-        "wa:msg:wamid.3": (None, None, "WABA_MISMATCH"),
+        webhooks.key("msg", "wamid.1"): (crm.a, mine.pk, "NO_PHONE"),
+        webhooks.key("msg", "wamid.2"): (crm.b, theirs.pk, "NO_PHONE"),
+        webhooks.key("msg", "wamid.3"): (None, None, "WABA_MISMATCH"),
     }
     assert [(m["organization_id"], m["channel_account_id"]) for m in logged(caplog)] == [
         (str(crm.a), str(mine.pk)), (str(crm.b), str(theirs.pk)),

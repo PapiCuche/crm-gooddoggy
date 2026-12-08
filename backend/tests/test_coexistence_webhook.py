@@ -21,6 +21,7 @@ from core.ids import new_id
 from core.tenancy.scope import tenant_scope
 from tests.factories import make_user
 from tests.meta_sim import coexistence as sim
+from tests.meta_sim import webhooks
 from tests.meta_sim.graph import TEST_TOKEN, FakeGraph
 from tests.meta_sim.webhooks import BSUID, CUSTOMER, PHONE_NUMBER_ID, WABA_ID, deliver, encode
 from tests.test_authorization import give
@@ -122,7 +123,7 @@ def test_every_coexistence_shape_becomes_its_item_with_its_key(
     monkeypatch.setattr(meta_webhook, "time", RECEIVED)  # sin `entry.time`
     found = {name: parse(sent.body).items for name, sent in sim.catalogue().items()}
     assert [(i.kind, i.key) for i in found["echo_text"]] == [
-        ("echo", "wa:echo:wamid.SIMECHO000001")
+        ("echo", webhooks.key("echo", "wamid.SIMECHO000001"))
     ]
     (chunk,) = found["history"]
     assert chunk.kind == "history" and chunk.key.startswith(f"wa:history:{PHONE_NUMBER_ID}:0:1:")
@@ -164,7 +165,9 @@ def test_a_bad_item_is_discarded_alone_and_the_rest_of_the_change_still_counts()
     parsed = parse(sim.contacts(edited, anonymous, sim.contact("remove")).body)
     assert [i.key.split(":")[4] for i in parsed.items] == ["remove"] and len(parsed.rejected) == 2
     parsed = parse(sim.echoes(sim.echo(wamid=" spaced"), sim.echo(wamid="wamid.OK")).body)
-    assert [i.key for i in parsed.items] == ["wa:echo:wamid.OK"] and parsed.rejected == ["mid"]
+    assert [i.key for i in parsed.items] == [
+        webhooks.key("echo", "wamid.OK")
+    ] and parsed.rejected == ["mid"]
     media = sim.signed("history", sim.numbered(messages=[{"id": "x"}]))  # D-COEX-10: fuera
     assert parse(media.body) == meta_webhook.Parsed([], ["history"])
 

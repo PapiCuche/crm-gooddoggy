@@ -5,6 +5,9 @@ import hmac
 import json
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
+
+from core import sealed
 
 # Evidentemente de prueba, sin la forma de ninguna credencial real. No se usa fuera de tests.
 TEST_APP_SECRET = "meta-sim-test-app-secret-not-real"  # noqa: S105 — dato ficticio de test
@@ -16,6 +19,12 @@ BSUID = "ZZ.1000000000000000001"  # `user_id` (BSUID): la forma de Meta, `<país
 MEDIA_HOST = "lookaside.fbsbx.com"  # donde Meta sirve los medios (a confirmar)
 SIGNATURE_HEADER = "X-Hub-Signature-256"
 UNSUPPORTED_KINDS = ("image", "audio", "video", "document", "sticker", "location", "contacts")
+
+
+def key(prefix: str, wamid: str, state: str | None = None) -> str:
+    """La clave de un mensaje, un eco o un estado desde F7-13d11: el HMAC del `wamid`."""
+    found = f"wa:{prefix}:{sealed.digest('ingress.wa_wamid', quote(wamid, safe='').encode())}"
+    return found if state is None else f"{found}:{quote(state, safe='')}"
 
 
 def sign(body: bytes, secret: str = TEST_APP_SECRET) -> str:

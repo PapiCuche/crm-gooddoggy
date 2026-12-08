@@ -560,9 +560,10 @@ def test_one_delivery_out_of_order_follows_the_time_of_each_word(
 ) -> None:
     live(crm.a)
     older = "BAJA" if newer == "ALTA" else "ALTA"
-    deliver(  # `store` guarda por clave: la más nueva (`wamid.A`) se procesa primero
-        webhooks.text_message(newer, wamid="wamid.A", at=ago(10)),
-        webhooks.text_message(older, wamid="wamid.B", at=ago(20)),
+    first, second = sorted(("wamid.A", "wamid.B"), key=lambda w: webhooks.key("msg", w))
+    deliver(  # `store` guarda por clave (su HMAC, F7-13d11): la más nueva se procesa primero
+        webhooks.text_message(newer, wamid=first, at=ago(10)),
+        webhooks.text_message(older, wamid=second, at=ago(20)),
     )
     assert ingress.process() == {"PROCESSED": 2}
     found = seen(crm.a)
