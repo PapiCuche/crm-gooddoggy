@@ -69,6 +69,8 @@ El paso 1 pide que **todos** los procesos de runtime tengan la clave nueva antes
 
 Quitar una clave antes de terminar el paso 2 **no corrompe nada, pero deja ilegible** lo que aún dependía de ella: se abre de nuevo si la clave vuelve. Mientras tanto un secreto TOTP ilegible no comprueba ningún código: la cuenta no pasa el segundo paso con TOTP (§4). Si la clave no vuelve, recupera el acceso como con un dispositivo perdido (ADR-003, *Operational implications*: códigos de respaldo, otro Owner o soporte de plataforma), no dando de alta otro factor por su cuenta.
 
+> **Nota (F7-13d4 y F7-13d9, [#1360](https://github.com/PapiCuche/crm-gooddoggy/issues/1360), [#1376](https://github.com/PapiCuche/crm-gooddoggy/issues/1376)):** la clave maestra vigente alimenta también los resúmenes con clave de `digest` (HMAC-SHA256 con una clave por propósito derivada con HKDF, en otro dominio que el cifrado): la clave de la ingesta de un contacto de la libreta y de un cambio `other` de WhatsApp. Esos resúmenes no se vuelven a calcular, y rotar la clave **cambia la deduplicación de la ingesta**: un evento que Meta repite a través de la rotación (hasta 7 días) se guarda y se procesa otra vez. Los procesadores de esas clases no escriben nada del CRM al repetirlo. Quitar la clave anterior no afecta a la ingesta.
+
 Una clave comprometida se rota igual, y además los secretos que protegía se dan por expuestos: volver a cifrarlos no los cambia. Tampoco son ya de fiar: mientras esa clave siga en `SECRETS_KEKS`, quien la tenga y pueda escribir en la base de datos fabrica valores que se abren, y volver a cifrar no los distingue de los legítimos. Qué hacer con ellos (obligar a re-enrolar el TOTP, rotar la credencial del proveedor) es del módulo dueño de cada secreto.
 
 ### 6. Sin clave
@@ -83,6 +85,7 @@ Una clave comprometida se rota igual, y además los secretos que protegía se da
 - Guardar secretos fuera de la base de datos (Vault, un gestor del proveedor de nube): el modelo de datos lo prevé para `credentials` (`store`, `credential_reference`); será otra decisión, en su fase.
 - El `fingerprint` de una credencial (un HMAC para detectar reutilización sin descifrar): llega con `credentials`.
 - Los códigos de respaldo de MFA: ADR-003 §4 ya dice que se guardan como hash.
+- Otros usos de la clave maestra además de cifrar: el primero, `digest` para la ingesta (nota del §5), llegó con F7-13d4; cada uno nuevo dice qué pasa al rotar.
 
 ### 8. Lo que el mantenedor puede querer cambiar
 

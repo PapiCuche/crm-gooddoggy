@@ -212,15 +212,17 @@ def test_the_three_functions_are_replaced_in_place_both_ways(migrator: DB) -> No
     with as_migrator():
         call_command("migrate", "conversations", mine.Migration.dependencies[0][1], verbosity=0)
         old = migrator.execute(sql, [list(FUNCTIONS)]).fetchall()
+        call_command("migrate", "conversations", "0088", verbosity=0)  # la `0092` vuelve a cambiar
+        mid = migrator.execute(sql, [list(FUNCTIONS)]).fetchall()
         call_command("migrate", verbosity=0)
     assert migrator.execute(sql, [list(FUNCTIONS)]).fetchall() == now and len(now) == 3
     bodies = {op.name: op for op in mine.Migration.operations if hasattr(op, "old")}
-    for before, after in zip(old, now, strict=True):
+    for before, after in zip(old, mid, strict=True):
         op = bodies[after[0]]
         sent = (op.old.body.replace("%%", "%").strip(), op.body.replace("%%", "%").strip())
         assert (before[2].strip(), after[2].strip()) == sent  # `%%` llega como `%`
         assert before[:2] == after[:2] and before[3:] == after[3:]  # mismo OID, dueño, permisos
         assert after[3:6] == (True, "crm_migrator", f'{{"{FIXED[0]}"}}')
         assert after[7:] == (True, False)
-    changed = [a[0] for b, a in zip(old, now, strict=True) if b[2] != a[2]]
+    changed = [a[0] for b, a in zip(old, mid, strict=True) if b[2] != a[2]]
     assert changed == ["webhook_ingress_insert", "webhook_ingress_refuse"]
