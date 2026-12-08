@@ -10,8 +10,11 @@ un nombre que la base conoce.
 La tabla: cada nombre aceptado que falta en `/usr/share/zoneinfo` de `postgres:18.6`, con el
 destino de su enlace (`L destino alias`) en el `tzdata.zi` del paquete `tzdata` 2026.4. Las cuatro
 zonas de System V (`CST6CDT`, `EST5EDT`, `MST7MDT`, `PST8PDT`) son enlaces de IANA desde 2024b y
-dan la misma hora que su destino desde 1970. `test_timezone_aliases.py` comprueba contra la base
-de test que toda zona aceptada, ya normalizada, está en `pg_timezone_names`.
+dan la misma hora que su destino desde 1970. `test_timezone_aliases.py` comprueba con los datos
+del paquete que cada alias da la misma hora que su zona de 1970 a 2040, y contra la base de test
+que toda zona aceptada, ya normalizada, está en `pg_timezone_names`. La hora de la zona guardada
+la dan los datos del sistema (Python) y los de la imagen de PostgreSQL, que pueden ser más antiguos
+que el paquete (`America/Winnipeg` y su cambio de 2026, por ejemplo).
 """
 
 _TABLE = """

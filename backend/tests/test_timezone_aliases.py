@@ -5,7 +5,7 @@ sesión y motor de autorización. Datos ficticios."""
 
 import datetime as dt
 import threading
-from importlib import import_module
+from importlib import import_module, resources
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -36,8 +36,12 @@ DAY, START, END = dt.timedelta(days=1), dt.datetime(1970, 1, 1, tzinfo=dt.UTC), 
 
 def changes(name: str) -> list[tuple[dt.datetime, Any]]:
     """Cada cambio de hora de la zona de 1970 a 2040, al segundo: un día tras otro y, donde
-    cambia, se busca el segundo. Dos cambios el mismo día se verían como ninguno."""
-    zone = ZoneInfo(name)
+    cambia, se busca el segundo. Dos cambios el mismo día se verían como ninguno. Los datos, los del
+    paquete `tzdata` (de donde sale la tabla) para las dos zonas: `ZoneInfo(name)` leería primero
+    los del sistema, que pueden ser más antiguos y faltarle al alias (CI: `America/Winnipeg` del
+    sistema sin el cambio de 2026 y `Canada/Central` del paquete, con él)."""
+    with resources.files("tzdata.zoneinfo").joinpath(*name.split("/")).open("rb") as data:
+        zone = ZoneInfo.from_file(data, key=name)
 
     def at(t: dt.datetime) -> tuple[Any, Any]:
         local = t.astimezone(zone)
