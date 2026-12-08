@@ -31,6 +31,7 @@ __all__ = ["channel"]  # la fixture, para pytest
 pytestmark = pytest.mark.usefixtures("tenant_db")
 DB = psycopg.Connection[Any]
 MINE = import_module("apps.conversations.migrations.0094_ingress_hash_from_key_all_kinds")
+PREVIOUS = import_module("apps.conversations.migrations.0092_ingress_hash_from_key")
 REHASH = import_module("apps.conversations.migrations.0095_ingress_rehash_all_kinds").REHASH
 FUNCTIONS = ["webhook_ingress_insert", "webhook_ingress_refuse"]
 PROCS = "SELECT proname, oid, prosrc, proacl::text FROM pg_proc WHERE proname = ANY(%s) ORDER BY 1"
@@ -137,7 +138,7 @@ def test_the_rewrite_waits_for_an_open_writer_and_leaves_social_rows(migrator: D
     with as_migrator():
         call_command("migrate", "conversations", "0093", verbosity=0)
     back = migrator.execute(PROCS, [FUNCTIONS]).fetchall()
-    olds = [op.old.body.replace("%%", "%").strip() for op in MINE.Migration.operations[1:3]]
+    olds = [op.body.replace("%%", "%").strip() for op in PREVIOUS.Migration.operations[1:3]]
     assert [r[2].strip() for r in back] == olds and [(r[1], r[3]) for r in back] == [
         (r[1], r[3]) for r in now
     ]
