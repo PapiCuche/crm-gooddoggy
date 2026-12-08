@@ -97,6 +97,7 @@ TENANT_TABLES = ("ai_suggestions", "ai_actions", "ai_runs", *TENANT_TABLES)
 TENANT_TABLES = ("ai_handoff_replies", *TENANT_TABLES)  # F8-08l: a la organización y membresías
 # F11-02: las ejecuciones, delante de sus reglas; todas, delante de las membresías
 TENANT_TABLES = ("automation_runs", "automation_rules", "automation_switches", *TENANT_TABLES)
+TENANT_TABLES = ("media_views", *TENANT_TABLES)  # MEDIA-12: solo referencia a la organización
 PLATFORM_AUDIT = "platform_audit_logs"  # F2-10: platform-owned, la limpia el migrador
 
 

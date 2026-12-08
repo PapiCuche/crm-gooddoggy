@@ -10,6 +10,7 @@ from apps.conversations.api import (
     channels,
     conversations,
     media,
+    media_views,
     messages,
     quick_replies,
 )
@@ -60,6 +61,11 @@ urlpatterns = [
         "conversations/unanswered/",
         conversations.UnansweredCountView.as_view(),
         name="conversations-unanswered",
+    ),
+    path(  # MEDIA-12
+        "conversations/media-views/",
+        media_views.MediaViewsView.as_view(),
+        name="conversations-media-views",
     ),
     path(
         "conversations/<uuid:conversation_id>/",
