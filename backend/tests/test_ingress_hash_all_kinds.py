@@ -33,6 +33,7 @@ DB = psycopg.Connection[Any]
 MINE = import_module("apps.conversations.migrations.0094_ingress_hash_from_key_all_kinds")
 PREVIOUS = import_module("apps.conversations.migrations.0092_ingress_hash_from_key")
 REHASH = import_module("apps.conversations.migrations.0095_ingress_rehash_all_kinds").REHASH
+LATEST = import_module("apps.conversations.migrations.0097_ingress_keyed_wamid")
 FUNCTIONS = ["webhook_ingress_insert", "webhook_ingress_refuse"]
 PROCS = "SELECT proname, oid, prosrc, proacl::text FROM pg_proc WHERE proname = ANY(%s) ORDER BY 1"
 KINDS = {"message", "status", "echo", "history", "history_declined", "contact_sync", "account",
@@ -81,9 +82,7 @@ def test_no_whatsapp_kind_keeps_a_payload_hash_that_confirms_the_phone(migrator:
         for phone in candidates:
             guess = Jsonb(ingress.clean(item.payload) | {"recipient_id": phone})
             assert migrator.execute(GUESS, [guess, item.key]).fetchone() == (False,), phone
-    # Límite conocido (#1389): la clave lleva el `wamid` en claro, y el de Meta lleva el teléfono.
-    wamid = status_item().key.split(":")[2].removeprefix("wamid.")
-    assert CUSTOMER.encode() in base64.b64decode(wamid)
+    assert WAMID not in status_item().key  # desde F7-13d11 (#1389), un HMAC del `wamid`
 
 
 def test_meta_resends_are_still_one_row_before_and_after_processing(migrator: DB) -> None:
@@ -202,8 +201,8 @@ def test_the_rewrite_waits_for_an_open_writer_and_leaves_social_rows(migrator: D
         db.rollback()
     assert migrator.execute(PROCS, [FUNCTIONS]).fetchall() == now
     assert {r[0]: r[2].strip() for r in now} == {
-        op.name: op.body.replace("%%", "%").strip() for op in MINE.Migration.operations[1:3]
-    }
+        op.name: op.body.replace("%%", "%").strip() for op in LATEST.Migration.operations[1:3]
+    }  # los de la última que los cambia
 
 
 def test_a_rewrite_that_times_out_leaves_the_new_bodies_and_the_previous_image_working(
@@ -233,4 +232,4 @@ def test_a_rewrite_that_times_out_leaves_the_new_bodies_and_the_previous_image_w
     assert ingress._bound(CALL, args)[0][0] and keyless(migrator) == []
     with as_migrator():
         call_command("migrate", verbosity=0)
-    assert len(migrator.execute(applied).fetchall()) == 2
+    assert "0095_ingress_rehash_all_kinds" in {r[0] for r in migrator.execute(applied).fetchall()}

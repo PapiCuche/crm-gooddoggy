@@ -284,10 +284,10 @@ def messages_change(*rows: dict[str, Any], **kw: Any) -> dict[str, Any]:
 def test_a_delivery_splits_into_one_item_per_logical_unit_with_a_dedup_key() -> None:
     parsed = parse(webhooks.batch_delivery().body)
     assert [(i.kind, i.key) for i in parsed.items] == [
-        ("message", "wa:msg:wamid.SIMIN000010"),
-        ("message", "wa:msg:wamid.SIMIN000011"),
-        ("message", "wa:msg:wamid.SIMIN000012"),
-        ("status", "wa:status:wamid.SIMOUT000001:delivered"),
+        ("message", webhooks.key("msg", "wamid.SIMIN000010")),
+        ("message", webhooks.key("msg", "wamid.SIMIN000011")),
+        ("message", webhooks.key("msg", "wamid.SIMIN000012")),
+        ("status", webhooks.key("status", "wamid.SIMOUT000001", "delivered")),
     ] and parsed.rejected == []
     assert {(i.waba_id, i.phone_number_id) for i in parsed.items} == {
         (webhooks.WABA_ID, webhooks.PHONE_NUMBER_ID)
@@ -331,14 +331,16 @@ def test_what_is_wrong_with_one_part_discards_only_that_part_never_the_batch() -
     )
     no_number = {"field": "messages", "value": {"messages": [message(wamid="wamid.NO")]}}
     parsed = parse(delivery_of(good, bad_text, no_number, {"field": "A", "value": {}}, "x", {}))
-    assert [i.key for i in parsed.items] == ["wa:msg:wamid.GOOD", "wa:msg:wamid.OK"]
+    assert [i.key for i in parsed.items] == [
+        webhooks.key("msg", f"wamid.{w}") for w in ("GOOD", "OK")
+    ]
     assert parsed.rejected == ["text", "phone_number_id", "change", "change", "change"]
     entries = {"object": "whatsapp_business_account", "entry": [
         {"id": "abc", "changes": [good]}, "x", {"id": webhooks.WABA_ID, "changes": []},
         {"id": webhooks.WABA_ID, "changes": [good]},
     ]}  # fmt: skip
     parsed = parse(webhooks.encode(entries))
-    assert [i.key for i in parsed.items] == ["wa:msg:wamid.GOOD"]
+    assert [i.key for i in parsed.items] == [webhooks.key("msg", "wamid.GOOD")]
     assert parsed.rejected == ["waba", "waba", "changes"]
 
 
@@ -363,7 +365,8 @@ def test_the_phone_number_id_of_a_messages_change_is_a_numeric_id(number: Any) -
 )  # fmt: skip
 def test_a_bad_message_is_discarded_and_the_next_one_still_counts(fields: dict[str, Any]) -> None:
     parsed = parse(delivery_of(messages_change(message(**fields), message(wamid="wamid.NEXT"))))
-    assert [i.key for i in parsed.items] == ["wa:msg:wamid.NEXT"] and len(parsed.rejected) == 1
+    assert [i.key for i in parsed.items] == [webhooks.key("msg", "wamid.NEXT")]
+    assert len(parsed.rejected) == 1
 
 
 def test_item_and_row_counts_are_bounded() -> None:
@@ -398,8 +401,8 @@ def test_the_dedup_key_has_one_reading_whatever_characters_an_id_carries() -> No
         return parse(delivery_of(change)).items[0].key
 
     assert key("a:b", "c") != key("a", "b:c") and len({key("a b", "c"), key("a%20b", "c")}) == 2
-    assert key("wamid.HBgM=-_.x==", "delivered") == "wa:status:wamid.HBgM%3D-_.x%3D%3D:delivered"
-    assert key("a\nb/ñ", "Sent") == "wa:status:a%0Ab%2F%C3%B1:Sent"  # nada se pierde por raro
+    assert key("wamid.HBgM=-_.x==", "sent") == webhooks.key("status", "wamid.HBgM=-_.x==", "sent")
+    assert key("a\nb/ñ", "Sent") == webhooks.key("status", "a\nb/ñ", "Sent")  # nada se pierde
     assert message_key("a:b") != message_key("a%3Ab")
 
 
@@ -437,6 +440,7 @@ def test_a_content_length_that_is_not_ascii_digits_is_not_a_server_error() -> No
 def test_an_id_whose_encoded_key_would_not_fit_is_discarded_and_the_limit_is_exact() -> None:
     """200 caracteres no ASCII ocupan 1200 codificados: más que la columna de la clave."""
     fits = parse(delivery_of(messages_change(message(wamid="ñ" * 50))))
-    assert [len(i.key) for i in fits.items] == [len("wa:msg:") + 300] and fits.rejected == []
+    assert [i.key for i in fits.items] == [webhooks.key("msg", "ñ" * 50)] and fits.rejected == []
     long = parse(delivery_of(messages_change(message(wamid="ñ" * 200), message(wamid="wamid.OK"))))
-    assert [i.key for i in long.items] == ["wa:msg:wamid.OK"] and long.rejected == ["id"]
+    assert [i.key for i in long.items] == [webhooks.key("msg", "wamid.OK")]
+    assert long.rejected == ["id"]

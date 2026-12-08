@@ -203,7 +203,9 @@ def test_a_poison_item_is_recorded_dead_without_content_and_the_rest_is_stored(
     assert post(delivery).status_code == 200
     assert count(migrator) == 1000
     assert count(migrator, "SELECT count(*) FROM webhook_ingress WHERE status = 'RECEIVED'") == 999
-    assert failures(migrator) == [("wa:msg:wamid.P00999", "DEAD", True, 0, "REFUSED_22023", 8)]
+    assert failures(migrator) == [
+        (webhooks.key("msg", "wamid.P00999"), "DEAD", True, 0, "REFUSED_22023", 8)
+    ]
     [record] = [r for r in caplog.records if "meta.webhook.refused" in r.getMessage()]
     assert record.levelno == logging.ERROR and "Texto privado" not in caplog.text
     assert post(delivery).status_code == 200  # Meta repite: ni filas ni fallos nuevos
@@ -230,11 +232,13 @@ def test_the_refused_hash_is_the_one_of_its_key_like_a_stored_row(
 def test_an_event_already_stored_is_never_turned_dead_by_a_later_refusal(migrator: DB) -> None:
     migrator.execute(  # guardado antes, sin inflar
         "SELECT public.webhook_ingress_insert('meta', %s, 'message', %s, %s, %s)",
-        ["wa:msg:wamid.P00001", WABA_ID, PHONE_NUMBER_ID, Jsonb(poison(1))],
+        [webhooks.key("msg", "wamid.P00001"), WABA_ID, PHONE_NUMBER_ID, Jsonb(poison(1))],
     )
     assert post(webhooks.deliver(body([change([poison(1), msg(2)])]))).status_code == 200
     found = migrator.execute("SELECT event_key, status FROM webhook_ingress ORDER BY 1").fetchall()
-    assert found == [("wa:msg:wamid.B00002", "RECEIVED"), ("wa:msg:wamid.P00001", "RECEIVED")]
+    assert found == sorted(
+        (webhooks.key("msg", f"wamid.{k}"), "RECEIVED") for k in ("B00002", "P00001")
+    )
     assert failures(migrator) == []
 
 
@@ -299,7 +303,9 @@ def test_no_statement_sent_to_the_database_carries_the_batch_content(
     delivery = webhooks.deliver(body([change([secret, poison(1), msg(2)])]))
     assert post(delivery).status_code == 200
     monkeypatch.undo()
-    assert failures(migrator) == [("wa:msg:wamid.P00001", "DEAD", True, 0, "REFUSED_22023", 8)]
+    assert failures(migrator) == [
+        (webhooks.key("msg", "wamid.P00001"), "DEAD", True, 0, "REFUSED_22023", 8)
+    ]
     ingest = [(kind, q) for kind, q in sent if b"webhook_ingress_" in q]
     assert len(ingest) >= 4  # el lote, sus mitades y el registro del rechazo
     assert all(kind is psycopg.Cursor and b"$1" in q for kind, q in ingest), ingest

@@ -36,7 +36,7 @@ __all__ = ["channel", "crm", "real_stack"]  # las fixtures, para pytest
 pytestmark = pytest.mark.usefixtures("tenant_db", "no_realtime_broker")
 DB = psycopg.Connection[Any]
 WAMID, PHONE = "wamid.SIMECHO000001", f"+{CUSTOMER}"
-KEY = f"wa:echo:{WAMID}"
+KEY = webhooks.key("echo", WAMID)
 SAID = "Te lo envío hoy, DNI 12345678"  # nunca en un registro
 
 
@@ -305,7 +305,7 @@ def test_an_echo_waits_for_a_crm_send_to_that_phone_and_then_reconciles_or_regis
     sending(org, talk.conversation)
     other = echo(wamid="wamid.SIMECHO000002")
     assert run(other) == {"FAILED": 1}
-    key = "wa:echo:wamid.SIMECHO000002"
+    key = webhooks.key("echo", "wamid.SIMECHO000002")
     for attempts, outcome in ((ingress.ECHO_RACE_ATTEMPTS - 1, "FAILED"), (4, "PROCESSED")):
         force(migrator, key, f"next_attempt_at = now(), attempts = {attempts}")
         assert ingress.process() == {outcome: 1}

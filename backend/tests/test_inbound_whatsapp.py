@@ -193,7 +193,7 @@ def test_a_signed_text_reaches_the_inbox_as_contact_conversation_and_message(
         len(before_b.contacts), 0, 0,
     )  # fmt: skip
     assert ana.get(BASE.replace("org-a", "org-b")).status_code == 404
-    closed = rows(migrator)["wa:msg:wamid.1"]
+    closed = rows(migrator)[webhooks.key("msg", "wamid.1")]
     assert closed["status"] == "PROCESSED" and closed["payload"] is None
 
 
@@ -459,7 +459,7 @@ def test_a_bad_sender_is_ignored_with_a_code_and_creates_nothing(
         assert run(webhooks.text_message("Hola", wamid=wamid, sender=sender)) == {"IGNORED": 1}
     assert (
         snap(crm.a).contacts == []
-        and rows(migrator)["wa:msg:wamid.1"]["ignored_reason"] == "BAD_PHONE"
+        and rows(migrator)[webhooks.key("msg", "wamid.1")]["ignored_reason"] == "BAD_PHONE"
     )
 
 
@@ -526,7 +526,7 @@ def test_an_error_in_the_commands_fails_the_item_and_rolls_back_everything(
     assert run(message("wamid.1")) == {"FAILED": 1}
     found = snap(crm.a)  # ni el contacto quedó a medias
     assert (found.contacts, found.conversations, found.messages) == ([], [], [])
-    assert rows(migrator)["wa:msg:wamid.1"]["payload"] is not None
+    assert rows(migrator)[webhooks.key("msg", "wamid.1")]["payload"] is not None
     monkeypatch.undo()
     migrator.execute("UPDATE webhook_ingress SET next_attempt_at = now() - interval '1 second'")
     assert ingress.process() == {"PROCESSED": 1} and len(snap(crm.a).messages) == 1
@@ -634,7 +634,7 @@ def test_a_reaction_is_ignored_without_creating_anything_and_counted_without_per
     assert run(webhooks.reaction("wamid.OUT1", "🎉")) == {"IGNORED": 1}
     found = snap(crm.a)
     assert (found.contacts, found.conversations, found.messages) == ([], [], [])
-    assert rows(migrator)["wa:msg:wamid.SIMIN000003"]["ignored_reason"] == "REACTION"
+    assert rows(migrator)[webhooks.key("msg", "wamid.SIMIN000003")]["ignored_reason"] == "REACTION"
     assert "meta.webhook.reaction_ignored" in caplog.text
     for secret in ("🎉", CUSTOMER, "wamid.OUT1"):
         assert secret not in caplog.text, secret
@@ -795,12 +795,13 @@ def test_past_the_new_contacts_per_minute_cap_the_message_waits_and_is_never_los
     ]
     assert run(*sent) == {"PROCESSED": 2, "FAILED": 1}
     assert len(snap(crm.a).contacts) == 2 and "meta.webhook.contact_cap" in caplog.text
-    waiting = rows(migrator)["wa:msg:wamid.2"]
+    waiting = rows(migrator)[webhooks.key("msg", "wamid.2")]
     assert waiting["status"] == "FAILED" and waiting["payload"] is not None  # sigue entero
     assert waiting["attempts"] == 0  # un frenado no gasta un intento
     wait = migrator.execute(
         "SELECT next_attempt_at > now(), next_attempt_at <= now() + interval '61 seconds'"
-        " FROM webhook_ingress WHERE event_key = 'wa:msg:wamid.2'"
+        " FROM webhook_ingress WHERE event_key = %s",
+        [webhooks.key("msg", "wamid.2")],
     )
     assert wait.fetchone() == (True, True)  # espera al siguiente minuto
     assert migrator.execute("SELECT count(*) FROM webhook_failures").fetchone() == (0,)
@@ -811,7 +812,8 @@ def test_past_the_new_contacts_per_minute_cap_the_message_waits_and_is_never_los
     # pasa el minuto: el mensaje retenido entra y nada se perdió
     migrator.execute(
         "UPDATE webhook_ingress SET next_attempt_at = now() - interval '1 second',"
-        " claimed_until = NULL WHERE event_key = 'wa:msg:wamid.2'"
+        " claimed_until = NULL WHERE event_key = %s",
+        [webhooks.key("msg", "wamid.2")],
     )
     migrator.execute("UPDATE contacts SET created_at = created_at - interval '2 minutes'")
     assert ingress.process() == {"PROCESSED": 1}
@@ -833,7 +835,7 @@ def test_a_sustained_spike_never_kills_a_rate_limited_item(
     for _ in range(10):  # más intentos que los 8 de un fallo de verdad
         migrator.execute("UPDATE webhook_ingress SET next_attempt_at = now() - interval '1 second'")
         assert ingress.process() == {"FAILED": 1}
-    waiting = rows(migrator)["wa:msg:wamid.2"]
+    waiting = rows(migrator)[webhooks.key("msg", "wamid.2")]
     assert (waiting["status"], waiting["attempts"]) == ("FAILED", 0)
 
 
