@@ -60,6 +60,10 @@ def file_url(convo: UUID, pk: UUID) -> str:
     return f"{BASE}{convo}/messages/{pk}/file/url/"
 
 
+def found_of(client: Client, convo: UUID, pk: UUID) -> Any:
+    return rows(client, convo)[str(pk)]
+
+
 def rows(client: Client, convo: UUID) -> dict[str, Any]:
     found = client.get(f"{BASE}{convo}/messages/").json()["results"]
     return {r["id"]: r["attachment"] for r in found}
@@ -106,6 +110,8 @@ def test_every_case_but_its_own_clean_outbound_file_is_the_same_404(
         cases[purpose] = file_url(mine, sent(migrator, blobs, inbox, mine, purpose=purpose).pk)
     for mime in ("text/html", "image/svg+xml", "image/webp", "audio/ogg"):  # fuera de `TYPES`
         cases[mime] = file_url(mine, sent(migrator, blobs, inbox, mine, mime=mime).pk)
+    made = sent(migrator, blobs, inbox, mine, mime="application/pdf")  # no casa con el mensaje
+    cases["una imagen con un PDF"] = file_url(mine, made.pk)
     cases["sin blob (purgado)"] = file_url(mine, sent(migrator, blobs, inbox, mine, blob=False).pk)
     for case, url in cases.items():
         assert reply(vera.get(url)) == NOT_FOUND, case
@@ -171,7 +177,7 @@ def test_the_url_is_short_private_typed_and_inline_only_for_an_image(
     body = response.json()
     assert set(body) == {"url", "expires_at"}
     query = parse_qs(urlsplit(body["url"]).query)
-    assert urlsplit(body["url"]).path.endswith(f"message-media-out/{made.file}")
+    assert f"{urlsplit(body['url']).netloc}{urlsplit(body['url']).path}" == made.key
     assert query["type"] == [mime] and query["expires"] == ["60"]
     assert query["cache"] == ["private, no-store"]
     assert query["disposition"] == [f"{wanted}; filename=\"{name}\"; filename*=UTF-8''{name}"]
@@ -214,6 +220,8 @@ def test_the_list_describes_the_outbound_file_by_its_message_and_offers_only_wha
     assert (found[str(dirty.pk)]["scan_status"], found[str(dirty.pk)]["available"]) == (
         "INFECTED", False,
     )  # fmt: skip
+    mixed = sent(migrator, blobs, inbox, convo, mime="application/pdf")  # sin casar: no se ofrece
+    assert found_of(signed(inbox.ana), convo, mixed.pk)["available"] is False
     assert found[str(smuggled.pk)] is None  # un archivo de otro propósito ni se describe
     assert found[str(text.pk)] is None
     for hidden in (str(image.file), "org/", "evil.html", "message-media-out"):

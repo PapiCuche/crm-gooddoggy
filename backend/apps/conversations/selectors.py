@@ -107,12 +107,15 @@ def sent(page: list[Message]) -> dict[UUID, dict[str, Any]]:
     el id **del mensaje** (su ruta es `…/messages/{id}/file/url/`): una consulta, ninguna sin
     salientes. Solo un archivo `message-media-out` se describe; `available`, la regla de
     `sent_file` (sin mirar al contacto ni al blob)."""
-    mine = {m.file_id: m for m in page if m.direction == "OUTBOUND" and m.file_id
-            and m.message_type in OUTBOUND_MEDIA and m.revoked_at is None}  # fmt: skip
-    files = File.objects.filter(SENT_FILE, pk__in=mine).annotate(ok=SENDABLE) if mine else ()
+    mine = [m for m in page if m.direction == "OUTBOUND" and m.file_id
+            and m.message_type in OUTBOUND_MEDIA and m.revoked_at is None]  # fmt: skip
+    wanted = File.objects.filter(SENT_FILE, pk__in={m.file_id for m in mine})
+    files = {f.pk: f for f in wanted.annotate(ok=SENDABLE)} if mine else {}
     found = {}
-    for file in files:
-        message = mine[file.pk]
+    for message in mine:
+        file = files.get(message.file_id)
+        if file is None:  # de otro propósito: ni se describe
+            continue
         found[message.pk] = {
             "id": message.pk, "kind": message.message_type, "status": "DONE",
             "mime_type": file.mime_type, "size_bytes": file.size_bytes,

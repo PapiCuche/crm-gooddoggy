@@ -523,6 +523,14 @@ describe("MediaFile saliente (MEDIA-05)", () => {
     expect(asked()).toEqual([`${SENT}${sent.id}/file/url/`]);
   });
 
+  it("un audio enviado (aún no existe, MEDIA-06b) nunca va al reproductor de lo recibido", () => {
+    vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("probably");
+    const { container } = out(image({ kind: "AUDIO", mime_type: "audio/ogg" }));
+    expect(container.querySelector(none)).toBeNull();
+    expect(screen.getAllByRole("button")).toHaveLength(1); // solo «Abrir», sin reproductor
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("un entrante nunca pide la ruta del mensaje", async () => {
     replies.push(reply(200, { url: signedFor(8), expires_at: "x" }));
     const received = image();
