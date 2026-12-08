@@ -46,8 +46,9 @@ en segundos (F7-13d3). Los demás `account_update` siguen como `other`.
 El resumen del BSUID y el de un cambio `other` de WhatsApp son un HMAC con una clave del servidor
 (`core.sealed.digest`, F7-13d4): un `sha256` sin clave se podía comprobar contra un BSUID o un
 teléfono conocidos (ADR-032 §10). La `0088` evita que un contacto ya guardado con la clave anterior
-(`sha256`) se guarde otra vez con la nueva. Para esas dos clases, `payload_hash` es el `sha256` de
-la clave, no del payload (`0092`, F7-13d9).
+(`sha256`) se guarde otra vez con la nueva. En todas las clases de WhatsApp, `payload_hash` es el
+`sha256` de la clave, no del payload (`0092`, F7-13d9; `0094`, F7-13d10). La clave de un mensaje,
+un estado o un eco lleva aún el `wamid` en claro, que en la forma de Meta lleva el teléfono.
 """
 
 import hashlib

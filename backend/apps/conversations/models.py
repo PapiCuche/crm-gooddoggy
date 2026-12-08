@@ -1232,7 +1232,8 @@ class WebhookIngress(models.Model):
     """Un ítem lógico de un webhook firmado (F7-03b; ADR-029 §3). **De plataforma**: sin
     organización hasta que el enrutado la encuentra; RLS activada **sin política** y sin ningún
     privilegio de `crm_app`, que solo entra por las funciones `webhook_ingress_*`. El payload se
-    vacía al pasar a `PROCESSED` o `IGNORED` (queda su hash); `routed_organization_id` y
+    vacía al pasar a `PROCESSED` o `IGNORED`; `payload_hash` es, en WhatsApp, el `sha256` de
+    `proveedor:clave` y no del payload (F7-13d10, ADR-032 §10); `routed_organization_id` y
     `routed_channel_account_id` los pone el enrutado y son informativos (no se llaman
     `organization_id`: no es una tabla de tenant)."""
 
