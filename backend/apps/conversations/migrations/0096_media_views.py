@@ -77,7 +77,7 @@ def _grants(apps: Any, schema_editor: Any) -> None:
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("conversations", "0093_ingress_rehash_from_key"),
+        ("conversations", "0095_ingress_rehash_all_kinds"),
         ("organizations", "0014_organization_timezone"),  # `media_views_today()` la lee
     ]
 

@@ -1094,7 +1094,7 @@ class MediaView(TenantModel):
     no vistas únicas: el reproductor pide otra al caducar (60 s) y recargar cuenta otra vez. Varias
     filas por día y clase: `media_views.count` suma en una libre (`SKIP LOCKED`) o abre otra, nunca
     espera. `crm_app` inserta solo la clase (el día lo pone la base) y sube `issued` de uno en uno
-    (disparadores de `0094`)."""
+    (disparadores de `0096`)."""
 
     id = uuid7_primary_key()
     day = models.DateField()
