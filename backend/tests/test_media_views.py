@@ -151,9 +151,11 @@ def test_each_issued_url_counts_once_in_its_organization_day_and_kind(
 def test_a_legacy_alias_zone_that_postgresql_does_not_know_counts_by_the_utc_day(
     inbox: SimpleNamespace, media: SimpleNamespace, migrator: DB
 ) -> None:
-    """#1396: la app acepta `US/Eastern` (zoneinfo) y PostgreSQL 18 en Debian 13 no (va en
-    `tzdata-legacy`): solo ese `22023` cae al día UTC; la URL se sirve y la lectura responde."""
-    with pytest.raises(psycopg.errors.InvalidParameterValue):  # si un día lo conoce: #1396
+    """PostgreSQL 18 en Debian 13 no conoce `US/Eastern` (va en `tzdata-legacy`). La app lo guarda
+    ya como `America/New_York` (MEDIA-12b, #1396), pero la imagen anterior aún puede guardarlo en
+    la ventana de un despliegue o tras volver atrás: solo ese `22023` cae al día UTC; la URL se
+    sirve y la lectura responde."""
+    with pytest.raises(psycopg.errors.InvalidParameterValue):  # si un día lo conoce, sobra
         migrator.execute("SELECT now() AT TIME ZONE 'US/Eastern'")
     migrator.execute(TZ, ["US/Eastern", inbox.a])
     migrator.execute(TZ, ["Pacific/Kiritimati", inbox.b])  # canónica: su día local

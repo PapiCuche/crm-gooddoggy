@@ -17,6 +17,7 @@ from django.db import IntegrityError, transaction
 
 from apps.audit.services import Entity, record
 from apps.organizations.models import Branch, Organization
+from apps.organizations.zones import canonical_zone
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
 from core.text import line, name
@@ -54,10 +55,11 @@ def _timezones() -> frozenset[str]:
 
 def branch_timezone(value: str) -> str:
     """Un nombre IANA que exista (`America/Lima`, `UTC`). Se busca en la lista: el texto del
-    cliente nunca se usa para abrir un archivo."""
+    cliente nunca se usa para abrir un archivo. Un nombre antiguo se guarda como la zona que
+    nombra (`US/Eastern` → `America/New_York`, MEDIA-12b): la misma hora, y PostgreSQL la conoce."""
     if len(value) > TIMEZONE_MAX or value not in _timezones():
         raise ValueError("zona horaria IANA desconocida")
-    return value
+    return canonical_zone(value)
 
 
 CLEAN: dict[str, Callable[[Any], Any]] = {
