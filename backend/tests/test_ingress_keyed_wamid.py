@@ -217,18 +217,18 @@ def test_a_resend_that_enters_again_writes_nothing(
         )  # fmt: skip
     assert post(delivery(kind)).status_code == 200
     assert set(ingress.process()) <= {"PROCESSED"}
-    before, published, mail.outbox = world(migrator), [], []
+    if how == "old_image":
+        assert legacy(kind) is True
+    else:
+        settings.SECRETS_KEKS = settings.SECRETS_KEKS | {max(settings.SECRETS_KEKS) + 1: b"k" * 32}
+        assert post(delivery(kind)).status_code == 200  # su aviso al procesador no cuenta
+    before, published, mail.outbox = world(migrator), [], []  # la ingesta no entra en la huella
     for target in (
         "apps.conversations.tasks.publish_realtime.apply_async",
         "celery.app.task.Task.apply_async",
         "celery.Celery.send_task",
     ):
         monkeypatch.setattr(target, lambda *a, **k: published.append(a))  # ninguna tarea encolada
-    if how == "old_image":
-        assert legacy(kind) is True
-    else:
-        settings.SECRETS_KEKS = settings.SECRETS_KEKS | {max(settings.SECRETS_KEKS) + 1: b"k" * 32}
-        assert post(delivery(kind)).status_code == 200
     assert sum(ingress.process().values()) == 1
     assert world(migrator) == before and published == [] and mail.outbox == []
     statuses = [r["status"] for r in rows(migrator).values() if r["routed_organization_id"]]

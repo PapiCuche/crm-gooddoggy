@@ -74,7 +74,7 @@ def legacy_seen(body: str) -> str:
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("conversations", "0095_ingress_rehash_all_kinds"),
+        ("conversations", "0096_media_views"),
     ]
 
     operations = [
