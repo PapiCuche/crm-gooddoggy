@@ -166,6 +166,7 @@ export * from "./managedQuickReplyCategoryCreateRequest";
 export * from "./marginFigure";
 export * from "./marginSide";
 export * from "./mediaFailureCodeEnum";
+export * from "./mediaViewDay";
 export * from "./member";
 export * from "./memberBranch";
 export * from "./memberBranchChangeRequest";

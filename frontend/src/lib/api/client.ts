@@ -103,6 +103,7 @@ import type {
   LostReasonsListParams,
   ManagedQuickReplyCategory,
   ManagedQuickReplyCategoryCreateRequest,
+  MediaViewDay,
   MemberBranch,
   MemberBranchChangeRequest,
   MemberStatus,
@@ -10446,6 +10447,139 @@ export function useConversationsAccountOptions<
   queryClient?: QueryClient,
 ): UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
   const queryOptions = getConversationsAccountOptionsQueryOptions(orgSlug, params, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<TData, TError> & {
+    queryKey: DataTag<QueryKey, TData, TError>;
+  };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getConversationMediaViewsUrl = (orgSlug: string) => {
+  return `/api/v1/o/${orgSlug}/conversations/media-views/`;
+};
+
+/**
+ * Cuántas URLs firmadas de medios (recibidos y enviados) se emitieron en la organización, por día y clase, en los últimos 30 días (hoy incluido, en su zona horaria); sin días ni clases a cero. Solo cifras: ni quién ni qué medio. Pide `audit.view`.
+ */
+export const conversationMediaViews = async (
+  orgSlug: string,
+  options?: Parameters<typeof apiFetch>[1],
+): Promise<MediaViewDay[]> => {
+  return apiFetch<MediaViewDay[]>(getConversationMediaViewsUrl(orgSlug), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getConversationMediaViewsQueryKey = (orgSlug: string) => {
+  return [`/api/v1/o/${orgSlug}/conversations/media-views/`] as const;
+};
+
+export const getConversationMediaViewsQueryOptions = <
+  TData = Awaited<ReturnType<typeof conversationMediaViews>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof conversationMediaViews>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getConversationMediaViewsQueryKey(orgSlug);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof conversationMediaViews>>> = ({ signal }) =>
+    conversationMediaViews(orgSlug, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: orgSlug !== null && orgSlug !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<Awaited<ReturnType<typeof conversationMediaViews>>, TError, TData> & {
+    queryKey: DataTag<QueryKey, TData, TError>;
+  };
+};
+
+export type ConversationMediaViewsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof conversationMediaViews>>
+>;
+export type ConversationMediaViewsQueryError = ErrorType<Error>;
+
+export function useConversationMediaViews<
+  TData = Awaited<ReturnType<typeof conversationMediaViews>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof conversationMediaViews>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof conversationMediaViews>>,
+          TError,
+          Awaited<ReturnType<typeof conversationMediaViews>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+export function useConversationMediaViews<
+  TData = Awaited<ReturnType<typeof conversationMediaViews>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof conversationMediaViews>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof conversationMediaViews>>,
+          TError,
+          Awaited<ReturnType<typeof conversationMediaViews>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+export function useConversationMediaViews<
+  TData = Awaited<ReturnType<typeof conversationMediaViews>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof conversationMediaViews>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+export function useConversationMediaViews<
+  TData = Awaited<ReturnType<typeof conversationMediaViews>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof conversationMediaViews>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+  const queryOptions = getConversationMediaViewsQueryOptions(orgSlug, options);
 
   const query = useQuery(queryOptions, queryClient) as UseQueryResult<TData, TError> & {
     queryKey: DataTag<QueryKey, TData, TError>;

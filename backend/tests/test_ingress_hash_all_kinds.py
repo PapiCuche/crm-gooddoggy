@@ -213,6 +213,7 @@ def test_a_rewrite_that_times_out_leaves_the_new_bodies_and_the_previous_image_w
     with as_migrator():
         call_command("migrate", "conversations", "0093", verbosity=0)
     applied = "SELECT name FROM django_migrations WHERE app = 'conversations' AND name >= '0094'"
+    applied += " AND name < '0096'"  # MEDIA-12: la 0096 llega después
     with psycopg.connect(migrator_conninfo()) as holder:  # un escritor que no confirma en 5 s
         holder.execute(
             "INSERT INTO webhook_ingress (provider, event_key, kind, waba_id, payload,"
