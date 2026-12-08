@@ -101,6 +101,18 @@ def test_meta_resends_are_still_one_row_before_and_after_processing(migrator: DB
     assert len(before) == 3 and keyless(migrator) == []
 
 
+def test_the_payload_never_changes_the_hash_of_a_key(migrator: DB) -> None:
+    """La misma clave con otro payload (otro teléfono) guarda el mismo hash: no depende de él."""
+    key = "wa:status:wamid.SIMSAME:read"
+    found = []
+    for phone in (CUSTOMER, "51900000002"):
+        args = ["meta", key, "status", WABA_ID, PHONE_NUMBER_ID, Jsonb({"recipient_id": phone})]
+        assert ingress._bound(CALL, args)[0][0]
+        found.append(hashes(migrator)[key][1])
+        migrator.execute("DELETE FROM webhook_ingress WHERE event_key = %s", [key])
+    assert found[0] == found[1] == sha(f"meta:{key}")
+
+
 def test_two_connections_storing_the_same_status_at_once_store_one_row(migrator: DB) -> None:
     (item,) = parse(webhooks.status_delivery(WAMID, "read").body).items
     start = threading.Barrier(2)
