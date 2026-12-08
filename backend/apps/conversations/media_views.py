@@ -5,11 +5,14 @@ cuenta otra vez. `count` lo sube una vez por URL, ya pasados el permiso, el alca
 vista lo llama justo antes de responder), en la transacción de la petición: si la petición se
 deshace, no cuenta. Falla cerrado: si no se pudo contar, no se sirve la URL (500).
 
-Nunca espera a otra lectura: suma en una fila del día y la clase que nadie tenga bloqueada
-(`SKIP LOCKED`) y, si no hay ninguna libre, abre otra (sin clave única: un `INSERT` tampoco
-espera). El total es la suma. El día lo pone la base (zona de la organización y su reloj), no quien
-inserta. Que cada fila nueva sea una URL emitida solo lo garantiza esta aplicación: `crm_app` puede
-insertar filas. Sin ids de mensaje, contacto ni persona, ninguna fila de auditoría ni línea de log.
+Una lectura de medios no espera a otra: suma en una fila del día y la clase que nadie tenga
+bloqueada (`SKIP LOCKED`) y, si no hay ninguna libre, abre otra (sin clave única: dos `INSERT` no
+se esperan; la FK sí puede esperar a quien bloquee la fila de la organización). El total es la
+suma. El día lo pone la base (zona de la organización y su reloj), no quien inserta: si la
+organización mueve su zona hacia el oeste, las filas más nuevas pueden llevar un día posterior al
+«hoy» nuevo y la lectura no las muestra hasta que la fecha las alcanza. Que cada fila nueva sea una
+URL emitida solo lo garantiza esta aplicación: `crm_app` puede insertar filas. Sin ids de
+mensaje, contacto ni persona, ninguna fila de auditoría ni línea de log.
 """
 
 import datetime as dt
@@ -25,11 +28,11 @@ from core.tenancy.scope import require_scope
 WINDOW = 30  # días que se leen, hoy incluido
 TODAY = "SELECT public.media_views_today()"
 COUNT = """
-WITH slot AS (
-  SELECT v.id FROM media_views v
-  WHERE v.organization_id = app_current_tenant() AND v.day = public.media_views_today()
-    AND v.kind = %(kind)s
-  LIMIT 1 FOR UPDATE SKIP LOCKED
+WITH today AS MATERIALIZED (SELECT public.media_views_today() AS day),
+slot AS (
+  SELECT v.id FROM media_views v JOIN today t ON v.day = t.day
+  WHERE v.organization_id = app_current_tenant() AND v.kind = %(kind)s
+  LIMIT 1 FOR UPDATE OF v SKIP LOCKED
 ),
 bumped AS (
   UPDATE media_views v SET issued = v.issued + 1 FROM slot WHERE v.id = slot.id RETURNING v.id
@@ -57,9 +60,11 @@ def count(tenant: TenantContext, kind: str) -> None:
 
 def daily(tenant: TenantContext) -> list[dict[str, Any]]:
     """Las URLs de los últimos `WINDOW` días por día y clase, de la más reciente a la antigua."""
-    with connections[require_scope(tenant)].cursor() as cursor:
+    alias = require_scope(tenant)
+    with connections[alias].cursor() as cursor:
         cursor.execute(TODAY)
         (today,) = cursor.fetchone()
     since = today - dt.timedelta(days=WINDOW - 1)
-    rows = MediaView.objects.filter(day__gte=since, day__lte=today).values("day", "kind")
+    rows = MediaView.objects.using(alias).filter(day__gte=since, day__lte=today)
+    rows = rows.values("day", "kind")
     return list(rows.annotate(urls_issued=Sum("issued")).order_by("-day", "kind"))

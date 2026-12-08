@@ -148,6 +148,28 @@ def test_each_issued_url_counts_once_in_its_organization_day_and_kind(
     assert len(migrator.execute(ROWS).fetchall()) == 3  # una fila por clase: nadie la tenía
 
 
+def test_a_legacy_alias_zone_that_postgresql_does_not_know_counts_by_the_utc_day(
+    inbox: SimpleNamespace, media: SimpleNamespace, migrator: DB
+) -> None:
+    """#1396: la app acepta `US/Eastern` (zoneinfo) y PostgreSQL 18 en Debian 13 no (va en
+    `tzdata-legacy`): solo ese `22023` cae al día UTC; la URL se sirve y la lectura responde."""
+    with pytest.raises(psycopg.errors.InvalidParameterValue):  # si un día lo conoce: #1396
+        migrator.execute("SELECT now() AT TIME ZONE 'US/Eastern'")
+    migrator.execute(TZ, ["US/Eastern", inbox.a])
+    migrator.execute(TZ, ["Pacific/Kiritimati", inbox.b])  # canónica: su día local
+    ana = signed(inbox.ana)
+    assert ana.get(media.urls["IMAGE"]).status_code == 200
+    utc = today("UTC")
+    assert {(o, d) for o, d, _, _ in migrator.execute(ROWS)} == {(inbox.a, utc)}
+    found = ana.get(READ)
+    assert found.status_code == 200
+    assert found.json() == [{"day": str(utc), "kind": "IMAGE", "urls_issued": 1}]
+    with tenant_scope(ctx(inbox.b)) as tenant:
+        media_views.count(tenant, "AUDIO")
+    days = {o: d for o, d, _, _ in migrator.execute(ROWS)}
+    assert days == {inbox.a: utc, inbox.b: today("Pacific/Kiritimati")}
+
+
 def test_a_request_rolled_back_after_counting_leaves_no_count(
     inbox: SimpleNamespace, migrator: DB
 ) -> None:

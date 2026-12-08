@@ -78,6 +78,8 @@ FUNCTIONS = (
     "public.credentials_stamped()",
     "public.automation_runs_retention()",  # F11-10, INVOKER
     "public.automation_runs_purged()",
+    "public.media_views_today()",  # MEDIA-12, INVOKER
+    "public.media_views_guard()",
 )
 
 

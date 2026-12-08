@@ -1092,9 +1092,9 @@ class MediaView(TenantModel):
     """MEDIA-12 (C8 de ADR-054): cuántas URLs firmadas de medios se emitieron por día de la
     organización y por clase, sin quién ni qué (ninguna fila de auditoría por vista). Cuenta URLs,
     no vistas únicas: el reproductor pide otra al caducar (60 s) y recargar cuenta otra vez. Varias
-    filas por día y clase: `media_views.count` suma en una libre (`SKIP LOCKED`) o abre otra, nunca
-    espera. `crm_app` inserta solo la clase (el día lo pone la base) y sube `issued` de uno en uno
-    (disparadores de `0096`)."""
+    filas por día y clase: `media_views.count` suma en una libre (`SKIP LOCKED`) o abre otra, y
+    así una lectura de medios no espera a otra. `crm_app` inserta solo la clase (el día lo pone la
+    base) y sube `issued` de uno en uno (disparadores de `0096`)."""
 
     id = uuid7_primary_key()
     day = models.DateField()

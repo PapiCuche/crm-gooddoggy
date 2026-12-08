@@ -6,12 +6,16 @@ URLs firmadas de medios emitidas, por día de la organización y clase. Cuenta U
 - `crm_app` lee, inserta solo `organization_id` y `kind` (el `id`, el día y `issued` = 1 los pone
   la base) y cambia solo `issued`; nunca borra ni vacía la tabla.
 - `media_views_today()` (INVOKER): el día de hoy en la zona de la organización del contexto, con el
-  reloj de la base. `media_views_guard` (INVOKER, `BEFORE INSERT OR UPDATE`): al insertar pone ese
-  día y `issued` = 1, lo mande quien lo mande (sin organización, `23514`); al cambiar, `issued`
-  sube exactamente uno y nada más cambia (`23514`). Que cada fila nueva sea una URL emitida lo
-  garantiza solo la aplicación.
+  reloj de la base. Depende del tzdata de la imagen de PostgreSQL: un alias antiguo que la app
+  acepta y PostgreSQL no conoce (`US/Eastern`, `Asia/Calcutta`…; Debian 13 los lleva en
+  `tzdata-legacy`) da `22023`, y solo ese error cae al día UTC (hasta #1396). Cualquier otro error
+  sube, y la ruta falla cerrada.
+- `media_views_guard` (INVOKER, `BEFORE INSERT OR UPDATE`): al insertar pone ese día e `issued` =
+  1, lo mande quien lo mande (sin organización, `23514`); al cambiar, `issued` sube exactamente uno
+  y nada más cambia (`23514`). Que cada fila nueva sea una URL emitida lo garantiza solo la
+  aplicación.
 - Varias filas por organización, día y clase (sin clave única): `media_views.count` suma en una que
-  nadie tenga bloqueada (`SKIP LOCKED`) o inserta otra, y así ninguna lectura espera a otra.
+  nadie tenga bloqueada (`SKIP LOCKED`) o inserta otra: una lectura de medios no espera a otra.
 
 Desplegar y volver atrás (ADR-033 §7): solo añade (tabla, funciones, disparador); la imagen
 anterior no la nombra. Hacia atrás se quita todo (se pierde el recuento, que no es auditoría).
@@ -28,9 +32,20 @@ from core.db.operations import EnableRLS
 KINDS = ("IMAGE", "AUDIO", "VIDEO", "STICKER", "DOCUMENT")
 FUNCTIONS = """
 CREATE FUNCTION public.media_views_today() RETURNS date
-LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $fn$
-  SELECT (now() AT TIME ZONE o.timezone)::date FROM public.organizations o
-  WHERE o.id = public.app_current_tenant()
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, public, pg_temp AS $fn$
+DECLARE
+  zone text;
+BEGIN
+  SELECT o.timezone INTO zone FROM public.organizations o WHERE o.id = public.app_current_tenant();
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  BEGIN
+    RETURN (now() AT TIME ZONE zone)::date;
+  EXCEPTION WHEN invalid_parameter_value THEN  -- 22023: un alias antiguo que PostgreSQL no conoce
+    RETURN (now() AT TIME ZONE 'UTC')::date;
+  END;
+END
 $fn$;
 CREATE FUNCTION public.media_views_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
