@@ -67,9 +67,17 @@ def media(inbox: SimpleNamespace, migrator: DB, blobs: InMemoryStorage) -> Simpl
 
 
 def test_a_rejection_never_counts_and_no_view_is_audited(
-    inbox: SimpleNamespace, media: SimpleNamespace, migrator: DB
+    inbox: SimpleNamespace, media: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     audits = migrator.execute("SELECT count(*) FROM audit_logs").fetchone()
+    calls: list[str] = []  # ni intentado: una petición deshecha también borraría la cuenta
+    real = media_views.count
+
+    def spy(tenant: Any, kind: str) -> None:
+        calls.append(kind)
+        real(tenant, kind)
+
+    monkeypatch.setattr(media_views, "count", spy)
     ana, vera, bea, luis = (signed(u) for u in (inbox.ana, inbox.vera, inbox.bea, inbox.luis))
     for url in media.urls.values():
         assert reply(Client().get(url)) == UNAUTHENTICATED
@@ -80,9 +88,10 @@ def test_a_rejection_never_counts_and_no_view_is_audited(
     assert reply(ana.get(url_of(media.convo, uuid4()))) == NOT_FOUND
     assert reply(ana.get(file_url(media.convo, uuid4()))) == NOT_FOUND
     assert reply(ana.get(file_url(inbox.convs["b"], media.out.pk))) == NOT_FOUND
-    assert migrator.execute(ROWS).fetchall() == []
+    assert migrator.execute(ROWS).fetchall() == [] and calls == []
     for url in media.urls.values():  # y lo que sí se sirve, sin una fila de auditoría por vista
         assert ana.get(url).status_code == 200
+    assert calls == ["IMAGE", "AUDIO", "DOCUMENT", "IMAGE"]
     assert migrator.execute("SELECT count(*) FROM audit_logs").fetchone() == audits
 
 
@@ -114,9 +123,10 @@ def test_it_fails_closed_without_the_url_in_the_answer_or_the_log(
     for url in media.urls.values():
         response = ana.get(url)
         assert response.status_code == 500 and b"http" not in response.content
-    text = log_text(caplog)
-    assert "X-Amz" not in text and "Signature" not in text and str(inbox.a) not in text
-    assert media.out.key not in text and str(media.out.pk) not in text
+    text = log_text(caplog)  # ni la URL firmada ni la clave del archivo
+    assert "X-Amz" not in text and "Signature" not in text and media.out.key not in text
+    # Solo el 500 de siempre (su ruta, como la de cualquier petición): el contador no escribe nada.
+    assert {r.name for r in caplog.records} == {"django.request", "core.http"}
     assert migrator.execute(ROWS).fetchall() == []
 
 
@@ -230,7 +240,7 @@ def raw(org: UUID, sql: str, args: Any = ()) -> Any:
         return cursor.fetchall() if cursor.description else cursor.rowcount
 
 
-def refused(org: UUID, sql: str, args: Any = ()) -> type[BaseException] | None:
+def refused(org: UUID, sql: str, args: Any = ()) -> object:
     with pytest.raises(DatabaseError) as error:
         raw(org, sql, args)
     return type(error.value.__cause__)

@@ -78,6 +78,7 @@ def _grants(apps: Any, schema_editor: Any) -> None:
 class Migration(migrations.Migration):
     dependencies = [
         ("conversations", "0093_ingress_rehash_from_key"),
+        ("organizations", "0014_organization_timezone"),  # `media_views_today()` la lee
     ]
 
     operations = [
@@ -106,7 +107,7 @@ class Migration(migrations.Migration):
                 ],
                 "constraints": [
                     models.CheckConstraint(
-                        condition=models.Q(("kind__in", KINDS), ("issued__gte", 1)),
+                        condition=models.Q(("issued__gte", 1), ("kind__in", KINDS)),
                         name="media_views_values_ck",
                     )
                 ],
