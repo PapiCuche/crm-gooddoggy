@@ -42,9 +42,10 @@ SERVED = Q(download_status="DONE", message__revoked_at__isnull=True) & (
 # (`outbound_media.TYPES`: JPEG, PNG o PDF). `SERVED` y `SERVABLE` (lo entrante) no cambian.
 SENT_FILE = Q(purpose=outbound_media.PURPOSE)
 SENDABLE = SENT_FILE & Q(scan_status="CLEAN", mime_type__in=list(outbound_media.TYPES))
-# El mensaje: saliente, de un medio, con su archivo y no eliminado.
-SENT = Q(direction="OUTBOUND", message_type__in=OUTBOUND_MEDIA, file_id__isnull=False,
-         revoked_at__isnull=True)  # fmt: skip
+# El mensaje: saliente desde el CRM (un eco del teléfono lleva su adjunto, `SERVED`), de un medio,
+# con su archivo y no eliminado.
+SENT = Q(direction="OUTBOUND", origin="CRM", message_type__in=OUTBOUND_MEDIA,
+         file_id__isnull=False, revoked_at__isnull=True)  # fmt: skip
 # Sin responder (F6-09): abierta (ni `RESOLVED` ni `CLOSED`) y lo último lo dijo el cliente. Una
 # nota interna no cuenta (no toca `last_message_direction`). F7b-14: una respuesta cuenta solo si
 # no terminó `FAILED` (`PROVIDER_UNKNOWN` sí cuenta: pudo salir); si ninguna desde el último
@@ -107,7 +108,7 @@ def sent(page: list[Message]) -> dict[UUID, dict[str, Any]]:
     el id **del mensaje** (su ruta es `…/messages/{id}/file/url/`): una consulta, ninguna sin
     salientes. Solo un archivo `message-media-out` se describe; `available`, la regla de
     `sent_file` (sin mirar al contacto ni al blob)."""
-    mine = [m for m in page if m.direction == "OUTBOUND" and m.file_id
+    mine = [m for m in page if m.direction == "OUTBOUND" and m.origin == "CRM" and m.file_id
             and m.message_type in OUTBOUND_MEDIA and m.revoked_at is None]  # fmt: skip
     wanted = File.objects.filter(SENT_FILE, pk__in={m.file_id for m in mine})
     files = {f.pk: f for f in wanted.annotate(ok=SENDABLE)} if mine else {}

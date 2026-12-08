@@ -160,7 +160,9 @@ class MessageFileUrlView(APIView):
     def get(self, request: Request, **kwargs: Any) -> Response:
         def served(conversation_id: Any) -> tuple[str, File] | None:
             found = selectors.sent_file(conversation_id, kwargs["message_id"])
-            # Un blob que ya no está (purgado o perdido) es el mismo 404, nunca una URL rota.
+            # Un blob que ya no está (purgado o perdido) es el mismo 404, nunca una URL rota. En S3,
+            # `head` da `None` solo si el rol puede listar el bucket (`s3:ListBucket`); sin ese
+            # permiso S3 responde 403 y la ruta, 500.
             gone = found is None or storage.storage().head(found[1].storage_key) is None
             return None if gone else found
 

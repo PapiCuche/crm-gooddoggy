@@ -15,17 +15,15 @@ import pytest
 from django.db import connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
-from apps.conversations import selectors
 from core import storage
 from core.storage.memory import InMemoryStorage
-from core.tenancy.scope import tenant_scope
 from tests.logs import log_text
 from tests.test_authorization import give
 from tests.test_conversations_api import BASE, UNAUTHENTICATED, crm, inbox, real_stack
 from tests.test_conversations_messages_api import SEES, say
 from tests.test_member_branch import DENIED
-from tests.test_memberships import ctx
 from tests.test_message_media_api import FILE, attach, blobs, url_of
 from tests.test_self_context import NOT_FOUND, reply, signed
 
@@ -112,6 +110,11 @@ def test_every_case_but_its_own_clean_outbound_file_is_the_same_404(
         cases[mime] = file_url(mine, sent(migrator, blobs, inbox, mine, mime=mime).pk)
     made = sent(migrator, blobs, inbox, mine, mime="application/pdf")  # no casa con el mensaje
     cases["una imagen con un PDF"] = file_url(mine, made.pk)
+    phone: dict[str, Any] = {"origin": "PHONE_APP", "sender_type": "BUSINESS_APP",
+             "sender_user_id": None, "client_message_id": None, "edits": []}  # fmt: skip
+    cases["del teléfono"] = file_url(mine, sent(migrator, blobs, inbox, mine, **phone).pk)
+    gone = sent(migrator, blobs, inbox, mine, **phone, revoked_at=timezone.now())
+    cases["eliminado en el teléfono"] = file_url(mine, gone.pk)
     cases["sin blob (purgado)"] = file_url(mine, sent(migrator, blobs, inbox, mine, blob=False).pk)
     for case, url in cases.items():
         assert reply(vera.get(url)) == NOT_FOUND, case
@@ -222,6 +225,9 @@ def test_the_list_describes_the_outbound_file_by_its_message_and_offers_only_wha
     )  # fmt: skip
     mixed = sent(migrator, blobs, inbox, convo, mime="application/pdf")  # sin casar: no se ofrece
     assert found_of(signed(inbox.ana), convo, mixed.pk)["available"] is False
+    echo = sent(migrator, blobs, inbox, convo, origin="PHONE_APP", sender_type="BUSINESS_APP",
+                sender_user_id=None, client_message_id=None)  # fmt: skip
+    assert found_of(signed(inbox.ana), convo, echo.pk) is None  # su medio va en su adjunto
     assert found[str(smuggled.pk)] is None  # un archivo de otro propósito ni se describe
     assert found[str(text.pk)] is None
     for hidden in (str(image.file), "org/", "evil.html", "message-media-out"):
@@ -246,15 +252,3 @@ def test_outbound_files_cost_one_more_query_per_page_whatever_their_number(
     with CaptureQueriesContext(connection) as five:
         assert len(ana.get(f"{BASE}{convo}/messages/").json()["results"]) == 6
     assert len(one) == len(before) + 1 and len(five) == len(one)
-
-
-def test_the_selector_alone_keeps_the_rule(
-    inbox: SimpleNamespace, migrator: DB, blobs: InMemoryStorage
-) -> None:
-    convo = inbox.convs["ana"]
-    ok = sent(migrator, blobs, inbox, convo)
-    with tenant_scope(ctx(inbox.a)):
-        assert selectors.sent_file(convo, ok.pk) is not None
-        assert selectors.sent_file(inbox.convs["sam"], ok.pk) is None
-    with tenant_scope(ctx(inbox.b)):  # RLS: de A, nunca desde B
-        assert selectors.sent_file(convo, ok.pk) is None

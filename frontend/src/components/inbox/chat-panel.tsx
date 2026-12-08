@@ -581,6 +581,9 @@ function Bubble({
   const media = !note && !revoked && Object.hasOwn(MEDIA, type) ? type : null;
   const unsupported = !note && !media && !revoked && type !== "TEXT";
   const outbound = message.direction === "OUTBOUND";
+  // MEDIA-05: lo enviado desde el CRM lleva su archivo (ruta del mensaje); un eco del teléfono, su
+  // adjunto (ruta de los adjuntos), como todo lo recibido.
+  const sent = outbound && message.origin === "CRM";
   // F7-13g: lo enviado desde el teléfono a un cliente bloqueado o de baja; un valor desconocido, nada.
   const alert = PHONE_ALERTS.find((known) => known === message.phone_alert);
   // El cuerpo de un medio saliente es el pie de foto de quien lo envió (un texto suyo) o, sin él, la
@@ -672,12 +675,8 @@ function Bubble({
       {media &&
       message.attachment &&
       message.body !== null &&
-      (!outbound || message.attachment.available) ? (
-        <MediaFile
-          conversationId={conversationId}
-          attachment={message.attachment}
-          sent={outbound}
-        />
+      (!sent || message.attachment.available) ? (
+        <MediaFile conversationId={conversationId} attachment={message.attachment} sent={sent} />
       ) : null}
       <p className="flex flex-wrap items-center gap-x-2 text-xs opacity-80">
         <span>
