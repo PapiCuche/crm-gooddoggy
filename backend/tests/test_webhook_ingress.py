@@ -2,6 +2,7 @@
 ADR-029 §3): las tablas de plataforma sin acceso directo, la función `SECURITY DEFINER` que inserta
 y la ruta que guarda cada ítem firmado. PostgreSQL real con `crm_app` y el simulador de Meta."""
 
+import hashlib
 import logging
 import threading
 from types import SimpleNamespace
@@ -109,11 +110,8 @@ def test_the_same_event_twice_is_one_row_and_the_second_is_not_new(migrator: DB)
     assert (found["status"], found["attempts"], found["provider"]) == ("RECEIVED", 0, "meta")
     assert found["routed_organization_id"] is None and len(found["payload_hash"]) == 64
     other = rows(migrator)["wa:msg:2"]
-    again = migrator.execute(
-        "SELECT encode(sha256(convert_to(payload::text, 'UTF8')), 'hex') FROM webhook_ingress"
-        " WHERE event_key = 'wa:msg:1'"
-    ).fetchone()
-    assert again == (found["payload_hash"],) and other["payload_hash"] != found["payload_hash"]
+    key = hashlib.sha256(b"meta:wa:msg:1").hexdigest()  # de la clave, no del payload (F7-13d10)
+    assert found["payload_hash"] == key and other["payload_hash"] != found["payload_hash"]
 
 
 @pytest.mark.parametrize(

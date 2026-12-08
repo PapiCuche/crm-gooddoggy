@@ -106,7 +106,7 @@ def insert(kind: str, key: str, waba_id: str, number: str | None, payload: dict[
 def refuse(item: Any, sqlstate: str) -> bool:
     """Registra un ítem que la base nunca guardará: `DEAD`, sin payload y con el motivo
     `REFUSED_<sqlstate>` en `webhook_failures`, para que se vea y alerte. El hash lo calcula la
-    base igual que al guardar (del `jsonb`), así que se compara con el de cualquier otra fila.
+    base igual que al guardar: el de `proveedor:clave` en WhatsApp (F7-13d10), nunca del payload.
     Idempotente por clave, y nunca toca un ítem que ya estaba guardado. Devuelve si era nuevo."""
     reason = f"REFUSED_{sqlstate}"
     sql = "SELECT public.webhook_ingress_refuse(%s, %s, %s, %s, %s, %s, %s)"
