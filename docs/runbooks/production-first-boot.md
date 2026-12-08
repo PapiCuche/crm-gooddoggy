@@ -149,7 +149,7 @@ ssh <usuario>@<servidor> 'rm crm-secretos-*.tar.age'
 
 - Va a un gestor de contraseñas o a una copia cifrada sin conexión, nunca al repositorio ni a un chat.
 - **Se repite** tras crear `backup.env` (paso 4) y tras cada cambio en `/etc/crm`: una rotación, una credencial nueva del proveedor.
-- **Las KEKs se rotan** como dice ADR-022 §5 (resumido en ADR-033 §6.3): la nueva versión entra con todos los procesos de runtime parados, el re-cifrado termina y solo entonces se quita la anterior. Una KEK no se quita al volver atrás un despliegue.
+- **Las KEKs se rotan** como dice ADR-022 §5 (resumido en ADR-033 §6.3): la nueva versión entra con todos los procesos de runtime parados, el re-cifrado termina y solo entonces se quita la anterior. Una KEK no se quita al volver atrás un despliegue. Rotarla cambia además la deduplicación de la ingesta de Meta (la clave de un contacto de la libreta y de un `other` de WhatsApp es un HMAC de la clave vigente, ADR-022 §5): un evento que Meta repite a través de la rotación se guarda y se procesa otra vez, sin escribir nada del CRM.
 - **Retención:** cada versión de KEK se guarda **6 meses** después de quitarla de `SECRETS_KEKS`, mientras quede un backup cifrado con ella (la retención mensual de [backup-restore.md](backup-restore.md) §1). Por eso no se borra una copia antigua mientras sea la única que tiene una KEK de ese periodo.
 
 ## 3. Los roles de la base
