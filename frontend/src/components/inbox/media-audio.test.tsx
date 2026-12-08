@@ -29,19 +29,19 @@ const reply = (status: number, body: unknown) => async () =>
   new Response(JSON.stringify(body), { status });
 const json = (n: number) => ({ url: signedFor(n), expires_at: "x" });
 const urls = (...n: number[]) => n.forEach((one) => replies.push(reply(200, json(one))));
-// El reloj de pared (caducidad de la URL) y el monótono (topes) avanzan juntos.
+// El reloj monótono y el de pared avanzan juntos, salvo que la prueba diga otra cosa (dormir, NTP).
 let base: [number, number];
-let elapsed: number;
-const advance = (ms: number) => {
-  elapsed += ms;
-  vi.spyOn(Date, "now").mockReturnValue(base[0] + elapsed);
-  vi.spyOn(performance, "now").mockReturnValue(base[1] + elapsed);
+let elapsed: [number, number];
+const advance = (ms: number, wall = ms) => {
+  elapsed = [elapsed[0] + ms, elapsed[1] + wall];
+  vi.spyOn(performance, "now").mockReturnValue(base[1] + elapsed[0]);
+  vi.spyOn(Date, "now").mockReturnValue(base[0] + elapsed[1]);
 };
 
 beforeEach(() => {
   replies = [];
-  base = [Date.now(), performance.now()];
-  elapsed = 0;
+  base = [Date.now(), Math.floor(performance.now())]; // enteros: los bordes (30 s, 50 s) son exactos
+  elapsed = [0, 0];
   fetchMock = vi.fn(async () => (replies.shift() ?? reply(500, { code: "X" }))());
   vi.stubGlobal("fetch", fetchMock);
   codecs = () => "probably";
@@ -424,6 +424,36 @@ describe("MediaAudio (MEDIA-02)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
+  it.each([
+    ["el equipo durmió una hora (el monótono apenas avanza)", 12_000, 3_600_000, false],
+    ["NTP atrasó el reloj de pared 5 h y la URL ya caducó", 50_000, -18_000_000, false],
+    ["NTP atrasó el reloj de pared 5 h y la URL es joven", 15_000, -18_000_000, true],
+    ["los dos relojes dicen justo 30 s", 30_000, 30_000, false], // ya no es joven
+  ] as const)("%s: vieja si un reloj lo dice; joven solo si los dos", async (_, ms, wall, cap) => {
+    advance(0);
+    urls(1, 2, 3, 4, 5, 6);
+    const { container } = show([voice()]);
+    const node = media(container);
+    Object.defineProperty(node, "buffered", { value: { length: 0 } });
+    play();
+    for (let n = 1; n <= 4; n += 1) {
+      await waitFor(() => expect(node).toHaveAttribute("src", signedFor(n)));
+      fireEvent.canPlay(node);
+      advance(ms, wall);
+      fireEvent.error(node); // vieja: caducó, no cuenta; joven: el almacén la rechaza
+    }
+    if (cap) {
+      expect(await screen.findByRole("alert")).toHaveTextContent("No se pudo reproducir.");
+      return expect(fetchMock).toHaveBeenCalledTimes(4); // un reloj atrasado no amplía el tope
+    }
+    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(5)));
+    fireEvent.canPlay(node);
+    advance(ms, wall + 20_000); // 50 s (`freshFor`) en el monótono o en el de pared
+    fireEvent.seeking(node); // vieja para un reloj: otra antes de que el almacén la rechace
+    await waitFor(() => expect(node).toHaveAttribute("src", signedFor(6)));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("renovaciones seguidas (un reloj adelantado: valen 5 s): como mucho 5 URLs por minuto", async () => {
     const old = new Date(0).toISOString();
     for (let n = 1; n <= 6; n += 1)
@@ -509,6 +539,28 @@ describe("MediaAudio (MEDIA-02)", () => {
     expect(vi.mocked(playMock).mock.contexts).toEqual([second]);
     expect(vi.mocked(HTMLMediaElement.prototype.pause).mock.contexts).not.toContain(second);
     expect(screen.getAllByRole("button", { name: "Pausar el audio" })).toHaveLength(1);
+  });
+
+  it("un `play` que la persona no pidió (teclas multimedia, o uno viejo) se pausa y no apaga al elegido", async () => {
+    urls(1, 2);
+    const { container } = show([voice(), voice()]);
+    const [first, second] = [media(container, 0), media(container, 1)];
+    const pause = vi.mocked(HTMLMediaElement.prototype.pause);
+    fireEvent.play(first); // sin pulsar: ni URL ni «Pausar»
+    expect(pause.mock.contexts).toEqual([first]);
+    play(0);
+    await waitFor(() => expect(first).toHaveAttribute("src", signedFor(1)));
+    play(0); // el segundo
+    await waitFor(() => expect(second).toHaveAttribute("src", signedFor(2)));
+    pause.mockClear();
+    fireEvent.play(first); // el `play` del primero llega tarde, después de pulsar el segundo
+    expect(pause.mock.contexts).toEqual([first]);
+    const [one, two] = screen.getAllByRole("button", { name: /^(Pausar|Reproducir) el audio/ });
+    expect([one, two].map((b) => b!.getAttribute("aria-label"))).toEqual([
+      "Reproducir el audio",
+      "Pausar el audio",
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("un navegador sin Ogg/Opus: solo «Descargar», con su explicación y sin pedir nada", () => {
