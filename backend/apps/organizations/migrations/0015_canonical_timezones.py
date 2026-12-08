@@ -1,7 +1,8 @@
 """MEDIA-12b (#1396): las organizaciones y sucursales que guardan un nombre antiguo de zona horaria
 (`US/Eastern`, `Asia/Calcutta`…, la tabla de `apps.organizations.zones`) pasan a la zona que
-nombra (`America/New_York`, `Asia/Kolkata`): la misma hora, y un nombre que PostgreSQL conoce, así
-que `media_views_today()` cuenta por su día y no por el UTC. Las demás no se tocan.
+nombra (`America/New_York`, `Asia/Kolkata`): la misma hora con un mismo juego de datos (#1400), y
+un nombre que PostgreSQL conoce, así que `media_views_today()` cuenta por su día. Las demás no se
+tocan.
 
 Cada fila cambiada deja una fila de auditoría (`SYSTEM`, sin persona): `organization.
 timezone_changed` o `branch.updated`, con los ids y `{"timezone": [antes, después]}`, nada más.
@@ -17,8 +18,11 @@ timezone = ANY(%s)` y lo mismo en `branches`, con la lista de alias.
 Desplegar y volver atrás (ADR-033 §7): solo datos, ningún cambio de esquema ni CHECK nuevo. La
 imagen anterior sigue aceptando un alias y puede guardarlo después de esta migración (en la ventana
 del despliegue o tras volver atrás): esa fila se queda con él hasta que la imagen nueva guarde otra
-vez la zona. Para ella sigue la caída al día UTC de `media_views_today()` (solo con `22023`), que
-queda como red de seguridad para ese caso; las automatizaciones usan `zoneinfo`, que lo conoce.
+vez la zona (lo mismo con una escritura por SQL directo). Para esa fila, `media_views_today()`
+cuenta por el día UTC si el alias es uno de los 97 que dan `22023` (la caída queda como red de
+seguridad para eso), o con el desfase fijo o la regla POSIX que PostgreSQL le da si es uno de los
+16 otros (`CET`, `EST5EDT`, `UCT`…; `CET`, sin horario de verano). Las automatizaciones usan
+`zoneinfo`, que conoce el alias.
 """
 
 import json

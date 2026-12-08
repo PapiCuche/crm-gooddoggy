@@ -56,7 +56,10 @@ def _timezones() -> frozenset[str]:
 def branch_timezone(value: str) -> str:
     """Un nombre IANA que exista (`America/Lima`, `UTC`). Se busca en la lista: el texto del
     cliente nunca se usa para abrir un archivo. Un nombre antiguo se guarda como la zona que
-    nombra (`US/Eastern` → `America/New_York`, MEDIA-12b): la misma hora, y PostgreSQL la conoce."""
+    nombra (`US/Eastern` → `America/New_York`, MEDIA-12b), que PostgreSQL conoce: la misma hora con
+    un mismo juego de datos. Python leía el alias del paquete `tzdata` y lee la zona de los datos
+    del sistema; si no coinciden, el horario de las automatizaciones puede moverse una hora
+    (#1400)."""
     if len(value) > TIMEZONE_MAX or value not in _timezones():
         raise ValueError("zona horaria IANA desconocida")
     return canonical_zone(value)

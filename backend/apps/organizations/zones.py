@@ -2,19 +2,26 @@
 
 La app acepta las zonas de `zoneinfo.available_timezones()` (las del paquete `tzdata` de Python,
 con sus alias antiguos). La imagen `postgres:18.6` (Debian 13) no trae esos alias (van en el
-paquete `tzdata-legacy`): `now() AT TIME ZONE 'US/Eastern'` da `22023`, y 16 (`CET`, `EST5EDT`,
-`UCT`…) los toma como abreviatura o regla POSIX, no como la zona (`CET`: sin horario de verano).
-Al fijar una zona se guarda la que nombran (`US/Eastern` → `America/New_York`): la misma hora, y
-un nombre que la base conoce.
+paquete `tzdata-legacy`): con 97 `now() AT TIME ZONE 'US/Eastern'` da `22023`, y los otros 16
+(`CET`, `EST5EDT`, `UCT`…) los toma como abreviatura o regla POSIX, no como la zona (`CET`: sin
+horario de verano). Al fijar una zona se guarda la que nombran (`US/Eastern` → `America/New_York`):
+la misma hora con un mismo juego de datos, y un nombre que la base conoce.
 
 La tabla: cada nombre aceptado que falta en `/usr/share/zoneinfo` de `postgres:18.6`, con el
-destino de su enlace (`L destino alias`) en el `tzdata.zi` del paquete `tzdata` 2026.4. Las cuatro
-zonas de System V (`CST6CDT`, `EST5EDT`, `MST7MDT`, `PST8PDT`) son enlaces de IANA desde 2024b y
-dan la misma hora que su destino desde 1970. `test_timezone_aliases.py` comprueba con los datos
-del paquete que cada alias da la misma hora que su zona de 1970 a 2040, y contra la base de test
-que toda zona aceptada, ya normalizada, está en `pg_timezone_names`. La hora de la zona guardada
-la dan los datos del sistema (Python) y los de la imagen de PostgreSQL, que pueden ser más antiguos
-que el paquete (`America/Winnipeg` y su cambio de 2026, por ejemplo).
+destino de su enlace (`L destino alias`) en el `tzdata.zi` del paquete `tzdata` 2026.4. Cuatro
+destinos son el nombre más cercano, enlace a su vez en el paquete y zona en PostgreSQL (`Iceland` →
+`Atlantic/Reykjavik`, `Pacific/Ponape` → `Pacific/Pohnpei`, `Pacific/Truk` → `Pacific/Chuuk`,
+`Antarctica/South_Pole` → `Antarctica/McMurdo`). Las cuatro zonas de System V (`CST6CDT`,
+`EST5EDT`, `MST7MDT`, `PST8PDT`) son enlaces de IANA desde 2024b y dan la misma hora que su destino
+desde 1970. `test_timezone_aliases.py` comprueba con los datos del paquete que cada alias da la
+misma hora que su zona de 1970 a 2040, y contra la base de test que toda zona aceptada, ya
+normalizada, está en `pg_timezone_names` con el desfase de `zoneinfo`.
+
+Los datos del sistema y los del paquete pueden no coincidir, en cualquier sentido: antes, Python
+leía un alias del paquete (Debian 13 no trae `tzdata-legacy`); ahora lee la zona canónica de los
+datos del sistema de la imagen, como PostgreSQL (#1400).
+
+Una fila nueva en la tabla necesita también una migración de datos NUEVA: la `0015` ya corrió.
 """
 
 _TABLE = """
@@ -31,7 +38,7 @@ America/Knox_IN America/Indiana/Knox
 America/Louisville America/Kentucky/Louisville
 America/Mendoza America/Argentina/Mendoza
 America/Rosario America/Argentina/Cordoba
-Antarctica/South_Pole Pacific/Auckland
+Antarctica/South_Pole Antarctica/McMurdo
 Asia/Ashkhabad Asia/Ashgabat
 Asia/Calcutta Asia/Kolkata
 Asia/Choibalsan Asia/Ulaanbaatar
@@ -87,7 +94,7 @@ GMT0 Etc/GMT
 Greenwich Etc/GMT
 HST Pacific/Honolulu
 Hongkong Asia/Hong_Kong
-Iceland Africa/Abidjan
+Iceland Atlantic/Reykjavik
 Iran Asia/Tehran
 Israel Asia/Jerusalem
 Jamaica America/Jamaica
@@ -106,8 +113,8 @@ Navajo America/Denver
 PRC Asia/Shanghai
 PST8PDT America/Los_Angeles
 Pacific/Enderbury Pacific/Kanton
-Pacific/Ponape Pacific/Guadalcanal
-Pacific/Truk Pacific/Port_Moresby
+Pacific/Ponape Pacific/Pohnpei
+Pacific/Truk Pacific/Chuuk
 Poland Europe/Warsaw
 Portugal Europe/Lisbon
 ROC Asia/Taipei

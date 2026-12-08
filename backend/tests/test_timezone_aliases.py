@@ -31,6 +31,10 @@ type DB = psycopg.Connection[Any]
 MIGRATION = "apps.organizations.migrations.0015_canonical_timezones"
 ORG = "SELECT slug, timezone FROM organizations ORDER BY slug"
 BRANCHES = "SELECT code, timezone FROM branches ORDER BY code"
+OFFSETS = (  # el desfase que PostgreSQL da a cada zona en ese instante
+    "SELECT z, (%s::timestamptz AT TIME ZONE z) - (%s::timestamptz AT TIME ZONE 'UTC')"
+    " FROM unnest(%s::text[]) AS z"
+)
 DAY, START, END = dt.timedelta(days=1), dt.datetime(1970, 1, 1, tzinfo=dt.UTC), 2041
 
 
@@ -38,8 +42,8 @@ def changes(name: str) -> list[tuple[dt.datetime, Any]]:
     """Cada cambio de hora de la zona de 1970 a 2040, al segundo: un día tras otro y, donde
     cambia, se busca el segundo. Dos cambios el mismo día se verían como ninguno. Los datos, los del
     paquete `tzdata` (de donde sale la tabla) para las dos zonas: `ZoneInfo(name)` leería primero
-    los del sistema, que pueden ser más antiguos y faltarle al alias (CI: `America/Winnipeg` del
-    sistema sin el cambio de 2026 y `Canada/Central` del paquete, con él)."""
+    los del sistema, y los datos del sistema y los del paquete pueden no coincidir, en cualquier
+    sentido (CI: `America/Winnipeg` del sistema y `Canada/Central` del paquete, #1400)."""
     with resources.files("tzdata.zoneinfo").joinpath(*name.split("/")).open("rb") as data:
         zone = ZoneInfo.from_file(data, key=name)
 
@@ -73,10 +77,24 @@ def test_each_legacy_name_gives_the_same_time_as_its_zone_from_1970_to_2040() ->
 
 def test_every_zone_the_app_accepts_is_one_postgresql_knows(migrator: DB) -> None:
     """Si un `tzdata` o una imagen de PostgreSQL nuevos dejan una zona fuera, falla aquí: sin esto,
-    `media_views_today()` volvería a contar esa organización por el día UTC."""
+    `media_views_today()` volvería a contar esa organización por el día UTC. Y PostgreSQL le da el
+    desfase de `zoneinfo` en invierno y en verano: un nombre que también fuera una abreviatura de
+    PostgreSQL (`CET`) tomaría su desfase fijo. Instantes de 2025, para que la diferencia de versión
+    entre el `tzdata` del sistema y el de la imagen no cuente."""
     known = {row[0] for row in migrator.execute("SELECT name FROM pg_timezone_names")}
-    missing = sorted(zone for zone in _timezones() if branch_timezone(zone) not in known)
-    assert missing == [], f"add them to LEGACY_ZONES in apps/organizations/zones.py: {missing}"
+    zones = sorted({branch_timezone(zone) for zone in _timezones()})
+    missing = [zone for zone in zones if zone not in known]
+    assert missing == [], (
+        f"add them to LEGACY_ZONES in apps/organizations/zones.py, with a NEW data migration"
+        f" (organizations 0015 already ran): {missing}"
+    )
+    for instant in (
+        dt.datetime(2025, 1, 15, 12, tzinfo=dt.UTC),
+        dt.datetime(2025, 7, 15, 12, tzinfo=dt.UTC),
+    ):
+        found = migrator.execute(OFFSETS, [instant, instant, zones]).fetchall()
+        wrong = [(z, o) for z, o in found if o != instant.astimezone(ZoneInfo(z)).utcoffset()]
+        assert len(found) == len(zones) and wrong == [], (instant, wrong)
     for zone in ("US/Eastern", "Asia/Calcutta", "CET", "EST5EDT"):  # el `22023` de MEDIA-12
         migrator.execute("SELECT now() AT TIME ZONE %s", [branch_timezone(zone)])
 
@@ -96,6 +114,11 @@ def test_a_legacy_name_is_stored_as_its_zone_and_audited_so(world: Any, migrator
     assert made.json()["timezone"] == "Asia/Kolkata"
     path = f"/api/v1/o/org-a/branches/{made.json()['id']}/"
     assert send(ana, "patch", path, {"timezone": "Japan"}).json()["timezone"] == "Asia/Tokyo"
+    row = "SELECT xmin::text, updated_at FROM branches"
+    before = migrator.execute(row).fetchall()
+    again = send(ana, "patch", path, {"timezone": "Japan"})  # el alias de la que ya tiene
+    assert (again.status_code, again.json()["timezone"]) == (200, "Asia/Tokyo")
+    assert migrator.execute(row).fetchall() == before  # ni un `UPDATE`
     assert migrator.execute(ORG).fetchall() == [
         ("org-a", "America/New_York"),
         ("org-b", "America/Lima"),
