@@ -6,6 +6,8 @@ PostgreSQL real con `crm_app`; nada llama a Meta y todo `wamid` es sintético.""
 
 import base64
 import hashlib
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
@@ -13,7 +15,9 @@ from urllib.parse import quote
 
 import psycopg
 import pytest
+from django.core import mail
 from django.core.management import call_command
+from django.db import connection, transaction
 from psycopg.types.json import Jsonb
 
 from apps.conversations import ingress
@@ -151,6 +155,39 @@ def test_an_id_that_clean_rewrote_does_not_match_its_old_key_and_enters_again() 
     assert ingress.insert("message", found.key, WABA_ID, None, found.payload) is True
 
 
+@DATABASE
+def test_an_old_and_a_new_image_storing_the_same_event_at_once_store_it_twice(
+    migrator: DB,
+) -> None:
+    """La ventana del despliegue o de una vuelta atrás, con dos conexiones reales: ninguna ve la
+    fila sin confirmar de la otra, así que se guarda dos veces; nunca se bloquean ni fallan. El
+    procesador no lo aplica dos veces (`test_a_resend_that_enters_again_writes_nothing`)."""
+    inside, done = threading.Event(), threading.Event()
+
+    def old() -> bool:
+        try:
+            with transaction.atomic():
+                saved = legacy("message")
+                inside.set()
+                assert done.wait(timeout=10)
+            return saved
+        finally:
+            connection.close()
+
+    def new() -> int:
+        try:
+            assert inside.wait(timeout=10)
+            return ingress.store([item("message")])
+        finally:
+            done.set()
+            connection.close()
+
+    with ThreadPoolExecutor(2) as pool:
+        first, second = pool.submit(old), pool.submit(new)
+        assert (first.result(), second.result()) == (True, 1)
+    assert migrator.execute("SELECT count(*) FROM webhook_ingress").fetchone() == (2,)
+
+
 def world(migrator: DB) -> dict[str, str]:
     """Una huella de cada tabla salvo la ingesta: cualquier fila escrita, cambiada o borrada (el
     outbox, la auditoría, los mensajes, la conversación, sus lecturas y su asignación) la cambia."""
@@ -171,7 +208,7 @@ def test_a_resend_that_enters_again_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # fmt: skip
     """Un reenvío que la base no reconoce (vuelta atrás, ADR-033 §7; rotación, ADR-022 §5) entra
-    otra vez y se procesa, y no escribe ni publica nada."""
+    otra vez y se procesa, y no escribe, ni encola, ni publica, ni envía correo."""
     with tenant_scope(ctx(talk.crm.a)):
         Message.objects.create(
             conversation=talk.conversation, channel_account_id=talk.account, body="Del CRM",
@@ -180,16 +217,20 @@ def test_a_resend_that_enters_again_writes_nothing(
         )  # fmt: skip
     assert post(delivery(kind)).status_code == 200
     assert set(ingress.process()) <= {"PROCESSED"}
-    before, published = world(migrator), []
-    monkeypatch.setattr("apps.conversations.tasks.publish_realtime.apply_async",
-                        lambda *a, **k: published.append(a))  # fmt: skip
+    before, published, mail.outbox = world(migrator), [], []
+    for target in (
+        "apps.conversations.tasks.publish_realtime.apply_async",
+        "celery.app.task.Task.apply_async",
+        "celery.Celery.send_task",
+    ):
+        monkeypatch.setattr(target, lambda *a, **k: published.append(a))  # ninguna tarea encolada
     if how == "old_image":
         assert legacy(kind) is True
     else:
         settings.SECRETS_KEKS = settings.SECRETS_KEKS | {max(settings.SECRETS_KEKS) + 1: b"k" * 32}
         assert post(delivery(kind)).status_code == 200
     assert sum(ingress.process().values()) == 1
-    assert world(migrator) == before and published == []
+    assert world(migrator) == before and published == [] and mail.outbox == []
     statuses = [r["status"] for r in rows(migrator).values() if r["routed_organization_id"]]
     assert len(statuses) == 3 and set(statuses) <= {"PROCESSED", "IGNORED"}
 
