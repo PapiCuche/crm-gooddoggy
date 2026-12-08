@@ -111,7 +111,7 @@ def backward(apps: Any, editor: Any) -> None:
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("conversations", "0088_coexistence_keyed_digests"),
+        ("conversations", "0089_coexistence_sync_deadlines"),
     ]
 
     operations = [
