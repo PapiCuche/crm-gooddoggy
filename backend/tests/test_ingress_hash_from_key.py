@@ -69,8 +69,8 @@ def test_no_reader_can_check_a_known_bsuid_or_phone_against_those_rows(migrator:
     found = hashes(migrator)
     assert sorted(v[0] for v in found.values()) == ["contact_sync", "contact_sync", "echo", "other"]
     assert unkeyed(found) == []
-    for key, (kind, stored, plain) in found.items():
-        assert (stored == plain) is (kind == "echo"), key  # las demás clases, como siempre
+    for key, (_, stored, plain) in found.items():
+        assert stored != plain, key  # F7-13d10 (#1388): todas las clases
     # Lo que la clave aún dice en claro: el número del negocio, la acción y la hora (ADR-032 §10).
     contact, _, preferences = sorted(k for k, v in found.items() if v[0] != "echo")
     assert re.fullmatch(rf"wa:contact:{PHONE_NUMBER_ID}:[0-9a-f]{{32}}:add:{sim.AT}", contact)
@@ -79,8 +79,7 @@ def test_no_reader_can_check_a_known_bsuid_or_phone_against_those_rows(migrator:
     listed = ingress.listing()  # `crm_app`: solo por la función, y sin nada comprobable
     assert len(listed) == 4 and {r[12] for r in listed} == {v[1] for v in found.values()}
     for row in listed:
-        if row[3] != "echo":
-            assert row[12] == sha(f"meta:{row[2]}") and not any(k in row[2] for k in known)
+        assert row[12] == sha(f"meta:{row[2]}") and not any(k in row[2] for k in known)
 
 
 def test_meta_resends_are_still_one_row_before_and_after_processing(migrator: DB) -> None:
@@ -187,7 +186,7 @@ def test_the_rewrite_waits_for_an_open_writer_and_only_touches_whatsapp_contact_
         late = pool.submit(writer)
         assert inserted.wait(timeout=10)
         with as_migrator():
-            call_command("migrate", verbosity=0)
+            call_command("migrate", "conversations", "0093", verbosity=0)
         late.result()
     found = hashes(migrator)
     assert done.is_set() and "wa:late" in found and len(found) == 5 and unkeyed(found) == []
@@ -201,7 +200,9 @@ def test_the_rewrite_waits_for_an_open_writer_and_only_touches_whatsapp_contact_
         for statement in REHASH[2:]:
             cursor.execute(statement)
         assert cursor.rowcount == 0  # idempotente
-    assert migrator.execute(sql, [list(FUNCTIONS)]).fetchall() == now
-    assert {r[0]: r[2].strip() for r in now} == {
+    assert {r[0]: r[2].strip() for r in migrator.execute(sql, [list(FUNCTIONS)])} == {
         op.name: op.body.replace("%%", "%").strip() for op in mine.Migration.operations[1:3]
     }
+    with as_migrator():
+        call_command("migrate", verbosity=0)
+    assert migrator.execute(sql, [list(FUNCTIONS)]).fetchall() == now

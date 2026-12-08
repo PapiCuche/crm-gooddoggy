@@ -4,6 +4,7 @@ hasta 7 días. Hasta `MAX_ITEMS` (5000) ítems y 3 MiB se guardan enteros; más 
 nada; un ítem que la base rechaza queda registrado como `DEAD` (sin payload) y el resto se guarda.
 PostgreSQL real con `crm_app` y el simulador de Meta."""
 
+import hashlib
 import logging
 import threading
 import time
@@ -209,10 +210,10 @@ def test_a_poison_item_is_recorded_dead_without_content_and_the_rest_is_stored(
     assert count(migrator) == 1000 and len(failures(migrator)) == 1
 
 
-def test_the_refused_hash_is_the_one_the_database_gives_a_stored_payload(
+def test_the_refused_hash_is_the_one_of_its_key_like_a_stored_row(
     migrator: DB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """El hash de una fila rechazada se compara con el de cualquier otra: el de `jsonb::text`."""
+    """Rechazada o guardada, el hash es el de la clave (F7-13d10), nunca el del payload."""
     payload = {"id": "wamid.H", "b": [1, 2], "a": "ñ"}
     ingress.insert("message", "wa:msg:stored", WABA_ID, None, payload)
     item = SimpleNamespace(kind="message", key="wa:msg:h", waba_id=WABA_ID, phone_number_id=None,
@@ -221,7 +222,8 @@ def test_the_refused_hash_is_the_one_the_database_gives_a_stored_payload(
     hashes = migrator.execute(
         "SELECT event_key, payload_hash FROM webhook_ingress ORDER BY event_key"
     ).fetchall()
-    assert hashes[0][1] == hashes[1][1] and hashes[0][0] != hashes[1][0]
+    assert [h for _, h in hashes] == [hashlib.sha256(f"meta:{k}".encode()).hexdigest()
+                                      for k, _ in hashes]  # fmt: skip
 
 
 @pytest.mark.usefixtures("inflate")
