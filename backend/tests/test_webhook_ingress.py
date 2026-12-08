@@ -148,15 +148,15 @@ def test_a_signed_delivery_is_stored_once_per_item_and_a_repeat_adds_nothing(
 ) -> None:
     assert deliver(text("wamid.1"), text("wamid.2")).status_code == 200
     assert deliver(text("wamid.1"), text("wamid.2")).status_code == 200  # Meta repite la entrega
-    assert sorted(rows(migrator)) == ["wa:msg:wamid.1", "wa:msg:wamid.2"]
-    found = rows(migrator)["wa:msg:wamid.1"]
+    assert sorted(rows(migrator)) == sorted(webhooks.key("msg", f"wamid.{n}") for n in "12")
+    found = rows(migrator)[webhooks.key("msg", "wamid.1")]
     assert (found["status"], found["kind"], found["waba_id"]) == ("RECEIVED", "message", WABA_ID)
     assert found["phone_number_id"] == PHONE_NUMBER_ID and found["payload"]["id"] == "wamid.1"
 
 
 def test_one_bad_item_does_not_poison_the_batch_of_other_customers(migrator: DB) -> None:
     deliver(text("wamid.1"), text("wamid.2") | {"text": {"body": 5}}, text("wamid.3"))
-    assert sorted(rows(migrator)) == ["wa:msg:wamid.1", "wa:msg:wamid.3"]
+    assert sorted(rows(migrator)) == sorted(webhooks.key("msg", f"wamid.{n}") for n in "13")
 
 
 def test_if_the_database_cannot_store_the_answer_is_503_so_that_meta_retries(
@@ -223,7 +223,7 @@ def test_an_infinite_number_is_stored_as_null_and_does_not_make_meta_retry_forev
         b'"text":{"body":"x"},"n":1e999,"m":-1e999,"ok":1.5}]}}]}]}'
     ) % (WABA_ID.encode(), PHONE_NUMBER_ID.encode())
     assert post(webhooks.deliver(raw)).status_code == 200
-    stored = rows(migrator)["wa:msg:w1"]["payload"]
+    stored = rows(migrator)[webhooks.key("msg", "w1")]["payload"]
     assert (stored["n"], stored["m"], stored["ok"]) == (None, None, 1.5)
 
 
@@ -507,7 +507,7 @@ def test_the_tenant_comes_from_the_registered_account_never_from_the_payload(
     lie = text("wamid.1") | {"organization_id": str(crm.b), "channel_account_id": str(theirs.pk)}
     assert deliver(lie).status_code == 200
     assert ingress.process() == {"PROCESSED": 1}
-    found = rows(migrator)["wa:msg:wamid.1"]
+    found = rows(migrator)[webhooks.key("msg", "wamid.1")]
     assert (found["routed_organization_id"], found["routed_channel_account_id"]) == (crm.a, mine.pk)
 
 
@@ -522,7 +522,7 @@ def test_a_signed_event_for_a_number_of_another_organization_is_not_routed_to_th
         deliver(text("wamid.1", "Texto privado"), number=OTHER_NUMBER).status_code == 200
     )  # WABA de A
     assert ingress.process() == {"IGNORED": 1}
-    found = rows(migrator)["wa:msg:wamid.1"]
+    found = rows(migrator)[webhooks.key("msg", "wamid.1")]
     assert found["status"] == "IGNORED" and found["ignored_reason"] == "WABA_MISMATCH"
     assert found["routed_organization_id"] is None and found["routed_channel_account_id"] is None
     assert found["payload"] is None and "meta.webhook.waba_mismatch" in caplog.text
@@ -570,13 +570,13 @@ def test_an_error_while_routing_fails_the_item_with_a_code_and_never_loses_it(
     monkeypatch.setattr(ingress, "resolve", boom)
     caplog.set_level(logging.DEBUG)
     assert ingress.process() == {"FAILED": 1}
-    found = rows(migrator)["wa:msg:wamid.1"]
+    found = rows(migrator)[webhooks.key("msg", "wamid.1")]
     assert found["status"] == "FAILED" and found["payload"] is not None and found["attempts"] == 1
     assert migrator.execute("SELECT reason FROM webhook_failures").fetchall() == [("ERROR",)]
     assert "Texto privado" not in caplog.text and "RuntimeError" in caplog.text
     monkeypatch.undo()
     assert ingress.process() == {}  # la espera creciente: aún no toca
-    force(migrator, "wa:msg:wamid.1", "next_attempt_at = now() - interval '1 second'")
+    force(migrator, webhooks.key("msg", "wamid.1"), "next_attempt_at = now() - interval '1 second'")
     assert ingress.process() == {"PROCESSED": 1}
 
 
@@ -618,7 +618,7 @@ def test_the_tasks_do_the_work_when_called(crm: SimpleNamespace, migrator: DB) -
     # el de la entrega, y el viejo (un payload sin remitente) se ignora: F7-04 lo lee de verdad
     assert tasks.process_webhook_ingress() == {"PROCESSED": 1, "IGNORED": 1}
     assert tasks.purge_webhook_ingress() == 1  # solo el viejo pasa del tope
-    assert list(rows(migrator)) == ["wa:msg:wamid.1"]
+    assert list(rows(migrator)) == [webhooks.key("msg", "wamid.1")]
 
 
 def test_a_signed_delivery_is_stored_once_per_item_and_routed_to_the_registered_account(
@@ -629,7 +629,8 @@ def test_a_signed_delivery_is_stored_once_per_item_and_routed_to_the_registered_
     monkeypatch.setattr(ingress, "wake", lambda: woken.append(1))
     assert deliver(text("wamid.1"), text("wamid.2")).status_code == 200
     assert deliver(text("wamid.1"), text("wamid.2")).status_code == 200  # Meta repite la entrega
-    assert sorted(rows(migrator)) == ["wa:msg:wamid.1", "wa:msg:wamid.2"] and woken == [1]
+    assert sorted(rows(migrator)) == sorted(webhooks.key("msg", f"wamid.{n}") for n in "12")
+    assert woken == [1]
     assert ingress.process() == {"PROCESSED": 2}
     for found in rows(migrator).values():
         assert found["status"] == "PROCESSED" and found["payload"] is None

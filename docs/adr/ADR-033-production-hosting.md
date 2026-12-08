@@ -177,6 +177,8 @@ Las credenciales de IA y los tokens de los canales **no** van al entorno: se peg
 
 > **Nota (F7-13d10, [#1388](https://github.com/PapiCuche/crm-gooddoggy/issues/1388)):** rotar `SECRETS_KEKS` cambia también la deduplicación de la ingesta de Meta, como dicen ADR-022 §5 y `production-first-boot.md`: la clave de un contacto de la libreta y de un `other` de WhatsApp es un HMAC de la clave maestra vigente, así que un evento que Meta repite a través de la rotación (hasta 7 días) se guarda y se procesa otra vez, sin escribir nada del CRM.
 
+> **Nota (F7-13d11, [#1389](https://github.com/PapiCuche/crm-gooddoggy/issues/1389)):** lo mismo vale desde F7-13d11 para un mensaje, un estado o un eco de WhatsApp, cuya clave lleva un HMAC del `wamid` (ADR-022 §5, ADR-032 §10).
+
 ### 7. Imágenes y despliegue
 
 **Imágenes.** CI construye las imágenes del backend, del frontend y de Caddy (§4.3) en cada merge a `main` y las publica en el registro de contenedores de GitHub (GHCR) del repositorio, etiquetadas con el SHA del commit. El servidor las despliega **por digest** (`@sha256:…`), nunca por etiqueta; las de terceros (PostgreSQL, Redis) también se fijan por digest. Las imágenes no contienen secretos: `production` los pide todos al arrancar. La firma o la procedencia de las imágenes (atestaciones de build de GitHub o cosign), verificada en el servidor antes de desplegar, queda como mejora posterior con su propio work item. Su visibilidad es una decisión del propietario: **públicas** (recomendado: el repositorio ya es público y el servidor no necesita credencial para descargarlas) o **privadas**, con un token de solo lectura de paquetes en el servidor (`root`, `0600`).

@@ -295,7 +295,7 @@ def test_only_a_phone_message_of_the_routed_account_is_ever_edited_or_revoked(
 def test_an_edit_before_its_message_waits_for_the_race_and_then_is_ignored(
     talk: SimpleNamespace, migrator: DB
 ) -> None:
-    key = "wa:echo:wamid.EARLY"
+    key = webhooks.key("echo", "wamid.EARLY")
     assert run(change("edit", "wamid.EARLY")) == {"FAILED": 1}
     row = rows(migrator)[key]
     assert (row["status"], row["attempts"], row["payload"] is not None) == ("FAILED", 1, True)
@@ -304,9 +304,9 @@ def test_an_edit_before_its_message_waits_for_the_race_and_then_is_ignored(
     assert ingress.process() == {"PROCESSED": 1}
     assert chat(talk.crm.a).messages[-1].body == NEW
     assert run(change("revoke", "wamid.LOST", "wamid.NEVER")) == {"FAILED": 1}
-    force(migrator, "wa:echo:wamid.LOST", "next_attempt_at = now(), attempts = 4")
+    force(migrator, webhooks.key("echo", "wamid.LOST"), "next_attempt_at = now(), attempts = 4")
     assert ingress.process() == {"IGNORED": 1}
-    assert rows(migrator)["wa:echo:wamid.LOST"]["ignored_reason"] == "UNKNOWN_MESSAGE"
+    assert rows(migrator)[webhooks.key("echo", "wamid.LOST")]["ignored_reason"] == "UNKNOWN_MESSAGE"
 
 
 def test_what_an_edit_cannot_change_is_ignored_with_its_reason(talk: SimpleNamespace) -> None:

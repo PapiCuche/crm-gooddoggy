@@ -47,8 +47,11 @@ El resumen del BSUID y el de un cambio `other` de WhatsApp son un HMAC con una c
 (`core.sealed.digest`, F7-13d4): un `sha256` sin clave se podía comprobar contra un BSUID o un
 teléfono conocidos (ADR-032 §10). La `0088` evita que un contacto ya guardado con la clave anterior
 (`sha256`) se guarde otra vez con la nueva. En todas las clases de WhatsApp, `payload_hash` es el
-`sha256` de la clave, no del payload (`0092`, F7-13d9; `0094`, F7-13d10). La clave de un mensaje,
-un estado o un eco lleva aún el `wamid` en claro, que en la forma de Meta lleva el teléfono.
+`sha256` de la clave, no del payload (`0092`, F7-13d9; `0094`, F7-13d10). Desde F7-13d11 el
+`wamid` de la clave de un mensaje, un estado o un eco también es un HMAC con clave del servidor
+(`wa:msg:<resumen>`, `wa:status:<resumen>:<estado>`, `wa:echo:<resumen>`): en la forma de Meta es
+base64 de un registro con el teléfono del cliente. La `0097` evita que un evento ya guardado con
+la clave anterior (el `wamid` en claro) se guarde otra vez con la nueva.
 """
 
 import hashlib
@@ -146,6 +149,12 @@ def _quote(value: Any, limit: int) -> str:
     return encoded
 
 
+def _wamid(value: Any) -> str:
+    """El `wamid` en la clave (F7-13d11): un HMAC con clave del servidor de su forma codificada,
+    nunca el id. El mismo id da la misma clave hasta que rota la clave maestra (ADR-022 §5)."""
+    return sealed.digest("ingress.wa_wamid", _quote(value, ID_MAX).encode())
+
+
 def _mid(value: Any) -> Any:
     """El `mid` de un mensaje será su `external_message_id`: imprimible y sin espacios en los
     extremos, como exige `record_inbound`. Si no, se descarta aquí y no se reintenta en vano."""
@@ -190,13 +199,13 @@ def _message(waba: str, number: str, message: dict[str, Any]) -> Item:
         if not isinstance(body, str) or not 1 <= len(body) <= TEXT_MAX:
             raise Invalid("text")
     return Item(
-        "message", f"wa:msg:{_quote(_unreserved(message.get('id')), ID_MAX)}", waba, number, message
+        "message", f"wa:msg:{_wamid(_unreserved(message.get('id')))}", waba, number, message
     )
 
 
 def _status(waba: str, number: str, status: dict[str, Any]) -> Item:
     state = _quote(status.get("status"), 32)
-    key = f"wa:status:{_quote(_unreserved(status.get('id')), ID_MAX)}:{state}"
+    key = f"wa:status:{_wamid(_unreserved(status.get('id')))}:{state}"
     return Item("status", key, waba, number, status)
 
 
@@ -265,7 +274,7 @@ def _bounded(value: Any, high: int) -> int:
 
 def _echo(waba: str, number: str, echo: dict[str, Any], at: Any) -> Item:
     _text(echo.get("type"), 32)
-    return Item("echo", f"wa:echo:{_quote(_mid(echo.get('id')), ID_MAX)}", waba, number, echo)
+    return Item("echo", f"wa:echo:{_wamid(_mid(echo.get('id')))}", waba, number, echo)
 
 
 def _chunk(waba: str, number: str, chunk: dict[str, Any], at: Any) -> Item:
