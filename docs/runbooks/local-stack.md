@@ -125,7 +125,7 @@ Cada imagen o PDF que sube una persona pasa por el antivirus (**clamd**, §7) **
 
 ## 7. Abrir los medios entrantes: el antivirus (F7-15)
 
-Un medio que llega por WhatsApp (imagen, audio, video o sticker) se descarga y queda en espera hasta que el antivirus **ClamAV** lo revisa. Solo un archivo limpio se puede descargar desde el chat; uno infectado o que no se pudo revisar nunca se sirve.
+Un medio que llega por WhatsApp (imagen, audio, video, sticker o, desde MEDIA-03, un documento PDF de hasta 16 MB) se descarga y queda en espera hasta que el antivirus **ClamAV** lo revisa. Solo un archivo limpio se puede descargar desde el chat; uno infectado o que no se pudo revisar nunca se sirve.
 
 **Qué arranca.** `make up` levanta también el servicio **clamd** (imagen `clamav/clamav:1.5.4-debian`). No publica puertos al host y vive en su propia red `av`, interna (sin salida), donde solo está además **clamd-relay** (`alpine/socat`, F7-15c). **worker-media** (lo recibido) y **backend** (lo que se envía, §6) llegan a clamd solo por ese relay, en `clamd-relay:3310`, desde otra red interna, `av-client`. Así, un clamd comprometido por un archivo no alcanza ningún listener HTTP, tampoco `backend:8000`. Su configuración es `infra/docker/clamav/clamd.conf`. Trae firmas en la imagen; el servicio **freshclam** (otro contenedor, el único con salida) las actualiza en el volumen `clamavdata` y clamd las recarga solo. Cargarlas tarda alrededor de un minuto y ocupa ~1 GiB de memoria; `make up` espera a que esté sano.
 
@@ -140,7 +140,7 @@ docker compose -f infra/docker/compose.yaml --env-file infra/env/.env logs -f wo
 
 **Probarlo con un medio real.** Necesitas una cuenta de WhatsApp conectada (runbook [Activación de WhatsApp](whatsapp-activation.md)) y `conversations.view` y `contacts.view` (el Owner las tiene).
 
-1. Desde un teléfono, envía al número del negocio una **imagen**, un **audio** (nota de voz) y un **sticker**.
+1. Desde un teléfono, envía al número del negocio una **imagen**, un **audio** (nota de voz), un **sticker** y un **PDF** (Adjuntar → Documento).
 2. Abre `/o/<slug>/inbox` y la conversación de ese teléfono. Cada burbuja muestra primero «Recibiendo el archivo del canal…» y luego «Archivo recibido. Todavía no se puede abrir…» mientras el antivirus lo revisa.
 3. **Esperado:** en unos segundos (pulsa «Actualizar mensajes» si no cambia sola) cada burbuja muestra **«Descargar»** con el tipo y el tamaño. Al pulsarlo, el archivo se descarga en otra pestaña.
 4. En el registro de **worker-media** aparece una línea `media.scan` por archivo, con `outcome: CLEAN`.
@@ -151,8 +151,11 @@ docker compose -f infra/docker/compose.yaml --env-file infra/env/.env logs -f wo
 
 | Burbuja | Qué significa | Qué hacer |
 |---|---|---|
-| «El antivirus encontró un virus en este archivo…» | `INFECTED`: queda en la auditoría (`file.scan_infected`, con la firma y sin el contenido) y en el registro como alerta `media.alert.infected` | Nada que abrir. No pidas reenviarlo |
-| «No se pudo revisar este archivo con el antivirus…» | `ERROR`: clamd no respondió en 4 intentos (30 s, 2 min y 10 min de espera) | Comprueba `ps clamd`. El barredor lo vuelve a escanear solo cada 2 h mientras el archivo tenga menos de 6 h (auditoría `file.scan_retried`): si clamd volvió, se abre sin hacer nada. Si sigue así pasadas 6 h, pide al cliente que lo reenvíe |
+| «Bloqueado por seguridad: el antivirus encontró un virus…» | `INFECTED`: queda en la auditoría (`file.scan_infected`, con la firma y sin el contenido) y en el registro como alerta `media.alert.infected` | Nada que abrir. No pidas reenviarlo |
+| «Bloqueado por seguridad: no se pudo revisar…» | `ERROR`: clamd no respondió en 4 intentos (30 s, 2 min y 10 min de espera) | Comprueba `ps clamd`. El barredor lo vuelve a escanear solo cada 2 h mientras el archivo tenga menos de 6 h (auditoría `file.scan_retried`): si clamd volvió, se abre sin hacer nada. Si sigue así pasadas 6 h, pide al cliente que lo reenvíe |
+| «Bloqueado por seguridad: es un PDF con contraseña…» | MEDIA-03: el PDF lleva `/Encrypt` (cifrado); el antivirus no lo revisaría entero, así que no se guarda (`FAILED`, `ENCRYPTED`) | Pide al cliente el PDF sin contraseña |
+| «No se recibió: este tipo de archivo no está permitido…» | El tipo real (magic bytes) no es de la lista: p. ej., un Word o un Excel (`TYPE_NOT_ALLOWED`), o un PDF enviado como imagen (`TYPE_MISMATCH`) | De los documentos, solo se reciben PDF |
+| «No se recibió: el archivo pasa del tamaño permitido…» | `TOO_LARGE`: un PDF de más de 16 MB (una imagen, 5 MB) | Pide uno más liviano |
 | Se queda en «Todavía no se puede abrir…» | El antivirus aún no lo revisó (clamd arrancando o la cola `media` ocupada) | Espera; si pasa de 15 min, mira `logs worker-media` |
 
 **Comprobar que detecta un virus.** El archivo de prueba EICAR no es una imagen ni un audio, así que WhatsApp no lo entrega como medio. Para ver que clamd lo detecta (no guarda nada):

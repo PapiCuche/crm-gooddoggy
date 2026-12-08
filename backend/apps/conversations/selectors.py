@@ -28,6 +28,8 @@ from apps.files.models import File
 # en `CLEAN` (D-F7-04; F7-15: ni `PENDING`, ni `INFECTED`, ni `ERROR`) y un tipo del mapa canónico
 # (el de los magic bytes).
 SERVABLE = Q(purpose="message-media", scan_status="CLEAN", mime_type__in=EXTENSIONS)
+# MEDIA-03: los motivos de un `FAILED` que la lista enseña (los del archivo); los del canal, no.
+FILE_FAILURES = ("TOO_LARGE", "TYPE_NOT_ALLOWED", "TYPE_MISMATCH", "ENCRYPTED")
 # El adjunto que se puede servir: `DONE` y de un mensaje **entrante** o enviado desde la app del
 # teléfono (F7-13h) y no eliminado allí (lo del CRM y las notas no, aunque alguien lo dejara en la
 # base). La misma regla para la lista (`available`) y la URL.
@@ -76,6 +78,7 @@ def attachments(message_ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
             "mime_type": file.get("mime_type"), "size_bytes": file.get("size_bytes"),
             "scan_status": file.get("scan_status"),
             "available": bool(row.served and file.get("ok")),
+            "failure_code": row.failure_code if row.failure_code in FILE_FAILURES else None,
         }  # fmt: skip
     return found
 

@@ -14,14 +14,13 @@ import pytest
 
 from core import antivirus
 
-# El archivo de prueba EICAR, armado en dos trozos: el repositorio no guarda la cadena entera.
-EICAR = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+# EICAR, armado en dos trozos (el repositorio no guarda la cadena entera), y EICAR_PDF, que pasa los
+# magic bytes de un PDF (F7-15b) y lo lleva en un objeto `stream` que clamd extrae y escanea aparte:
+# un envío infectado desde el compositor (local-stack.md §6) o un PDF recibido (MEDIA-03).
+from tests.meta_sim.graph import EICAR, EICAR_PDF
+
+__all__ = ["EICAR", "EICAR_PDF"]
 REAL = os.environ.get("CLAMD_TEST_ADDRESS", "")
-# Pasa los magic bytes de un PDF (F7-15b) y lleva EICAR en un objeto `stream`, que clamd extrae y
-# escanea aparte: así se prueba un envío infectado desde el compositor (local-stack.md §6).
-EICAR_PDF = (
-    b"%PDF-1.4\n1 0 obj\n<< /Length 68 >>\nstream\n" + EICAR + b"\nendstream\nendobj\n%%EOF\n"
-)
 
 
 def _instream(conn: socket.socket) -> bytes:

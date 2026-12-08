@@ -11,6 +11,7 @@
  * * `AUDIO` - AUDIO
  * * `VIDEO` - VIDEO
  * * `STICKER` - STICKER
+ * * `DOCUMENT` - DOCUMENT
  */
 export type MessageAttachmentKindEnum =
   (typeof MessageAttachmentKindEnum)[keyof typeof MessageAttachmentKindEnum];
@@ -20,4 +21,5 @@ export const MessageAttachmentKindEnum = {
   AUDIO: "AUDIO",
   VIDEO: "VIDEO",
   STICKER: "STICKER",
+  DOCUMENT: "DOCUMENT",
 } as const;

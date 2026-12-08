@@ -30,6 +30,7 @@ ROWS = (
     ("image", "IMAGE", "Imagen recibida", "IMAGE"), ("audio", "AUDIO", "Audio recibido", "AUDIO"),
     ("video", "VIDEO", "Video recibido", "VIDEO"),
     ("sticker", "IMAGE", "Sticker recibido", "STICKER"),  # una imagen; el adjunto dice cuál
+    ("document", "DOCUMENT", "Documento recibido", "DOCUMENT"),  # MEDIA-03
 ])  # fmt: skip
 def test_each_media_webhook_has_its_type_the_fixed_label_and_one_attachment(
     world: Any, migrator: DB, kind: str, typed: str, label: str, attached: str
@@ -42,8 +43,8 @@ def test_each_media_webhook_has_its_type_the_fixed_label_and_one_attachment(
 
 @pytest.mark.parametrize(("kind", "media_id"), [
     ("image", "SIMMEDIA0001"), ("image", "12"), ("image", "../../v1/me"),
-    ("audio", "2000000000000011?fields=x"), ("video", ""), ("document", MEDIA),
-    ("location", MEDIA),
+    ("audio", "2000000000000011?fields=x"), ("video", ""), ("document", "12"),
+    ("document", "SIMMEDIA0001"), ("location", MEDIA),
 ])  # fmt: skip
 def test_without_a_valid_media_id_or_a_media_kind_it_stays_unsupported_without_attachment(
     world: Any, migrator: DB, kind: str, media_id: str
@@ -57,6 +58,8 @@ def test_without_a_valid_media_id_or_a_media_kind_it_stays_unsupported_without_a
 def test_a_media_payload_that_is_not_an_object_stays_unsupported(world: Any) -> None:
     for broken in ({"image": "x"}, {"image": {"id": 200000000000001}}, {"image": None}, {}):
         assert media.found("image", broken) is None
+        assert media.found("document", {"document": broken.get("image")}) is None
+    assert media.found("document", {"document": [{"id": MEDIA}]}) is None  # una lista, no
     assert media.found("text", {"text": {"id": MEDIA}}) is None
     assert media.found("image", {"image": {"id": MEDIA}}) == ("IMAGE", MEDIA)
 
@@ -74,6 +77,7 @@ def record(org: UUID, account: UUID, message_type: str, attachment: Any) -> Any:
     ("IMAGE", None), ("AUDIO", None), ("TEXT", ("IMAGE", MEDIA)),
     ("UNSUPPORTED", ("IMAGE", MEDIA)), ("AUDIO", ("IMAGE", MEDIA)), ("VIDEO", ("STICKER", MEDIA)),
     ("IMAGE", ("IMAGE", "12")), ("IMAGE", ("IMAGE", "../me")), ("IMAGE", ("DOCUMENT", MEDIA)),
+    ("DOCUMENT", ("IMAGE", MEDIA)), ("DOCUMENT", None), ("DOCUMENT", ("DOCUMENT", "1")),
     ("NOTE", None), ("NOTE", ("IMAGE", MEDIA)), ("STICKER", ("STICKER", MEDIA)),
 ])  # fmt: skip
 def test_record_inbound_takes_a_media_type_only_with_its_own_valid_attachment(

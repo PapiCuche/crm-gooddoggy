@@ -11,8 +11,8 @@ La URL dura `EXPIRES` segundos, con un nombre generado, el tipo del mapa y `priv
 firmados; la respuesta no se guarda en caché y nunca se registra. `attachment` salvo que se pida
 `?disposition=inline` (MEDIA-01) para un tipo de `INLINE`: una imagen JPEG, PNG o WebP que el chat
 pinta, o un audio Ogg, M4A, MP3 o AAC que el chat reproduce (MEDIA-02; AMR no: ningún navegador).
-Otro tipo sigue `attachment` sin avisar; un valor desconocido es 400 antes de mirar nada (no revela
-si existe).
+Otro tipo sigue `attachment` sin avisar, también un PDF recibido (MEDIA-03, siempre
+`documento.pdf`); un valor desconocido es 400 antes de mirar nada (no revela si existe).
 
 `POST …/conversations/{id}/media/` (F7-09b2, `multipart/form-data`): tope por persona, permiso,
 alcance (404), un canal sin medios (409, F7b-16) y `Content-Length` (411, 413) **antes** de analizar
@@ -48,7 +48,7 @@ from apps.access.selectors import can, scoped
 from apps.conversations import commands, limits, outbound_media, policy, selectors
 from apps.conversations.api import inputs
 from apps.conversations.api.messages import REASONS, MessageSerializer, queue, shows_body
-from apps.conversations.media import EXTENSIONS
+from apps.conversations.media import generated
 from apps.conversations.models import Conversation
 from core import antivirus, storage
 from core.api.errors import ApiError
@@ -134,7 +134,7 @@ class AttachmentUrlView(APIView):
         inline = query.validated_data["disposition"] == "inline" and file.mime_type in INLINE
         url = storage.storage().presign_get(
             file.storage_key, expires_in=EXPIRES, content_type=file.mime_type,
-            filename=f"{attachment.kind.lower()}.{EXTENSIONS[file.mime_type]}",
+            filename=generated(attachment.kind, file.mime_type),
             disposition="inline" if inline else "attachment",
         )  # fmt: skip
         expires_at = timezone.now() + dt.timedelta(seconds=EXPIRES)

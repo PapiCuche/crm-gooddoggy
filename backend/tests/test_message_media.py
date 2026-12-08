@@ -207,10 +207,10 @@ def test_a_media_message_gets_a_pending_attachment_and_a_stored_attempt_leaves_i
 
 
 @pytest.mark.parametrize(("kind", "media_id"), [
-    ("document", MEDIA), ("location", MEDIA), ("image", "../../v1/me"), ("image", "12"),
+    ("document", "../../v1/me"), ("location", MEDIA), ("image", "../../v1/me"), ("image", "12"),
     ("image", "2000000000000011?fields=x"),
 ])  # fmt: skip
-def test_documents_other_kinds_and_bad_ids_leave_no_attachment(
+def test_other_kinds_and_bad_ids_leave_no_attachment(
     world: Any, migrator: DB, kind: str, media_id: str
 ) -> None:
     receive(world, kind, media_id)
@@ -716,7 +716,14 @@ def test_a_credential_revoked_after_the_claim_fails_with_token_invalid(
         (bytes([0xFF, 0xFB, 0xF0, 0x64]), None),  # tasa de bits reservada
         (bytes([0xFF, 0xFB, 0x0C, 0x64]), None),  # tasa de bits libre y muestreo reservado
         (bytes([0xFF, 0xEB, 0x90, 0x64]), None),  # versión MPEG reservada
-        (b"%PDF-1.7\n/JS (app.alert(1))", None),
+        (b"%PDF-1.7\n/JS (app.alert(1))", ("DOCUMENT", "application/pdf")),  # MEDIA-03
+        (b"%PDF-2.0\n", ("DOCUMENT", "application/pdf")),
+        (b"%PDF-", None),  # sin versión
+        (b"%PDF-x.1\n", None),
+        (b" %PDF-1.7\n", None),  # solo al principio
+        (b"%!PS-Adobe-3.0 %PDF-1.7", None),
+        (b"PK\x03\x04\x14\x00\x06\x00" + bytes(8), None),  # un .docx es un ZIP
+        (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(8), None),  # un .doc (OLE)
         (b"GIF89a" + bytes(10), None),
         (HTML, None),
         (b"<svg xmlns='http://www.w3.org/2000/svg' onload='alert(1)'/>", None),
@@ -730,7 +737,10 @@ def test_the_type_comes_from_the_magic_bytes(content: bytes, found: Any) -> None
 @pytest.mark.parametrize(
     ("kind", "content", "code"),
     [
-        ("image", b"%PDF-1.7\n/JS (app.alert(1))", "TYPE_NOT_ALLOWED"),
+        ("image", b"%PDF-1.7\n/JS (app.alert(1))", "TYPE_MISMATCH"),  # MEDIA-03: un PDF
+        ("document", b"PK\x03\x04\x14\x00\x06\x00" + bytes(8), "TYPE_NOT_ALLOWED"),
+        ("document", JPEG, "TYPE_MISMATCH"),
+        ("document", HTML, "TYPE_NOT_ALLOWED"),
         ("image", FTYP + b"mp42" + bytes(12), "TYPE_MISMATCH"),
         ("image", b"GIF89a" + bytes(10), "TYPE_NOT_ALLOWED"),
         ("image", b"<svg onload='alert(1)'/>", "TYPE_NOT_ALLOWED"),

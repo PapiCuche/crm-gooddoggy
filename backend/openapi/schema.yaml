@@ -16002,6 +16002,18 @@ components:
       - amount
       - currency
       - tax_included
+    MediaFailureCodeEnum:
+      enum:
+      - TOO_LARGE
+      - TYPE_NOT_ALLOWED
+      - TYPE_MISMATCH
+      - ENCRYPTED
+      type: string
+      description: |-
+        * `TOO_LARGE` - TOO_LARGE
+        * `TYPE_NOT_ALLOWED` - TYPE_NOT_ALLOWED
+        * `TYPE_MISMATCH` - TYPE_MISMATCH
+        * `ENCRYPTED` - ENCRYPTED
     Member:
       type: object
       properties:
@@ -16359,8 +16371,21 @@ components:
           type: boolean
           description: Si `…/attachments/{id}/url/` lo sirve ahora (solo con antivirus
             `CLEAN`).
+        failure_code:
+          nullable: true
+          description: |-
+            Con `FAILED`, si fue por el archivo: `TOO_LARGE`, `TYPE_NOT_ALLOWED`, `TYPE_MISMATCH` o `ENCRYPTED` (un PDF cifrado: bloqueado por seguridad). Si no, `null`.
+
+            * `TOO_LARGE` - TOO_LARGE
+            * `TYPE_NOT_ALLOWED` - TYPE_NOT_ALLOWED
+            * `TYPE_MISMATCH` - TYPE_MISMATCH
+            * `ENCRYPTED` - ENCRYPTED
+          oneOf:
+          - $ref: '#/components/schemas/MediaFailureCodeEnum'
+          - $ref: '#/components/schemas/NullEnum'
       required:
       - available
+      - failure_code
       - id
       - kind
       - mime_type
@@ -16373,12 +16398,14 @@ components:
       - AUDIO
       - VIDEO
       - STICKER
+      - DOCUMENT
       type: string
       description: |-
         * `IMAGE` - IMAGE
         * `AUDIO` - AUDIO
         * `VIDEO` - VIDEO
         * `STICKER` - STICKER
+        * `DOCUMENT` - DOCUMENT
     MessageAttachmentStatusEnum:
       enum:
       - PENDING

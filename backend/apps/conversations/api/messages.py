@@ -67,6 +67,11 @@ class MessageAttachmentSerializer(serializers.Serializer[Any]):
     available = serializers.BooleanField(
         help_text="Si `…/attachments/{id}/url/` lo sirve ahora (solo con antivirus `CLEAN`)."
     )
+    failure_code = serializers.ChoiceField(
+        choices=[(c, c) for c in selectors.FILE_FAILURES], allow_null=True,
+        help_text="Con `FAILED`, si fue por el archivo: `TOO_LARGE`, `TYPE_NOT_ALLOWED`, "
+        "`TYPE_MISMATCH` o `ENCRYPTED` (un PDF cifrado: bloqueado por seguridad). Si no, `null`.",
+    )  # fmt: skip
 
 
 class MessageSerializer(serializers.Serializer[Any]):
@@ -137,6 +142,7 @@ class MessageSerializer(serializers.Serializer[Any]):
             return None
         seen = bool(self.context.get("show_body", False))  # D-F6-10: como el texto
         shown = {**found, "available": found["available"] and seen}
+        shown["failure_code"] = found["failure_code"] if seen else None  # MEDIA-03: igual
         return MessageAttachmentSerializer(shown).data  # type: ignore[no-any-return]
 
     def to_representation(self, instance: Message) -> dict[str, Any]:

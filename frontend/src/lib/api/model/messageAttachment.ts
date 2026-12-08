@@ -5,6 +5,7 @@
  * Contrato de la API del backend. Fuente para el cliente TypeScript (orval).
  * OpenAPI spec version: 0.1.0
  */
+import type { MediaFailureCodeEnum } from "./mediaFailureCodeEnum";
 import type { MessageAttachmentKindEnum } from "./messageAttachmentKindEnum";
 import type { MessageAttachmentStatusEnum } from "./messageAttachmentStatusEnum";
 import type { NullEnum } from "./nullEnum";
@@ -44,4 +45,13 @@ export interface MessageAttachment {
   scan_status: ScanStatusEnum | NullEnum | null;
   /** Si `…/attachments/{id}/url/` lo sirve ahora (solo con antivirus `CLEAN`). */
   available: boolean;
+  /**
+   * Con `FAILED`, si fue por el archivo: `TOO_LARGE`, `TYPE_NOT_ALLOWED`, `TYPE_MISMATCH` o `ENCRYPTED` (un PDF cifrado: bloqueado por seguridad). Si no, `null`.
+   *
+   * * `TOO_LARGE` - TOO_LARGE
+   * * `TYPE_NOT_ALLOWED` - TYPE_NOT_ALLOWED
+   * * `TYPE_MISMATCH` - TYPE_MISMATCH
+   * * `ENCRYPTED` - ENCRYPTED
+   */
+  failure_code: MediaFailureCodeEnum | NullEnum | null;
 }
