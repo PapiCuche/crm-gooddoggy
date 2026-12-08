@@ -63,6 +63,7 @@ import type {
   ContactsListParams,
   ConversationAttachmentUrlParams,
   ConversationDetail,
+  ConversationMessageFileUrlParams,
   ConversationMessagesListParams,
   ConversationQuickRepliesListParams,
   ConversationsAccountOptionsParams,
@@ -9525,6 +9526,204 @@ export const useConversationMessagesSend = <TError = ErrorType<Error>, TContext 
 > => {
   return useMutation(getConversationMessagesSendMutationOptions(options), queryClient);
 };
+
+export const getConversationMessageFileUrlUrl = (
+  orgSlug: string,
+  conversationId: string,
+  messageId: string,
+  params?: ConversationMessageFileUrlParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/v1/o/${orgSlug}/conversations/${conversationId}/messages/${messageId}/file/url/?${stringifiedParams}`
+    : `/api/v1/o/${orgSlug}/conversations/${conversationId}/messages/${messageId}/file/url/`;
+};
+
+/**
+ * MEDIA-05: una URL firmada de corta vida (60 s) para el archivo de un medio **saliente** (la imagen o el PDF que envió el equipo), con los mismos permisos, alcance y 404 que `…/attachments/{id}/url/`: solo un archivo propio de un envío que pasó el antivirus y sigue en el almacén.
+ */
+export const conversationMessageFileUrl = async (
+  orgSlug: string,
+  conversationId: string,
+  messageId: string,
+  params?: ConversationMessageFileUrlParams,
+  options?: Parameters<typeof apiFetch>[1],
+): Promise<MessageAttachmentUrl> => {
+  return apiFetch<MessageAttachmentUrl>(
+    getConversationMessageFileUrlUrl(orgSlug, conversationId, messageId, params),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getConversationMessageFileUrlQueryKey = (
+  orgSlug: string,
+  conversationId: string,
+  messageId: string,
+  params?: ConversationMessageFileUrlParams,
+) => {
+  return [
+    `/api/v1/o/${orgSlug}/conversations/${conversationId}/messages/${messageId}/file/url/`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getConversationMessageFileUrlQueryOptions = <
+  TData = Awaited<ReturnType<typeof conversationMessageFileUrl>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  conversationId: string,
+  messageId: string,
+  params?: ConversationMessageFileUrlParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof conversationMessageFileUrl>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ??
+    getConversationMessageFileUrlQueryKey(orgSlug, conversationId, messageId, params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof conversationMessageFileUrl>>> = ({
+    signal,
+  }) =>
+    conversationMessageFileUrl(orgSlug, conversationId, messageId, params, {
+      signal,
+      ...requestOptions,
+    });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled:
+      orgSlug !== null &&
+      orgSlug !== undefined &&
+      conversationId !== null &&
+      conversationId !== undefined &&
+      messageId !== null &&
+      messageId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<Awaited<ReturnType<typeof conversationMessageFileUrl>>, TError, TData> & {
+    queryKey: DataTag<QueryKey, TData, TError>;
+  };
+};
+
+export type ConversationMessageFileUrlQueryResult = NonNullable<
+  Awaited<ReturnType<typeof conversationMessageFileUrl>>
+>;
+export type ConversationMessageFileUrlQueryError = ErrorType<Error>;
+
+export function useConversationMessageFileUrl<
+  TData = Awaited<ReturnType<typeof conversationMessageFileUrl>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  conversationId: string,
+  messageId: string,
+  params: undefined | ConversationMessageFileUrlParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof conversationMessageFileUrl>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof conversationMessageFileUrl>>,
+          TError,
+          Awaited<ReturnType<typeof conversationMessageFileUrl>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+export function useConversationMessageFileUrl<
+  TData = Awaited<ReturnType<typeof conversationMessageFileUrl>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  conversationId: string,
+  messageId: string,
+  params?: ConversationMessageFileUrlParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof conversationMessageFileUrl>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof conversationMessageFileUrl>>,
+          TError,
+          Awaited<ReturnType<typeof conversationMessageFileUrl>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+export function useConversationMessageFileUrl<
+  TData = Awaited<ReturnType<typeof conversationMessageFileUrl>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  conversationId: string,
+  messageId: string,
+  params?: ConversationMessageFileUrlParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof conversationMessageFileUrl>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+export function useConversationMessageFileUrl<
+  TData = Awaited<ReturnType<typeof conversationMessageFileUrl>>,
+  TError = ErrorType<Error>,
+>(
+  orgSlug: string,
+  conversationId: string,
+  messageId: string,
+  params?: ConversationMessageFileUrlParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof conversationMessageFileUrl>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof apiFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+  const queryOptions = getConversationMessageFileUrlQueryOptions(
+    orgSlug,
+    conversationId,
+    messageId,
+    params,
+    options,
+  );
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<TData, TError> & {
+    queryKey: DataTag<QueryKey, TData, TError>;
+  };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
 
 export const getConversationMessagingPolicyRetrieveUrl = (
   orgSlug: string,
