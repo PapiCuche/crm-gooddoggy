@@ -65,18 +65,21 @@ def file_ck(inbound_document: bool) -> models.CheckConstraint:
 
 
 KINDS = ("IMAGE", "AUDIO", "VIDEO", "STICKER")
+# `messages` antes que `message_attachments`: el mismo orden en que escribe `record_inbound`, así
+# la migración no se interbloquea con un webhook entrante en vivo.
 BEFORE = {
-    "messageattachment": (values_ck(KINDS), failure_ck(FAILURES)),
     "message": (file_ck(False),),
+    "messageattachment": (values_ck(KINDS), failure_ck(FAILURES)),
 }
 AFTER = {
-    "messageattachment": (values_ck((*KINDS, "DOCUMENT")), failure_ck((*FAILURES, "ENCRYPTED"))),
     "message": (file_ck(True),),
+    "messageattachment": (values_ck((*KINDS, "DOCUMENT")), failure_ck((*FAILURES, "ENCRYPTED"))),
 }
 
 
 def _swap(apps: Any, editor: Any, new: dict[str, Any], tail: str) -> None:
     editor.execute("SET LOCAL lock_timeout = '5s'")
+    editor.execute(f"LOCK TABLE {', '.join(TABLES[name] for name in new)} IN ACCESS EXCLUSIVE MODE")
     for name, constraints in new.items():
         model = apps.get_model("conversations", name)
         for constraint in constraints:

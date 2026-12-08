@@ -51,8 +51,9 @@ const SCANS: Record<string, { icon: ReactNode; text: string }> = {
   INFECTED: { icon: <ShieldAlert aria-hidden />, text: "infected" },
   ERROR: { icon: <ShieldAlert aria-hidden />, text: "scanFailed" },
 };
-// MEDIA-03: por qué no se guardó el archivo de un adjunto FAILED (un código cerrado de la API). Un
-// PDF cifrado queda bloqueado por seguridad: el antivirus no lo puede revisar entero.
+// MEDIA-03: por qué no se guardó el PDF de un adjunto DOCUMENT FAILED (un código cerrado de la
+// API). Un PDF cifrado queda bloqueado por seguridad: el antivirus no lo puede revisar entero. Las
+// demás clases siguen con el texto de FAILED: estos textos hablan de PDF.
 const FAILURES: Record<string, { icon: ReactNode; text: string }> = {
   ENCRYPTED: { icon: <ShieldAlert aria-hidden />, text: "encrypted" },
   TYPE_NOT_ALLOWED: { icon: <TriangleAlert aria-hidden />, text: "typeNotAllowed" },
@@ -95,7 +96,8 @@ export function MediaFile({
   if (!attachment.available) {
     // `Object.hasOwn`: un estado que esta pantalla no conoce (o `constructor`) no llega a `t()`.
     const scan = attachment.status === "DONE" ? (attachment.scan_status ?? "") : "";
-    const failure = attachment.status === "FAILED" ? (attachment.failure_code ?? "") : "";
+    const pdf = attachment.status === "FAILED" && attachment.kind === "DOCUMENT";
+    const failure = pdf ? (attachment.failure_code ?? "") : "";
     const state =
       (Object.hasOwn(SCANS, scan) && SCANS[scan]) ||
       (Object.hasOwn(FAILURES, failure) && FAILURES[failure]) ||

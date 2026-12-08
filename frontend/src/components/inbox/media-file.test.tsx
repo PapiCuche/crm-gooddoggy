@@ -114,6 +114,26 @@ describe("MediaFile (F7-09a3)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["IMAGE", "TOO_LARGE"],
+    ["STICKER", "TYPE_NOT_ALLOWED"],
+    ["AUDIO", "TYPE_MISMATCH"],
+    ["VIDEO", "ENCRYPTED"],
+  ])("un %s FAILED por %s sigue con el texto de siempre, sin hablar de PDF", (kind, code) => {
+    const { container } = show(
+      file({
+        kind: kind as never,
+        status: "FAILED",
+        failure_code: code as never,
+        available: false,
+      }),
+    );
+    expect(container).toHaveTextContent(
+      /^No se pudo recibir el archivo\. Pide al cliente que lo vuelva a enviar\.$/,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("un motivo de fallo en un estado que no es FAILED no cambia el texto (MEDIA-03)", () => {
     const { container } = show(
       file({ status: "DONE", scan_status: "PENDING", failure_code: "ENCRYPTED", available: false }),

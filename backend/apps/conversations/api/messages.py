@@ -142,6 +142,7 @@ class MessageSerializer(serializers.Serializer[Any]):
             return None
         seen = bool(self.context.get("show_body", False))  # D-F6-10: como el texto
         shown = {**found, "available": found["available"] and seen}
+        shown["failure_code"] = found["failure_code"] if seen else None  # MEDIA-03: igual
         return MessageAttachmentSerializer(shown).data  # type: ignore[no-any-return]
 
     def to_representation(self, instance: Message) -> dict[str, Any]:

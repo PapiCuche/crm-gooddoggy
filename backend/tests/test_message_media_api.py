@@ -401,3 +401,19 @@ def test_the_list_says_why_a_file_failed_only_for_reasons_of_the_file(
         found = rows[str(row.message)]
         assert (found["kind"], found["status"], found["available"]) == ("DOCUMENT", "FAILED", False)
         assert found["failure_code"] == wanted, code
+
+
+def test_without_seeing_the_contact_the_failure_reason_is_hidden_like_available(
+    inbox: SimpleNamespace, migrator: DB
+) -> None:
+    convo = inbox.convs["vera"]  # su conversación, sin `contacts.view` sobre el cliente
+    made = attach(migrator, inbox.a, convo, "FAILED", "DOCUMENT", failure="ENCRYPTED")
+
+    def reason() -> Any:
+        rows = signed(inbox.vera).get(f"{BASE}{convo}/messages/").json()["results"]
+        (row,) = [r["attachment"] for r in rows if r["id"] == str(made.message)]
+        return row["status"], row["failure_code"]
+
+    assert reason() == ("FAILED", None)
+    give(inbox.a, inbox.m["vera"], SEES)
+    assert reason() == ("FAILED", "ENCRYPTED")
