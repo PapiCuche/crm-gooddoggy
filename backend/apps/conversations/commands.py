@@ -423,6 +423,13 @@ def record_inbound(
         return message, True
 
 
+def external_conflict(error: IntegrityError) -> bool:
+    """¿Es el choque con `messages_external_uq` (el id del proveedor ya está en otro mensaje de la
+    cuenta)? Por el nombre de la restricción que da PostgreSQL, nunca por el texto del error."""
+    found = getattr(getattr(error.__cause__, "diag", None), "constraint_name", None)
+    return found == "messages_external_uq"
+
+
 def record_echo(
     ctx: TenantContext, *, contact_id: UUID, channel_account_id: UUID, external_message_id: str,
     body: str, message_type: str, provider_at: dt.datetime | None, alert: str | None,
@@ -463,9 +470,7 @@ def record_echo(
                     provider_timestamp=at, delivery_status="SENT", sent_at=at, phone_alert=alert,
                 )  # fmt: skip
         except IntegrityError as error:
-            if getattr(getattr(error.__cause__, "diag", None), "constraint_name", None) != (
-                "messages_external_uq"
-            ):
+            if not external_conflict(error):
                 raise
             return same.get(), False  # el mismo id, a la vez
         if attachment is not None:
@@ -1266,7 +1271,8 @@ def settle_outbound(ctx: TenantContext, *, message_id: UUID, result: SendResult)
     """Cierra un `SENDING` con la respuesta del adaptador: `SENT` (y `DELIVERED` si el canal lo
     entregó) o `FAILED` con un motivo de `channels.REASONS` (uno raro: `ADAPTER_REJECTED`). Un
     rechazo que llega cuando el plazo ya lo cerró con `PROVIDER_UNKNOWN` lo corrige por la misma
-    rama de F7b-15, una vez (F7b-18); con cualquier otro estado, `None` y nada cambia."""
+    rama de F7b-15, una vez (F7b-18); con cualquier otro estado, `None` y nada cambia. Si un eco
+    del teléfono ya tiene ese id, sale `SENT` sin él y sin error (F7-13d17, #1406)."""
     alias = require_scope(ctx)
     message_id = _uuid(message_id, "mensaje")
     with transaction.atomic(using=alias):
@@ -1284,7 +1290,16 @@ def settle_outbound(ctx: TenantContext, *, message_id: UUID, result: SendResult)
                 ctx, message_id=message_id, status=Delivery.FAILED, reason=reason,
                 detail=result.detail,
             )  # fmt: skip
-        held.update(external_message_id=result.external_id)
+        try:  # en un punto de guardado: el choque no estropea la transacción del cierre
+            with transaction.atomic(using=alias):
+                held.update(external_message_id=result.external_id)
+        except IntegrityError as error:
+            if not external_conflict(error):
+                raise
+            # F7-13d17 (#1406): el eco del teléfono ya guardó ese id (dejó de esperar a la carrera,
+            # o su `to` no era el teléfono del contacto). Sale `SENT` sin él: el id y los estados
+            # siguen en el eco, una sola vez. El registro, solo con el id del mensaje.
+            logger.warning("inbox.settle_echo_conflict", message_id=str(message_id))
         sent = advance_delivery(ctx, message_id=message_id, status=Delivery.SENT)
         if result.delivered:
             return advance_delivery(ctx, message_id=message_id, status=Delivery.DELIVERED)
