@@ -37,6 +37,8 @@ const STEP = 5; // segundos por tecla
 // en cualquier minuto, y 3 reintentos por montaje por una URL que falla antes de 30 s (no caducó:
 // el almacén la rechaza), aunque haya `canplay` entre medias. Las renovaciones de un audio largo
 // van cada ~50 s y no tocan ninguno; un almacén roto llega a un tope y se deja para siempre.
+// La edad de la URL es la mayor de dos relojes: el monótono no salta (NTP), pero puede pararse
+// mientras el equipo duerme; el de pared sigue contando. Joven solo si los dos lo dicen.
 const MAX_URLS = 5;
 const WINDOW = 60_000;
 const MAX_FAILS = 3;
@@ -82,10 +84,9 @@ export function MediaAudio({
   const asked = useRef<number[]>([]); // cuándo se pidió cada URL (`performance.now()`)
   const retried = useRef(false);
   const failures = useRef(0); // errores de una URL joven (`YOUNG`) en este montaje
-  const gotAt = useRef(0); // cuándo llegó la URL actual (`performance.now()`)
+  const got = useRef({ mono: 0, wall: 0, fresh: 0 }); // cuándo llegó la URL actual y cuánto vale
   const want = useRef(false); // la persona quiere oírlo (sobrevive a un error y a la URL nueva)
   const resume = useRef<number | null>(null);
-  const staleAt = useRef(0);
   const asking = useRef(false); // una URL en camino: ni otra petición ni un reintento por la vieja
   const owed = useRef(false); // en pausa nunca se pide una URL: se pide al volver a reproducir
   const [on, setOn] = useState(false);
@@ -102,6 +103,7 @@ export function MediaAudio({
     () => canPlay(attachment.mime_type ?? ""),
     () => true,
   );
+  const age = () => Math.max(performance.now() - got.current.mono, Date.now() - got.current.wall);
   const playing = (value: boolean) => {
     want.current = value;
     setOn(value);
@@ -151,8 +153,7 @@ export function MediaAudio({
           : (resume.current ?? at);
       resume.current = position > 0 ? position : null;
       node.src = target.href;
-      gotAt.current = performance.now();
-      staleAt.current = Date.now() + freshFor(expires_at);
+      got.current = { mono: performance.now(), wall: Date.now(), fresh: freshFor(expires_at) };
       if (want.current) void start(node);
     },
     onError: giveUp,
@@ -194,14 +195,14 @@ export function MediaAudio({
     const node = audio.current;
     if (!node?.getAttribute("src") || asking.current) return;
     if (retried.current) return giveUp();
-    const young = performance.now() - gotAt.current < YOUNG;
+    const young = age() < YOUNG; // la de antes de dormir el equipo ya caducó
     if (young && ++failures.current > MAX_FAILS) return giveUp();
     retried.current = true;
     request(resume.current ?? node.currentTime);
   };
   // Una URL vieja: otra antes de que el almacén la rechace, salvo si lo pedido ya está cargado.
   const renew = (node: HTMLAudioElement, seeking: boolean) => {
-    if (Date.now() < staleAt.current) return;
+    if (age() < got.current.fresh) return;
     const at = node.currentTime;
     const ranges = node.buffered;
     for (let i = 0; seeking && i < ranges.length; i += 1)
@@ -309,9 +310,11 @@ export function MediaAudio({
       <audio
         ref={audio}
         preload="none"
+        // Un `play` que la persona no pidió (teclas multimedia, o el de otro audio que llega tarde
+        // tras pulsar este) no apaga al elegido: se pausa.
         onPlay={(event) => {
-          claim(event.currentTarget);
-          playing(true);
+          if (want.current) claim(event.currentTarget);
+          else event.currentTarget.pause();
         }}
         onPause={(event) => event.currentTarget.error || playing(false)} // un error no es pausar
         onCanPlay={() => {
