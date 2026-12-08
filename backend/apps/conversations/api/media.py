@@ -18,6 +18,9 @@ Otro tipo sigue `attachment` sin avisar, también un PDF recibido (MEDIA-03, sie
 de un medio **saliente** de esa conversación (`selectors.sent_file`: `message-media-out`, `CLEAN`,
 JPEG, PNG o PDF con el tipo de su mensaje) y cuyo blob sigue en el almacén; en línea, solo imagen.
 
+Las dos suben el contador de su organización (`media_views`, C8 de ADR-054) una vez por URL
+emitida, ya firmada y antes de responder; un 400, 403 o 404 no. Ninguna fila de auditoría por vista.
+
 `POST …/conversations/{id}/media/` (F7-09b2, `multipart/form-data`): tope por persona, permiso,
 alcance (404), un canal sin medios (409, F7b-16) y `Content-Length` (411, 413) **antes** de analizar
 el cuerpo. La política va después de leer el formulario y antes de guardar nada: un reintento
@@ -50,7 +53,7 @@ from rest_framework.views import APIView
 
 from apps.access.permissions import rbac_errors, request_context
 from apps.access.selectors import can, scoped
-from apps.conversations import commands, limits, outbound_media, policy, selectors
+from apps.conversations import commands, limits, media_views, outbound_media, policy, selectors
 from apps.conversations.api import inputs
 from apps.conversations.api.messages import REASONS, MessageSerializer, queue, shows_body
 from apps.conversations.media import generated
@@ -188,6 +191,7 @@ def _signed(request: Request, conversation_id: Any, find: Finder) -> Response:
         filename=generated(kind, file.mime_type),
         disposition="inline" if inline else "attachment",
     )  # fmt: skip
+    media_views.count(context.require(), kind)  # C8: tras todo y antes de responder; falla cerrado
     expires_at = timezone.now() + dt.timedelta(seconds=EXPIRES)
     response = Response(MessageAttachmentUrlSerializer({"url": url, "expires_at": expires_at}).data)
     response["Cache-Control"] = storage.PRIVATE_CACHE

@@ -1009,6 +1009,7 @@ DROPS = {
     "apps/conversations/migrations/0078_history_import.py",  # F7-13j: ídem
     "apps/conversations/migrations/0080_contacts_sync_state.py",  # F7-13i: ídem
     "apps/conversations/migrations/0082_coexistence_sync_requests.py",  # F7-13d2: la reescribe
+    "apps/conversations/migrations/0096_media_views.py",  # MEDIA-12: solo al deshacerla
 }
 
 

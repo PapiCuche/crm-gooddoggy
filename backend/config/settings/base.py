@@ -412,6 +412,8 @@ SPECTACULAR_SETTINGS = {
         "SocialPlatformEnum": ["MESSENGER", "INSTAGRAM"],
         # MEDIA-03: por qué falló el archivo de un adjunto; otro `failure_code` no se lo queda.
         "MediaFailureCodeEnum": "apps.conversations.selectors.FILE_FAILURES",
+        # MEDIA-12: la clase de un medio, la misma en el adjunto y en el contador.
+        "MessageAttachmentKindEnum": "apps.conversations.models.MEDIA_KINDS",
         "CoexistenceSyncStateEnum": "apps.conversations.models.HISTORY_STATES",  # F7-13d2
         "PlatformEnum": "apps.conversations.models.Platform",
         "RevokedEnum": ["REVOKED"],  # el único estado que la API pone a una invitación (F2-82)

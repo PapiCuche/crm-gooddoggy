@@ -1088,6 +1088,31 @@ class MessageAttachment(TenantModel):
         return str(self.pk)
 
 
+class MediaView(TenantModel):
+    """MEDIA-12 (C8 de ADR-054): cuántas URLs firmadas de medios se emitieron por día de la
+    organización y por clase, sin quién ni qué (ninguna fila de auditoría por vista). Cuenta URLs,
+    no vistas únicas: el reproductor pide otra al caducar (60 s) y recargar cuenta otra vez. Varias
+    filas por día y clase: `media_views.count` suma en una libre (`SKIP LOCKED`) o abre otra, y
+    así una lectura de medios no espera a otra. `crm_app` inserta solo la clase (el día lo pone la
+    base) y sube `issued` de uno en uno (disparadores de `0096`)."""
+
+    id = uuid7_primary_key()
+    day = models.DateField()
+    kind = models.CharField(max_length=8)
+    issued = models.BigIntegerField(db_default=1, default=1)
+
+    class Meta:
+        db_table = "media_views"
+        indexes = [models.Index(fields=["organization_id", "day", "kind"], name="media_views_idx")]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(kind__in=MEDIA_KINDS, issued__gte=1),
+                                   name="media_views_values_ck"),
+        ]  # fmt: skip
+
+    def __str__(self) -> str:
+        return str(self.pk)
+
+
 class ConversationAssignment(TenantModel):
     """Cada cambio de asignación [INM] (ADR-007 §2): `crm_app` solo inserta y lee. Sin agente IA
     hasta la Fase 8: lo hace una persona o el sistema, y exactamente una de las dos."""

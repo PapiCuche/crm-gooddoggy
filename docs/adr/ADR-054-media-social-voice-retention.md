@@ -156,6 +156,7 @@ F7-15d (#858, sacar el escaneo de la transacción del tenant) aplica igual a la 
 
 - Emitir una URL firmada es una lectura de contenido del cliente. Hoy no se audita, como el resto de lecturas (ADR-011). Recomendación: un contador por organización, sin una fila de auditoría por vista.
 - Se auditan, solo con ids, tipos y motivos (nunca nombre, clave, URL ni contenido): el veredicto infectado o en error (como hoy), `MEDIA_UNREADABLE` de la conversión y cada lote de la purga (§8).
+- **Hecho en MEDIA-12 ([#1393](https://github.com/PapiCuche/crm-gooddoggy/issues/1393)):** el contador por organización de C8 (`media_views`; detalle en docs/phases/phase-7.md). Cuenta URLs firmadas emitidas, no vistas únicas, y no crea filas de auditoría.
 
 ### 8. Retención de los medios (MEDIA-10, D-MEDIA-06, D-F7-06)
 

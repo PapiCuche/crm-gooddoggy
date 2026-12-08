@@ -5171,6 +5171,50 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: ''
+  /api/v1/o/{org_slug}/conversations/media-views/:
+    get:
+      operationId: conversation_media_views
+      description: 'Cuántas URLs firmadas de medios (recibidos y enviados) se emitieron
+        en la organización, por día y clase, en los últimos 30 días (hoy incluido,
+        en su zona horaria); sin días ni clases a cero. Solo cifras: ni quién ni qué
+        medio. Pide `audit.view`.'
+      parameters:
+      - in: path
+        name: org_slug
+        schema:
+          type: string
+        required: true
+      tags:
+      - conversations
+      security:
+      - sessionCookie: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MediaViewDay'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
   /api/v1/o/{org_slug}/conversations/unanswered/:
     get:
       operationId: conversations_unanswered_count
@@ -16084,6 +16128,24 @@ components:
         * `TYPE_NOT_ALLOWED` - TYPE_NOT_ALLOWED
         * `TYPE_MISMATCH` - TYPE_MISMATCH
         * `ENCRYPTED` - ENCRYPTED
+    MediaViewDay:
+      type: object
+      properties:
+        day:
+          type: string
+          format: date
+          description: El día en la zona horaria de la organización.
+        kind:
+          $ref: '#/components/schemas/MessageAttachmentKindEnum'
+        urls_issued:
+          type: integer
+          description: 'URLs firmadas emitidas ese día para esa clase. No son vistas
+            únicas: el reproductor pide otra al caducar (60 s) y recargar cuenta otra
+            vez.'
+      required:
+      - day
+      - kind
+      - urls_issued
     Member:
       type: object
       properties:
