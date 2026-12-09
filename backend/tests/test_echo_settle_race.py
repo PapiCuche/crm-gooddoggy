@@ -143,8 +143,8 @@ def test_without_the_constraint_check_the_settle_raises_and_leaves_the_send_stuc
     talk: SimpleNamespace, migrator: DB, graph: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Lo de antes de #1406, y lo que hace hoy cualquier `IntegrityError` que no sea ese índice: el
-    choque sube desde la tarea (con el `wamid` en su texto, #1404) y el envío queda `SENDING` hasta
-    el plazo, con el eco aparte."""
+    choque sube desde la tarea (sin el `wamid` en su texto: la RLS de `messages` lo deja fuera del
+    `DETAIL`, #1404) y el envío queda `SENDING` hasta el plazo, con el eco aparte."""
     org = talk.crm.a
     to, attempts, _ = PATHS["P1-sending-past-the-race-attempts"]
     monkeypatch.setattr(commands, "external_conflict", lambda error: False)
@@ -152,6 +152,7 @@ def test_without_the_constraint_check_the_settle_raises_and_leaves_the_send_stuc
     with pytest.raises(IntegrityError) as caught:
         tasks.deliver(Retrying(0), org, sent.pk, resolve=lambda _: adapter)
     assert caught.value.__cause__.diag.constraint_name == "messages_external_uq"  # type: ignore[union-attr]
+    assert WAMID not in str(caught.value)  # la RLS de `messages` deja el valor fuera del `DETAIL`
     by_id = {m.pk: m for m in chat(org).messages}
     assert (by_id[sent.pk].delivery_status, by_id[sent.pk].external_message_id) == ("SENDING", None)
     assert [m.origin for m in by_id.values() if m.external_message_id == WAMID] == ["PHONE_APP"]

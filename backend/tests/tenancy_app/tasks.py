@@ -1,4 +1,7 @@
 from typing import Any
+from uuid import uuid4
+
+from django.db import connection
 
 from apps.inventory import stock
 from core.observability.logging import get_logger
@@ -66,3 +69,28 @@ FAILURES: list[dict[str, str]] = []  # safe_ids() vistos durante la tarea que fa
 def failing_probe() -> None:
     FAILURES.append(safe_ids())
     raise RuntimeError("fallo del handler")
+
+
+DUPLICATED: list[str] = []  # el `external_message_id` que choca (F7-13d15): nunca un argumento
+
+
+@tenant_task(name="tenancy_app.duplicate_external_id")
+def duplicate_external_id() -> None:
+    """Una violación de unicidad con las columnas de `messages_external_uq` sobre una tabla
+    temporal sin RLS: su `DETAIL` lleva el valor, como en un contexto sin RLS (superusuario,
+    `crm_migrator`, una tabla sin RLS). En `messages`, con `crm_app`, PostgreSQL no lo pone."""
+    account = uuid4()
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "CREATE TEMP TABLE probe_messages (organization_id uuid, channel_account_id uuid,"
+            " external_message_id text) ON COMMIT DROP"
+        )
+        cursor.execute(
+            "CREATE UNIQUE INDEX probe_external_uq ON probe_messages"
+            " (organization_id, channel_account_id, external_message_id)"
+        )
+        for _ in range(2):
+            cursor.execute(
+                "INSERT INTO probe_messages VALUES (%s, %s, %s)",
+                [require().organization_id, account, DUPLICATED[0]],
+            )
