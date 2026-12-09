@@ -6,21 +6,26 @@ cliente: todo `wamid` de aquí es sintético, con la forma del ejemplo de la doc
 import base64
 import json
 import time
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import pytest
-from django.db import IntegrityError
+from django.db import IntegrityError, connection
 from sentry_sdk.utils import event_from_exception
 
+from apps.conversations.models import Message
 from core.observability.reporting import scrub_sentry_event
 from core.redaction import PATTERNS, REDACTED, WAMID, redact, redact_text
+from core.tenancy.scope import tenant_scope
 from tests.meta_sim.webhooks import CUSTOMER
 from tests.tenancy_app import tasks
+from tests.test_conversations_tables import first, message, sql, world
+from tests.test_memberships import ctx
 from tests.test_observability import Output, out
 
-__all__ = ["out"]  # la fixture, para pytest
+__all__ = ["out", "world"]  # las fixtures, para pytest
 # Cabecera, teléfono, id del mensaje y relleno para que el base64 lleve `+`, `/` y `==`.
 RECORD = (
     b"\x1c\x18\x0b" + CUSTOMER.encode() + b"\x15\x02\x00\x12\x18\x14" + b"3EB0SIM0000000000001"
@@ -30,6 +35,7 @@ BODY = base64.b64encode(RECORD).decode()
 WAMID_ = f"wamid.{BODY}"
 URLSAFE = f"wamid.{base64.urlsafe_b64encode(RECORD).decode()}"
 QUOTED = quote(WAMID_, safe="")  # la clave antigua de la ingesta (`meta_webhook._quote`)
+ESCAPED = WAMID_.replace("/", "\\/")  # `\/`: la barra escapada de algunos serializadores JSON
 HIDDEN = f"wamid.{REDACTED}"
 DETAIL = (
     'duplicate key value violates unique constraint "messages_external_uq"\n'
@@ -46,7 +52,7 @@ def leaks(text: str, *secrets: str) -> list[str]:
 def test_the_synthetic_wamid_has_the_shape_that_matters() -> None:
     assert {"+", "/"} <= set(BODY) and BODY.endswith("==") and len(BODY) > 60
     assert {"%2B", "%2F", "%3D"} <= {QUOTED[i : i + 3] for i in range(len(QUOTED))}
-    assert {"-", "_"} <= set(URLSAFE)
+    assert {"-", "_"} <= set(URLSAFE) and "\\/" in ESCAPED
 
 
 @pytest.mark.parametrize(
@@ -65,6 +71,13 @@ def test_the_synthetic_wamid_has_the_shape_that_matters() -> None:
         (f"wamid.{BODY[:16]}", HIDDEN),  # 16 caracteres: el mínimo
         (f"wamid.{BODY[:15]}!", f"wamid.{BODY[:15]}!"),  # 15: no tiene la forma de Meta
         (f"wamidX{BODY}", f"wamidX{BODY}"),  # el punto es literal
+        # `Failing row contains (…)` sin RLS (`crm_migrator`): PostgreSQL corta cada valor a 64
+        (f"contains (x, {WAMID_[:64]}..., null)", f"contains (x, {HIDDEN}..., null)"),
+        (ESCAPED, HIDDEN),  # JSON con la barra escapada: `\\/`
+        (f'{{"id": "{ESCAPED}"}}', f'{{"id": "{HIDDEN}"}}'),
+        (WAMID_.replace("/", "\\u002f").replace("+", "\\u002B"), HIDDEN),
+        (f"wamid.{BODY[:40]}/messages", HIDDEN),  # sin relleno, la ruta detrás también
+        (f"{WAMID_}/messages", f"{HIDDEN}/messages"),  # el relleno corta la tira
     ],
 )  # fmt: skip
 def test_the_whole_wamid_is_hidden_in_any_text(text: str, expected: str) -> None:
@@ -172,11 +185,15 @@ def test_the_pattern_is_linear_on_hostile_text() -> None:
         "%" * 200_000,
         "A%2B" * 50_000,
         "=" * 200_000,
+        "wamid." + "\\/" * 70_000,
+        ("wamid." + "Ab\\/\\u002f%2B+" * 3 + "\\u002") * 6_000,  # JSON y `%XX`, uno roto
+        "wamid.\\" * 25_000,
+        "\\" * 200_000,
     )
     started = time.perf_counter()
     for text in hostile:
         redact_text(text)
-    assert time.perf_counter() - started < 1
+    assert time.perf_counter() - started < 3  # margen para un runner de CI cargado
 
 
 DATABASE = pytest.mark.usefixtures("tenant_db")
@@ -186,10 +203,11 @@ DATABASE = pytest.mark.usefixtures("tenant_db")
 def test_a_unique_violation_in_a_celery_task_leaves_no_wamid_in_logs_or_errors(
     orgs: dict[str, UUID], out: Output
 ) -> None:
-    """El camino de la revisión de #1403: `settle_outbound` choca con `messages_external_uq`; el
-    `DETAIL` de PostgreSQL lleva el valor; `celery.app.trace` lo registra en ERROR con `exc_info`
-    y el reporte de errores recibe la misma excepción. Aquí, la misma violación sobre una tabla
-    temporal con las columnas del índice."""
+    """Un error de la base cuyo texto lleva el `wamid`, en una tarea de Celery: `celery.app.trace`
+    lo registra en ERROR con `exc_info` y el reporte de errores recibe la misma excepción. La
+    tabla temporal no tiene RLS, así que el `DETAIL` lleva el valor: hace de contexto sin RLS
+    (superusuario, `crm_migrator`, una tabla sin RLS). En `messages`, con `crm_app`, PostgreSQL no
+    lo pone (prueba siguiente)."""
     tasks.DUPLICATED[:] = [WAMID_]
     result = tasks.duplicate_external_id.apply(kwargs={"organization_id": str(orgs["A"])})
     error = result.result
@@ -211,7 +229,8 @@ def test_a_unique_violation_in_a_celery_task_leaves_no_wamid_in_logs_or_errors(
 def test_a_quoted_wamid_in_a_detail_is_hidden_in_logs_and_errors(
     orgs: dict[str, UUID], out: Output
 ) -> None:
-    """La clave antigua de la ingesta (`wa:msg:` + el `wamid` con `%XX`) en el `DETAIL`."""
+    """La clave antigua de la ingesta (`wa:msg:` + el `wamid` con `%XX`) en el `DETAIL` de una
+    tabla sin RLS."""
     tasks.DUPLICATED[:] = [f"wa:msg:{QUOTED}"]
     error = tasks.duplicate_external_id.apply(kwargs={"organization_id": str(orgs["A"])}).result
     assert isinstance(error, IntegrityError) and QUOTED in str(error)
@@ -219,3 +238,39 @@ def test_a_quoted_wamid_in_a_detail_is_hidden_in_logs_and_errors(
     scrubbed = json.dumps(scrub_sentry_event(dict(event), hint), default=str)
     assert not leaks(out.text, QUOTED, BODY) and not leaks(scrubbed, QUOTED, BODY)
     assert f"wa:msg:{HIDDEN}" in out.text and f"wa:msg:{HIDDEN}" in scrubbed
+
+
+def collided(org: UUID, write: Any) -> IntegrityError:
+    with tenant_scope(ctx(org)), pytest.raises(IntegrityError) as caught:
+        write()
+    return caught.value
+
+
+@DATABASE
+def test_with_crm_app_postgresql_leaves_the_wamid_out_of_the_detail_of_messages(
+    world: SimpleNamespace,
+) -> None:
+    """`messages` tiene RLS con FORCE y `crm_app` no tiene BYPASSRLS: PostgreSQL omite los valores
+    de la clave en el `DETAIL` de `messages_external_uq`. Lo fija en nuestra versión, en el
+    `INSERT` de un entrante repetido y en el `UPDATE` de `settle_outbound` (`commands.py`)."""
+    assert connection.cursor().connection.info.server_version >= 180000
+    convo = first(world)
+    message(world.a, convo, external_message_id=WAMID_)
+    out = {"direction": "OUTBOUND", "sender_type": "USER", "sender_user_id": world.ana.pk,
+           "delivery_status": "QUEUED"}  # fmt: skip
+    pk = message(world.a, convo, **out).pk
+    sql(world.a, "UPDATE messages SET delivery_status = 'SENDING' WHERE id = %s", [pk])
+    errors = [
+        collided(world.a, lambda: Message.objects.create(
+            direction="INBOUND", sender_type="CONTACT", body="Hola", conversation_id=convo.pk,
+            channel_account_id=convo.channel_account_id, external_message_id=WAMID_,
+        )),
+        collided(world.a, lambda: Message.objects.filter(
+            pk=pk, delivery_status="SENDING"
+        ).update(external_message_id=WAMID_)),
+    ]  # fmt: skip
+    for error in errors:
+        diag = error.__cause__.diag  # type: ignore[union-attr]
+        assert diag.constraint_name == "messages_external_uq"
+        assert diag.message_detail is None and "DETAIL" not in str(error)
+        assert not leaks(str(error), BODY) and "Key (" not in str(error)

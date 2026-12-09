@@ -76,8 +76,9 @@ DUPLICATED: list[str] = []  # el `external_message_id` que choca (F7-13d15): nun
 
 @tenant_task(name="tenancy_app.duplicate_external_id")
 def duplicate_external_id() -> None:
-    """La violación de `messages_external_uq` sobre una tabla temporal con sus columnas: el error
-    de PostgreSQL lleva el valor en su `DETAIL`, como el de `settle_outbound`."""
+    """Una violación de unicidad con las columnas de `messages_external_uq` sobre una tabla
+    temporal sin RLS: su `DETAIL` lleva el valor, como en un contexto sin RLS (superusuario,
+    `crm_migrator`, una tabla sin RLS). En `messages`, con `crm_app`, PostgreSQL no lo pone."""
     account = uuid4()
     with connection.cursor() as cursor:
         cursor.execute(
