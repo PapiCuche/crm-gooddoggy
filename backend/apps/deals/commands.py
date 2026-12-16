@@ -37,6 +37,7 @@ from apps.deals.models import (
     StageType,
 )
 from apps.deals.seed import lock_pipelines
+from core.db.constraints import violated
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
 from core.text import name as clean_name
@@ -294,7 +295,7 @@ def _save(ctx: TenantContext, alias: str, obj: Any, changes: dict[str, list[Any]
 
 
 def _taken(error: IntegrityError, *constraints: str) -> Exception:
-    if not any(c in str(error) for c in constraints):
+    if violated(error) not in constraints:
         raise error
     return CodeTaken()
 

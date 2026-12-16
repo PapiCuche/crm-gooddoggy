@@ -25,6 +25,7 @@ from apps.audit.services import Entity, record
 from apps.catalog.selectors import live_variants
 from apps.pricing.models import OVERLAP, PriceList, ProductPrice
 from apps.pricing.text import change_reason
+from core.db.constraints import violated
 from core.money import amount_text, parse_amount
 from core.outbox import emit
 from core.tenancy.context import ActorType, TenantContext
@@ -142,7 +143,7 @@ def set_price(
                 payload=payload,
             )
     except IntegrityError as error:
-        if OVERLAP in str(error):
+        if violated(error) == OVERLAP:
             raise PriceConflict(variant_id) from None
         raise
     return price

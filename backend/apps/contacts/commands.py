@@ -18,6 +18,7 @@ from django.utils import timezone
 from apps.audit.services import Entity, record
 from apps.contacts.models import PHONE_E164, SEPARATORS, Contact, dialed
 from apps.organizations.selectors import lock_active_member
+from core.db.constraints import violated
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
 from core.text import line
@@ -133,11 +134,9 @@ def _audited(field: str, value: Any) -> Any:
 
 
 def _reference(error: IntegrityError) -> Exception:
-    text = str(error)
-    for constraint, field in _REFERENCES.items():
-        if constraint in text:
-            return BadReference(field)
-    raise error
+    if (field := _REFERENCES.get(violated(error) or "")) is None:
+        raise error
+    return BadReference(field)
 
 
 def _live(alias: str) -> Any:

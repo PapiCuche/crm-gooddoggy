@@ -19,6 +19,7 @@ from apps.contacts.models import Contact
 from apps.deals.models import Opportunity, Priority
 from apps.organizations.selectors import lock_active_member
 from apps.tasks.models import Task, TaskSource, TaskStatus, TaskType
+from core.db.constraints import violated
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
 from core.text import line, shows_all
@@ -118,10 +119,9 @@ def _audited(field: str, value: Any) -> Any:
 
 
 def _reference(error: IntegrityError) -> Exception:
-    for constraint, field in _REFERENCES.items():
-        if constraint in str(error):
-            return BadReference(field)
-    raise error
+    if (field := _REFERENCES.get(violated(error) or "")) is None:
+        raise error
+    return BadReference(field)
 
 
 def _locked(alias: str, task_id: UUID) -> Task:

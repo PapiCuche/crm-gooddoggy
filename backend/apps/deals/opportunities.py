@@ -31,6 +31,7 @@ from apps.deals.models import (
 )
 from apps.deals.numbers import next_opportunity_number
 from apps.organizations.selectors import lock_active_member
+from core.db.constraints import violated
 from core.money import parse_amount
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
@@ -174,10 +175,9 @@ def _entity(opp: Opportunity) -> Entity:
 
 
 def _reference(error: IntegrityError) -> Exception:
-    for constraint, field in _REFERENCES.items():
-        if constraint in str(error):
-            return BadReference(field)
-    raise error
+    if (field := _REFERENCES.get(violated(error) or "")) is None:
+        raise error
+    return BadReference(field)
 
 
 def _locked(alias: str, opportunity_id: UUID) -> Opportunity:

@@ -74,6 +74,7 @@ from apps.conversations.selectors import messaging_decision
 from apps.conversations.text import clean_body as _body
 from apps.files.models import File
 from apps.organizations.selectors import lock_active_member
+from core.db.constraints import violated
 from core.observability.logging import get_logger
 from core.outbox import emit
 from core.sequences import allocate
@@ -303,7 +304,7 @@ def _open(
                 last_message_at=now,
             )
     except IntegrityError as error:
-        if "conversations_open_uq" not in str(error):
+        if violated(error) != "conversations_open_uq":
             raise
         return open_ones.get(), False  # otra petición la abrió entre medias
     meta = {"contact_id": str(contact_id), "channel_account_id": str(account_id)}
@@ -387,7 +388,7 @@ def record_inbound(
                     message_type=message_type, provider_timestamp=seen,
                 )  # fmt: skip
         except IntegrityError as error:
-            if "messages_external_uq" not in str(error):
+            if not external_conflict(error):
                 raise
             return same.get(), False  # el mismo mensaje, a la vez
         if attachment is not None:
@@ -426,8 +427,7 @@ def record_inbound(
 def external_conflict(error: IntegrityError) -> bool:
     """¿Es el choque con `messages_external_uq` (el id del proveedor ya está en otro mensaje de la
     cuenta)? Por el nombre de la restricción que da PostgreSQL, nunca por el texto del error."""
-    found = getattr(getattr(error.__cause__, "diag", None), "constraint_name", None)
-    return found == "messages_external_uq"
+    return violated(error) == "messages_external_uq"
 
 
 def record_echo(
@@ -666,7 +666,7 @@ def _insert(
                 body=text, client_message_id=client_id, **sender, **fields,
             )  # fmt: skip
     except IntegrityError as error:
-        if "messages_client_uq" not in str(error):
+        if violated(error) != "messages_client_uq":
             raise
         raise ClientMessageConflict from None  # el mismo id en otra conversación, a la vez
     return made, True
