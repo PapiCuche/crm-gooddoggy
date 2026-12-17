@@ -286,10 +286,10 @@ class StackAntivirus(unittest.TestCase):
         el simulador se monta desde `tests/`, que ninguna imagen copia."""
         for path in ("infra/prod/compose.yaml", "infra/prod/Caddyfile", "backend/Dockerfile"):
             text = (ROOT / path).read_text()
-            for needle in ("meta-sim", "meta_sim", "META_GRAPH_SIMULATOR_URL", "tests"):
+            for needle in ("meta-sim", "meta_sim", "META_GRAPH_SIMULATOR_URL", "tests", "gmail"):
                 self.assertNotIn(needle, text, f"{needle} en {path}")
         self.assertIn("tests/", (ROOT / "backend/.dockerignore").read_text().split())
-        sim = COMPOSE[COMPOSE.index("  meta-sim:") : COMPOSE.index("  mailpit:")]
+        sim = COMPOSE[COMPOSE.index("  meta-sim:") : COMPOSE.index("  gmail-sim:")]
         for line in ("profiles: [meta-sim]", 'user: "65534:65534"', "read_only: true",
                      "cap_drop: [ALL]", 'security_opt: ["no-new-privileges:true"]'):
             self.assertIn(f"\n    {line}\n", sim)
@@ -306,6 +306,18 @@ class StackAntivirus(unittest.TestCase):
         self.assertIn("DJANGO_SETTINGS_MODULE: config.settings.local", runtime)
         self.assertEqual(re.findall(r"META_GRAPH_SIMULATOR_URL: (\S+)", COMPOSE),
                          ["${META_GRAPH_SIMULATOR_URL:-}"])  # solo el runtime local, vacía
+
+    def test_the_gmail_simulator_is_hardened_like_the_graph_one(self):
+        """F12-01: el servicio `gmail-sim` es el de `meta-sim` (arriba) con su nombre y su puerto."""
+        def block(name, end):
+            text = COMPOSE[COMPOSE.index(f"  {name}:") : COMPOSE.index(f"  {end}:")]
+            return [line.split(" #")[0] for line in text.splitlines() if line.strip()[:1] not in "#"]
+        meta = "\n".join(block("meta-sim", "gmail-sim"))
+        for old, new in (("meta-sim", "gmail-sim"), ("meta_sim", "gmail_sim"), ("META_SIM", "GMAIL_SIM"), ("8090", "8091")):
+            meta = meta.replace(old, new)
+        self.assertEqual("\n".join(block("gmail-sim", "mailpit")), meta)
+        self.assertEqual(re.findall(r"GMAIL_SIMULATOR_URL: (\S+)", COMPOSE), ["${GMAIL_SIMULATOR_URL:-}"])
+        self.assertNotIn("HTTP_ALLOWED_HOSTS", COMPOSE)  # los hosts de Google, solo en `local`
 
 
 if __name__ == "__main__":
