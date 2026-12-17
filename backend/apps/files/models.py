@@ -4,6 +4,8 @@ from django.db import models
 
 from core.db.models import TenantModel, uuid7_primary_key
 
+PURGEABLE = ("message-media", "message-media-out")  # MEDIA-10: lo que caduca (ADR-054 §8)
+
 
 class File(TenantModel):
     class Purpose(models.TextChoices):
@@ -35,6 +37,10 @@ class File(TenantModel):
     created_at = models.DateTimeField(
         db_default=models.Func(function="now", output_field=models.DateTimeField())
     )
+    # MEDIA-10 (ADR-054 §8): la purga por antigüedad. Reclamado (`purge_started_at`) ya no se sirve;
+    # purgado (`purged_at`), el blob ya no está. La fila queda (`files_purge_guard`, `files.0006`).
+    purge_started_at = models.DateTimeField(null=True)
+    purged_at = models.DateTimeField(null=True)
 
     class Meta:
         db_table = "files"
@@ -44,3 +50,9 @@ class File(TenantModel):
                 fields=["organization_id", "id"], name="files_org_id_uq"
             ),
         ]
+        indexes = [  # MEDIA-10: lo que la purga recorre (`files.0007`, concurrente)
+            models.Index(
+                fields=["organization_id", "created_at", "id"], name="files_purge_idx",
+                condition=models.Q(purged_at__isnull=True, purpose__in=PURGEABLE),
+            ),
+        ]  # fmt: skip

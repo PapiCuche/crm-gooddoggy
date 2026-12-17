@@ -671,11 +671,12 @@ function Bubble({
         </p>
       )}
       {/* Sin `contacts.view` (cuerpo `null`) el contenido no se ve: tampoco el estado del archivo.
-          MEDIA-05: lo enviado, solo si se sirve (sus textos de espera hablan de lo recibido). */}
+          MEDIA-05: lo enviado, solo si se sirve (sus textos de espera hablan de lo recibido) o si
+          se eliminó por antigüedad (MEDIA-10). */}
       {media &&
       message.attachment &&
       message.body !== null &&
-      (!sent || message.attachment.available) ? (
+      (!sent || message.attachment.available || message.attachment.status === "PURGED") ? (
         <MediaFile conversationId={conversationId} attachment={message.attachment} sent={sent} />
       ) : null}
       <p className="flex flex-wrap items-center gap-x-2 text-xs opacity-80">

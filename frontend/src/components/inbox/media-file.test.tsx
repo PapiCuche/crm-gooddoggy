@@ -66,6 +66,7 @@ describe("MediaFile (F7-09a3)", () => {
     ["DONE", "Todavía no se puede abrir: primero tiene que pasar la revisión de seguridad."],
     ["FAILED", "No se pudo recibir el archivo. Pide al cliente que lo vuelva a enviar."],
     ["EXPIRED", "caducó en el canal antes de recibirlo."],
+    ["PURGED", "Archivo eliminado por antigüedad"], // MEDIA-10
     ["constructor", "Archivo no disponible."],
     ["RARO", "Archivo no disponible."],
   ])("%s sin `available` se explica y nunca pide la URL", (status, text) => {
@@ -485,6 +486,14 @@ describe("MediaFile saliente (MEDIA-05)", () => {
         }
       },
     );
+  });
+
+  it("lo enviado y eliminado por antigüedad se explica y nunca pide la URL (MEDIA-10)", () => {
+    const { container } = out(image({ status: "PURGED", available: false }));
+    expect(container).toHaveTextContent(/^Archivo eliminado por antigüedad$/);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(container.querySelector(none)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("la imagen enviada se pide en línea por la ruta del mensaje, sin Referer", async () => {

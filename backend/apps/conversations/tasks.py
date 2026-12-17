@@ -34,6 +34,7 @@ from apps.conversations import (
     media,
     profiles,
     realtime,
+    retention,
     scan,
     syncs,
 )
@@ -648,6 +649,12 @@ def process_history_ingress(rounds: int = 1) -> dict[str, int]:
 def purge_webhook_ingress(days: int = 90, batch_size: int = 1000) -> int:
     """Borra los ítems de los webhooks de más de `days` días: el tope, no el plazo normal."""
     return ingress.purge(days, batch_size)
+
+
+@platform_task(name="conversations.purge_media", ignore_result=True)
+def purge_media() -> dict[str, int]:
+    """MEDIA-10: los medios vencidos (`retention.purge`); con `MEDIA_PURGE_MODE=off`, nada."""
+    return retention.purge()
 
 
 @platform_task(name="conversations.meta_alerts", ignore_result=True)

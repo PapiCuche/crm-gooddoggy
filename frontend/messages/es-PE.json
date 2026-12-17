@@ -2404,6 +2404,7 @@
       "typeNotAllowed": "No se recibió: este tipo de archivo no está permitido. De los documentos, solo se reciben PDF.",
       "tooLarge": "No se recibió: el archivo pasa del tamaño permitido (un PDF, hasta 16 MB). Pide al cliente uno más liviano.",
       "expired": "El archivo caducó en el canal antes de recibirlo. Pide al cliente que lo vuelva a enviar.",
+      "purged": "Archivo eliminado por antigüedad",
       "unknown": "Archivo no disponible.",
       "save": "Descargar",
       "opening": "Abriendo…",

@@ -44,6 +44,8 @@ x-runtime: &runtime
     DJANGO_TEST_ACCOUNTS_ORGANIZATION: ${DJANGO_TEST_ACCOUNTS_ORGANIZATION:-}
     # IA (ADR-034 §5, F8-06): el interruptor global, apagado por omisión.
     AI_ENABLED: ${AI_ENABLED:-false}
+    # MEDIA-10 (ADR-054 §8): la purga de medios por antigüedad, apagada por omisión (`dry_run`, `on`).
+    MEDIA_PURGE_MODE: ${MEDIA_PURGE_MODE:-off}
     # Canal de WhatsApp (ADR-029, Proposed): apagado por omisión; apagado no exige nada.
     META_ENABLED: ${META_ENABLED:-false}
     META_APP_SECRETS: ${META_APP_SECRETS:-}

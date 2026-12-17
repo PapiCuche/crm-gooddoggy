@@ -81,6 +81,7 @@ FUNCTIONS = (
     "public.automation_runs_purged()",
     "public.media_views_today()",  # MEDIA-12, INVOKER
     "public.media_views_guard()",
+    "public.files_purge_guard()",  # MEDIA-10, INVOKER
 )
 
 

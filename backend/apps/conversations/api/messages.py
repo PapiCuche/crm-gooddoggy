@@ -51,8 +51,9 @@ class MessageAttachmentSerializer(serializers.Serializer[Any]):
     id = serializers.UUIDField()
     kind = serializers.ChoiceField(choices=[(k, k) for k in MEDIA_KINDS])
     status = serializers.ChoiceField(
-        choices=[(s, s) for s in MEDIA_STATUSES],
-        help_text="`PENDING` y `DOWNLOADING`: aún se baja; `FAILED` y `EXPIRED`: no se pudo.",
+        choices=[(s, s) for s in (*MEDIA_STATUSES, selectors.PURGED)],
+        help_text="`PENDING` y `DOWNLOADING`: aún se baja; `FAILED` y `EXPIRED`: no se pudo; "
+        "`PURGED`: eliminado por antigüedad (MEDIA-10), nunca se sirve.",
     )
     mime_type = serializers.CharField(
         allow_null=True, help_text="El tipo real (magic bytes), solo con `DONE`; nunca el que "

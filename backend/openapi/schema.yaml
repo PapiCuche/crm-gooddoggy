@@ -16472,13 +16472,14 @@ components:
           allOf:
           - $ref: '#/components/schemas/MessageAttachmentStatusEnum'
           description: |-
-            `PENDING` y `DOWNLOADING`: aún se baja; `FAILED` y `EXPIRED`: no se pudo.
+            `PENDING` y `DOWNLOADING`: aún se baja; `FAILED` y `EXPIRED`: no se pudo; `PURGED`: eliminado por antigüedad (MEDIA-10), nunca se sirve.
 
             * `PENDING` - PENDING
             * `DOWNLOADING` - DOWNLOADING
             * `DONE` - DONE
             * `FAILED` - FAILED
             * `EXPIRED` - EXPIRED
+            * `PURGED` - PURGED
         mime_type:
           type: string
           nullable: true
@@ -16546,6 +16547,7 @@ components:
       - DONE
       - FAILED
       - EXPIRED
+      - PURGED
       type: string
       description: |-
         * `PENDING` - PENDING
@@ -16553,6 +16555,7 @@ components:
         * `DONE` - DONE
         * `FAILED` - FAILED
         * `EXPIRED` - EXPIRED
+        * `PURGED` - PURGED
     MessageAttachmentUrl:
       type: object
       properties:
