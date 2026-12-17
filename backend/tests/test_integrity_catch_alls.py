@@ -132,7 +132,8 @@ def test_a_new_account_is_taken_only_by_its_email_and_another_rule_says_no_row(
     monkeypatch: pytest.MonkeyPatch, site: str
 ) -> None:
     """`users` no tiene RLS: el `DETAIL` de otra restricción trae la fila (el correo, el hash).
-    Se relanza un `IntegrityError` con solo el nombre de la restricción, sin la causa a la vista."""
+    Se relanza fuera del `except` un `IntegrityError` con solo el nombre de la restricción: sin
+    causa ni contexto."""
     module, create, expected, says = ACCOUNTS[site]
 
     def meanwhile(*args: Any, **kwargs: Any) -> None:
@@ -146,17 +147,20 @@ def test_a_new_account_is_taken_only_by_its_email_and_another_rule_says_no_row(
     other = "luis@example.com"
     with monkeypatch.context() as patch:
         patch.setattr(accounts, "canonical_email", str.upper)  # la base lo rechaza: `…_lowercase`
+        with pytest.raises(IntegrityError) as raw, transaction.atomic():
+            User.objects.create_user(email=other, password=STRONG)
+        assert other.upper() in str(raw.value)  # lo que no debe salir: la fila, como `crm_app`
         with pytest.raises(IntegrityError) as caught:
             create(other)
     assert str(caught.value) == "users: rechazado por users_email_lowercase"
-    assert caught.value.__cause__ is None and caught.value.__suppress_context__
-    assert other.upper() in str(caught.value.__context__)  # lo que no sale: la fila
+    assert (caught.value.__cause__, caught.value.__context__) == (None, None)
     for error in others(EMAIL_TAKEN):
         with monkeypatch.context() as patch:
             patch.setattr(User, "save", refusing(error))
             with pytest.raises(IntegrityError) as caught:
                 create(other)
         assert str(caught.value) == f"users: rechazado por {violated(error)}"
+        assert caught.value.__context__ is None
     assert not User.objects.filter(email__in=[other, other.upper()]).exists()
 
 

@@ -252,10 +252,11 @@ def test_record_inbound_reraises_a_constraint_whose_name_contains_the_index(
 Module = dict[str, ast.expr]  # las constantes de nivel de módulo y los nombres importados
 CAUGHT = ("IntegrityError", "DatabaseError")
 LOGGING = ("debug", "info", "warning", "error", "exception", "critical", "log")
+EXC_TEXT = ("traceback.format_exc", "traceback.print_exc", "sys.exc_info", "sys.exception")
 # El único clasificador que no relanza lo que no reconoce, a propósito: las reglas de la base de las
 # cotizaciones son un «no» de negocio (409 sin detalle) y su nombre va al registro del servidor.
 TRANSLATES_ALL = {"quotes/commands.py:_reference"}
-QUIET = ("bool", "str | None", "IntegrityError")  # preguntas y el relanzado sin el texto
+ANSWERS = ("bool", "str | None")  # una pregunta sobre el error (¿es este?, ¿cuál?), no un error
 
 
 def sources() -> dict[str, tuple[Path, ast.Module]]:
@@ -467,7 +468,13 @@ def text_reads(name: str, body: list[ast.stmt]) -> list[str]:
             values = [*node.args, *(k.value for k in node.keywords)]
             called = node.func.id if isinstance(node.func, ast.Name) else None
             method = node.func.attr if isinstance(node.func, ast.Attribute) else None
-            if called in ("str", "repr", "ascii", "format") and node.args and rooted(node.args[0]):
+            if ast.unparse(node.func) in EXC_TEXT:  # el error en curso, sin nombrarlo
+                bad.append(ast.unparse(node))
+            elif (
+                called in ("str", "repr", "ascii", "format", "vars")
+                and node.args
+                and rooted(node.args[0])
+            ):
                 bad.append(ast.unparse(node))
             elif method in ("format", *LOGGING) and any(map(rooted, values)):
                 bad.append(ast.unparse(node))
@@ -501,6 +508,7 @@ except (ValueError, IntegrityError) as e:
     logger.warning("x %s", e)
     logger.info("x", exc_info=True)
     text = e.__cause__.pgerror + e.__cause__.diag.message_detail + getattr(e.__cause__, "pgerror")
+    text = traceback.format_exc() + str(sys.exc_info()) + str(vars(e))
 except DatabaseError as d:
     raise Wrapped(ascii(d.__cause__.diag)) from None
 def helper(error: db.IntegrityError) -> None:
@@ -514,7 +522,8 @@ def other(error: ValueError) -> None:
         "str(e)", "e.args", "{e.__cause__}", "'%s' % e.__context__", "'{}'.format(e)",
         "logger.warning('x %s', e)", "logger.info('x', exc_info=True)", "e.__cause__.pgerror",
         "e.__cause__.diag.message_detail", "getattr(e.__cause__, 'pgerror')",
-        "ascii(d.__cause__.diag)", "repr(error.__cause__)",
+        "ascii(d.__cause__.diag)", "repr(error.__cause__)", "traceback.format_exc()",
+        "sys.exc_info()", "vars(e)",
     ])  # fmt: skip
 
 
@@ -529,34 +538,52 @@ def test_no_integrity_error_in_backend_apps_is_classified_by_its_text() -> None:
 
 def catch_alls(trees: dict[str, ast.Module]) -> list[str]:
     """Los `except IntegrityError` y los clasificadores (una función con un parámetro
-    `IntegrityError` que devuelve un error) que no relanzan nada: ni `raise` a secas ni
-    `raise <error>`. Un manejador puede delegar en un clasificador, que se mira aparte."""
+    `IntegrityError` que devuelve un error) sin ningún relanzamiento: ni `raise` a secas, ni
+    `raise <error>`, ni `raise <clasificador>(<error>)` (que se mira aparte), ni un `raise` justo
+    después del `try` (lo que se relanza fuera del `except`, sin el original). Una pregunta
+    (`-> bool`, `-> str | None`) no relanza nada: no cuenta. No ve si ese `raise` es alcanzable."""
 
     def reraises(body: list[ast.stmt], name: str | None) -> bool:
         raised = [n.exc for s in body for n in ast.walk(s) if isinstance(n, ast.Raise)]
         return any(e is None or (isinstance(e, ast.Name) and e.id == name) for e in raised)
 
     integrity = ("IntegrityError",)
-    classifiers, bad = set(), []
+    classifiers: dict[str, set[str]] = {}
+    bad, followed = [], set()
     for where, tree in trees.items():
         for function in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
             for arg in (a for a in function.args.args if caught(a.annotation, integrity)):
-                classifiers.add(function.name)
                 returns = ast.unparse(function.returns) if function.returns else ""
-                if returns not in QUIET and not reraises(function.body, arg.arg):
+                classifiers.setdefault(function.name, set()).add(returns)
+                if returns not in ANSWERS and not reraises(function.body, arg.arg):
                     if f"{where}:{function.name}" not in TRANSLATES_ALL:
                         bad.append(f"{where}:{function.name}")
-    for where, tree in trees.items():
         for node in ast.walk(tree):
-            if isinstance(node, ast.ExceptHandler) and caught(node.type, integrity):
-                delegated = any(
-                    isinstance(call, ast.Call)
-                    and ast.unparse(call.func).split(".")[-1] in classifiers
-                    and any(isinstance(a, ast.Name) and a.id == node.name for a in call.args)
-                    for statement in node.body for call in ast.walk(statement)
-                )  # fmt: skip
-                if not (node.name and (reraises(node.body, node.name) or delegated)):
-                    bad.append(f"{where}:{node.lineno}")
+            for field in ("body", "orelse", "finalbody"):
+                block = getattr(node, field, None)
+                if isinstance(block, list):
+                    pairs = zip(block, block[1:], strict=False)
+                    followed |= {id(t) for t, n in pairs if isinstance(n, ast.Raise)}
+
+    def delegated(raised: ast.expr | None, name: str | None) -> bool:
+        if not (
+            isinstance(raised, ast.Call)
+            and any(isinstance(a, ast.Name) and a.id == name for a in raised.args)
+        ):
+            return False
+        return bool(classifiers.get(ast.unparse(raised.func).split(".")[-1], set()) - set(ANSWERS))
+
+    for where, tree in trees.items():
+        for node in (n for n in ast.walk(tree) if isinstance(n, ast.Try)):
+            for handler in (h for h in node.handlers if caught(h.type, integrity)):
+                raised = [
+                    n.exc for s in handler.body for n in ast.walk(s) if isinstance(n, ast.Raise)
+                ]
+                if not handler.name or not (
+                    reraises(handler.body, handler.name) or id(node) in followed
+                    or any(delegated(r, handler.name) for r in raised)
+                ):  # fmt: skip
+                    bad.append(f"{where}:{handler.lineno}")
     return bad
 
 
@@ -581,8 +608,23 @@ def _fine(error: IntegrityError) -> Exception:
     return Taken()
 def _asks(error: IntegrityError) -> bool:
     return violated(error) == "x_uq"
+try: pass
+except IntegrityError as error:  # una pregunta no relanza: traduce todo igual
+    if _asks(error):
+        raise Taken from None
+    raise Other from None
+try: pass
+except IntegrityError as error:
+    raise Wrapped(_asks(error)) from None
+def outside() -> None:  # se relanza fuera del `except`, solo con el nombre
+    try:
+        return write()
+    except IntegrityError as error:
+        if (name := violated(error)) == "x_uq":
+            raise Taken from None
+    raise hidden(name)
 """)
-    assert catch_alls({"m.py": tree}) == ["m.py:_taken", "m.py:3"]
+    assert catch_alls({"m.py": tree}) == ["m.py:_taken", "m.py:3", "m.py:22", "m.py:27"]
 
 
 def test_no_integrity_error_in_backend_apps_is_translated_whatever_its_constraint() -> None:

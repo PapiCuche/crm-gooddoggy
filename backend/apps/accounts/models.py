@@ -13,7 +13,6 @@ from django.db import IntegrityError, models
 from django.db.models.functions import Length, Lower
 
 from apps.accounts.emails import canonical_email
-from core.db.constraints import violated
 from core.db.models import uuid7_primary_key
 
 # Lo que mide un valor de `core.sealed` (ADR-022 §3): cabecera (3), nonce (12), de 1 a 4096 bytes
@@ -58,10 +57,11 @@ class UserManager(BaseUserManager["User"]):
 EMAIL_TAKEN = "users_email_key"
 
 
-def hidden(error: IntegrityError) -> IntegrityError:
-    """Otra restricción de `users`, relanzada solo con su nombre: `users` no tiene RLS, y el
-    `DETAIL` de PostgreSQL traería la fila (el correo y el hash) a la terminal o al registro."""
-    return IntegrityError(f"users: rechazado por {violated(error)}")
+def hidden(name: str | None) -> IntegrityError:
+    """Otra restricción de `users`, para relanzarla solo con su nombre y **fuera** del `except`
+    (sin el original ni como `__context__`): `users` no tiene RLS, y el `DETAIL` de PostgreSQL
+    traería la fila (el correo y el hash) a la terminal o al registro."""
+    return IntegrityError(f"users: rechazado por {name}")
 
 
 class User(AbstractBaseUser):

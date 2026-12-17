@@ -255,11 +255,11 @@ def invited_account(
     try:
         with transaction.atomic():  # savepoint: la misma cuenta pudo nacer en otra organización
             user = User.objects.create_user(email=email, password=password, **names)
+        return user.pk, True
     except IntegrityError as error:
-        if violated(error) != EMAIL_TAKEN:
-            raise hidden(error) from None
-        raise AccountExists from None
-    return user.pk, True
+        if (name := violated(error)) == EMAIL_TAKEN:
+            raise AccountExists from None
+    raise hidden(name)  # fuera del `except`: sin la fila de `users`
 
 
 def logout(request: HttpRequest) -> None:

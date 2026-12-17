@@ -37,9 +37,9 @@ def owner_account(email: str, password: str | None) -> tuple[UUID, bool]:
         with transaction.atomic():  # savepoint: otra alta pudo crear la misma cuenta a la vez
             return User.objects.create_user(email=email, password=password).pk, True
     except IntegrityError as error:
-        if violated(error) != EMAIL_TAKEN:
-            raise hidden(error) from None
-        raise exists from None
+        if (name := violated(error)) == EMAIL_TAKEN:
+            raise exists from None
+    raise hidden(name)  # fuera del `except`: sin la fila de `users`
 
 
 def test_account(email: str, password: str | None) -> tuple[UUID, bool]:
@@ -75,11 +75,11 @@ def member_account(email: str, password: str | None) -> tuple[UUID, bool]:
             user = User.objects.create_user(
                 email=email, password=password, password_change_required=True
             )
+        return user.pk, True
     except IntegrityError as error:
-        if violated(error) != EMAIL_TAKEN:
-            raise hidden(error) from None
-        raise ValidationError("El usuario se creó a la vez: repite el comando") from None
-    return user.pk, True
+        if (name := violated(error)) == EMAIL_TAKEN:
+            raise ValidationError("El usuario se creó a la vez: repite el comando") from None
+    raise hidden(name)  # fuera del `except`: sin la fila de `users`
 
 
 def account_exists(email: str) -> bool:

@@ -82,7 +82,8 @@ def set_cost(
 ) -> VariantCost:
     """Fija el costo desde ahora (IGV incluido, origen MANUAL) y lo audita (`cost.changed`).
     `ValueError` por el importe, la moneda o el motivo, `ProductVariant.DoesNotExist` (borrada),
-    `CostUnchanged`, `CostTooSoon`, `CostConflict` o `CostRejected`, siempre sin escribir nada."""
+    `CostUnchanged`, `CostTooSoon`, `CostConflict` o `CostRejected` (un CHECK o una FK de la fila,
+    `REJECTED`), siempre sin escribir nada. Otro `IntegrityError` se relanza tal cual."""
     alias, value, why = require_scope(ctx), parse_amount(amount), change_reason(reason)
     money = check_currency(currency)
     if value <= 0:
