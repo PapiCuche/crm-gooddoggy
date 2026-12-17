@@ -27,6 +27,7 @@ from apps.organizations.models import (
     UserInvitation,
 )
 from core import outbox
+from core.db.constraints import violated
 from core.tenancy.context import TenantContext
 from core.tenancy.resolution import ACCESSIBLE_STATUSES
 from core.tenancy.scope import require_scope
@@ -411,7 +412,9 @@ def accept_invitation(
             membership = OrganizationMembership.objects.using(alias).create(
                 user_id=user_id, status=Status.ACTIVE
             )
-    except IntegrityError:
+    except IntegrityError as error:
+        if violated(error) != "organization_memberships_org_user_uq":
+            raise
         raise AlreadyMember from None
     UserInvitation.objects.using(alias).filter(pk=invitation.id).update(
         status=UserInvitation.Status.ACCEPTED, accepted_at=Now(), token_hash=None, updated_at=Now()

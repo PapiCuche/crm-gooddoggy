@@ -10,7 +10,8 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 
-from apps.accounts.models import User
+from apps.accounts.models import EMAIL_TAKEN, User, hidden
+from core.db.constraints import violated
 
 
 def owner_account(email: str, password: str | None) -> tuple[UUID, bool]:
@@ -35,7 +36,9 @@ def owner_account(email: str, password: str | None) -> tuple[UUID, bool]:
     try:
         with transaction.atomic():  # savepoint: otra alta pudo crear la misma cuenta a la vez
             return User.objects.create_user(email=email, password=password).pk, True
-    except IntegrityError:
+    except IntegrityError as error:
+        if violated(error) != EMAIL_TAKEN:
+            raise hidden(error) from None
         raise exists from None
 
 
@@ -72,7 +75,9 @@ def member_account(email: str, password: str | None) -> tuple[UUID, bool]:
             user = User.objects.create_user(
                 email=email, password=password, password_change_required=True
             )
-    except IntegrityError:
+    except IntegrityError as error:
+        if violated(error) != EMAIL_TAKEN:
+            raise hidden(error) from None
         raise ValidationError("El usuario se creó a la vez: repite el comando") from None
     return user.pk, True
 
