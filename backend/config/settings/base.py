@@ -191,6 +191,16 @@ INBOX_SENDING_DEADLINE_MINUTES = env.integer("INBOX_SENDING_DEADLINE_MINUTES", 1
 CHANNEL_HEALTH_INTERVAL_MINUTES = env.integer("CHANNEL_HEALTH_INTERVAL_MINUTES", 15)
 if CHANNEL_HEALTH_INTERVAL_MINUTES < 1:  # F7b-06j: con 0, «página suscrita» no valdría nunca
     raise ImproperlyConfigured("CHANNEL_HEALTH_INTERVAL_MINUTES debe ser al menos 1")
+# MEDIA-10 (ADR-054 §8, D-MEDIA-06 «365 DÍAS»): la purga de los medios por antigüedad. `off` (por
+# omisión: ni consulta la base), `dry_run` (cuenta lo vencido, sin escribir) u `on`. C2: no se
+# enciende sobre datos reales hasta verificar su cobertura legal. Un plazo menor no arranca.
+MEDIA_RETENTION_FLOOR = 365
+MEDIA_PURGE_MODE = env.optional("MEDIA_PURGE_MODE", "off")
+MEDIA_RETENTION_DAYS = env.integer("MEDIA_RETENTION_DAYS", MEDIA_RETENTION_FLOOR)
+if MEDIA_PURGE_MODE not in ("off", "dry_run", "on"):
+    raise ImproperlyConfigured("MEDIA_PURGE_MODE debe ser off, dry_run u on")
+if not MEDIA_RETENTION_FLOOR <= MEDIA_RETENTION_DAYS <= 36500:
+    raise ImproperlyConfigured(f"MEDIA_RETENTION_DAYS debe ser de {MEDIA_RETENTION_FLOOR} a 36500")
 MEDIA_PER_ORG = 2  # F7-09a1b: descargas de medios a la vez por organización (a confirmar)
 # F7-15 (ADR-008): `host:puerto` de `clamd` (ClamAV). Vacío: nada recibe veredicto, ningún medio
 # entrante se abre (tras los reintentos queda `ERROR`) y ningún envío de un archivo se guarda
@@ -304,6 +314,12 @@ CELERY_BEAT_SCHEDULE = {
     "conversations.purge_webhook_ingress": {
         "task": "conversations.purge_webhook_ingress",
         "schedule": crontab(hour=4, minute=17),
+    },
+    # MEDIA-10: a diario, los medios de más de `MEDIA_RETENTION_DAYS`; apagada, ni consulta.
+    "conversations.purge_media": {
+        "task": "conversations.purge_media",
+        "schedule": crontab(hour=4, minute=27),
+        "options": {"expires": 3600},
     },
     # F7-02b (ADR-022 §5): lo mismo para los tokens de las cuentas de canal, a otra hora.
     "conversations.reseal_credentials": {

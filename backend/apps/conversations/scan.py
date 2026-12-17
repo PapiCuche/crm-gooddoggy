@@ -40,7 +40,9 @@ ALERTS = {"INFECTED": ALERT, "ERROR": "media.alert.scan_error"}
 
 def _pending(alias: str, file_id: UUID) -> str | None:
     """La clave del blob de un `PENDING` de medios entrantes, marcando el intento; si no, `None`."""
-    rows = File.objects.using(alias).filter(pk=file_id, purpose=PURPOSE, scan_status="PENDING")
+    rows = File.objects.using(alias).filter(
+        pk=file_id, purpose=PURPOSE, scan_status="PENDING", purge_started_at__isnull=True
+    )  # MEDIA-10: uno reclamado por la purga ya no tiene blob que escanear
     key = rows.values_list("storage_key", flat=True).first()
     if key is not None:
         rows.update(scan_checked_at=Now())
@@ -132,7 +134,7 @@ def stale(ctx: TenantContext, limit: int) -> list[UUID]:
     )  # fmt: skip
     rows = File.objects.using(alias).select_for_update(skip_locked=True)
     found = list(
-        rows.filter(lost | failed, purpose=PURPOSE)
+        rows.filter(lost | failed, purpose=PURPOSE, purge_started_at__isnull=True)
         .order_by("created_at", "pk").values_list("pk", "scan_status")[:limit]
     )  # fmt: skip
     marked = [pk for pk, _ in found]

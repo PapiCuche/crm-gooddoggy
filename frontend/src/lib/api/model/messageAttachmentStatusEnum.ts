@@ -12,6 +12,7 @@
  * * `DONE` - DONE
  * * `FAILED` - FAILED
  * * `EXPIRED` - EXPIRED
+ * * `PURGED` - PURGED
  */
 export type MessageAttachmentStatusEnum =
   (typeof MessageAttachmentStatusEnum)[keyof typeof MessageAttachmentStatusEnum];
@@ -22,4 +23,5 @@ export const MessageAttachmentStatusEnum = {
   DONE: "DONE",
   FAILED: "FAILED",
   EXPIRED: "EXPIRED",
+  PURGED: "PURGED",
 } as const;

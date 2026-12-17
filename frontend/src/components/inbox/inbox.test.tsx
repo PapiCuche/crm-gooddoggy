@@ -388,6 +388,13 @@ describe("Inbox, lista (F6-03)", () => {
           body: null,
           attachment: file("m4", "IMAGE"),
         }), // sin `contacts.view`: nada
+        message("m5", {
+          ...out,
+          message_type: "IMAGE",
+          body: "Antigua",
+          delivery_status: "READ",
+          attachment: { ...file("m5", "IMAGE", false), status: "PURGED" },
+        }), // MEDIA-10: eliminado por antigüedad
       ]),
       [`${DETAIL("1")}messages/m2/file/url/`]: {
         status: 200,
@@ -406,6 +413,8 @@ describe("Inbox, lista (F6-03)", () => {
     expect(li("No se pudo enviar")).toHaveTextContent("Abrir"); // un envío fallido también
     expect(within(li("Sin revisar")).queryByRole("button")).toBeNull(); // no disponible: nada
     expect(li("Sin revisar")).not.toHaveTextContent("Archivo recibido");
+    expect(li("Antigua")).toHaveTextContent("Archivo eliminado por antigüedad");
+    expect(within(li("Antigua")).queryByRole("button")).toBeNull();
     expect(screen.getAllByRole("button", { name: /Abrir el archivo enviado/ })).toHaveLength(2);
     fireEvent.click(within(li("No se pudo enviar")).getByRole("button", { name: /Abrir/ }));
     const urls = () => api.mock.calls.map((call) => String(call[0]));
