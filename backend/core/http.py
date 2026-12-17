@@ -1,8 +1,7 @@
 """HTTP saliente anti-SSRF (B9): allowlist https, IP pública validada al conectar y fijada, sin
 redirects ni proxies. Único módulo con urllib3. Diseño: docs/architecture/storage-http.md. Única
-excepción (ADR-041): en el stack local, Graph y Google van a su simulador (`_simulated`). F8-13d:
-`before_send`, una comprobación del llamador ya conectado y antes de escribir nada (solo puede
-negar el envío)."""
+excepción (ADR-041): en el stack local, Graph va al simulador (`_simulated`). F8-13d: `before_send`,
+una comprobación del llamador ya conectado y antes de escribir nada (solo puede negar el envío)."""
 
 import contextvars
 import io
@@ -220,26 +219,19 @@ _LIMITS: dict[str, Any] = {
 }
 _manager = urllib3.PoolManager(**_LIMITS)
 _manager.pool_classes_by_scheme = {"https": _GuardedPool}
-# ADR-041: el gestor de los simuladores locales: solo http, con los mismos tiempos y reintentos.
+# ADR-041: el gestor del simulador local de Graph: solo http, con los mismos tiempos y reintentos.
 _simulator = urllib3.PoolManager(**_LIMITS)
 _simulator.pool_classes_by_scheme = {"http": _SimulatorPool}
 
 
-def _simulators() -> dict[str, str]:
-    """Host exacto → el origen de su simulador local (vacío: ninguno). F12-01: Google y Gmail."""
-    gmail = settings.GMAIL_SIMULATOR_URL
-    return {settings.META_GRAPH_HOST: settings.META_GRAPH_SIMULATOR_URL,
-            settings.GOOGLE_OAUTH_HOST: gmail, settings.GMAIL_API_HOST: gmail}  # fmt: skip
-
-
 def _simulated(url: str) -> str | None:
-    """ADR-041: solo con `DEBUG` y el origen del simulador de ese host (que solo los settings
-    `local` leen; production, migrate y test no arrancan con él), una URL que ya pasó `check_url`
-    y cuyo host es exactamente uno de `_simulators` va al simulador con la misma ruta y consulta.
-    Cualquier otro destino: `None`, la política de siempre (https, 443, allowlist, IP pública)."""
+    """ADR-041: solo con `DEBUG` y `META_GRAPH_SIMULATOR_URL` (que solo los settings `local` leen;
+    production, migrate y test no arrancan con ella), una URL de Graph que ya pasó `check_url` va
+    al simulador con la misma ruta y consulta. Cualquier otro destino: `None`, la política de
+    siempre (https, 443, allowlist, IP pública)."""
+    origin = settings.META_GRAPH_SIMULATOR_URL
     parts = urlsplit(url)
-    origin = _simulators().get(parts.hostname or "", "") if settings.DEBUG else ""
-    if not origin:
+    if not (settings.DEBUG and origin) or parts.hostname != settings.META_GRAPH_HOST:
         return None
     return origin + parts.path + (f"?{parts.query}" if parts.query else "")
 
@@ -318,7 +310,7 @@ def request(
     if read_seconds is not None:
         read = min(max(read_seconds, 1.0), MAX_READ_SECONDS)
         extra["timeout"] = urllib3.Timeout(connect=5.0, read=read)
-    target = _simulated(url)  # después de `check_url`: la URL cumple la política
+    target = _simulated(url)  # después de `check_url`: la URL de Graph cumple la política
     token = _before_send.set(before_send)
     try:
         reply = (_simulator if target else _manager).request(

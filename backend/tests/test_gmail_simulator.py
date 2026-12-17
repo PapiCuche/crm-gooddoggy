@@ -74,6 +74,12 @@ def test_the_consent_page_offers_three_choices_and_escapes_what_it_reflects(
         ("redirect_uri", "https://atacante.example/cb", 400, "redirect_uri_mismatch"),
         ("redirect_uri", "javascript:alert(1)//localhost", 400, "redirect_uri_mismatch"),
         ("redirect_uri", "http://localhost.atacante.example/cb", 400, "redirect_uri_mismatch"),
+        ("redirect_uri", "http://atacante.example\\@localhost/cb", 400, "redirect_uri_mismatch"),
+        ("redirect_uri", "http://atacante.example@localhost/cb", 400, "redirect_uri_mismatch"),
+        ("redirect_uri", "http://localhost/cb\r\nSet-Cookie: x=1", 400, "redirect_uri_mismatch"),
+        ("redirect_uri", "http://localhost:80a/cb", 400, "redirect_uri_mismatch"),
+        ("redirect_uri", "http://localhost/c b", 400, "redirect_uri_mismatch"),
+        ("redirect_uri", "http://localhost/caf\u00e9", 400, "redirect_uri_mismatch"),
         ("scope", "https://mail.google.com/", 400, "invalid_scope"),
         ("scope", f"{READONLY} https://www.googleapis.com/auth/gmail.modify", 400, "invalid_scope"),
         ("scope", "", 400, "invalid_scope"),
@@ -197,10 +203,13 @@ def test_errors_are_injected_per_route_once(fake: FakeGmail, route: str, outcome
 
 def test_the_admin_routes_refuse_unknown_outcomes(fake: FakeGmail) -> None:
     wanted: Any
-    for wanted in ({"profile": ["invalid_grant"]}, {"nada": ["429"]}, {"token": ["302"]}, []):
+    for wanted in ({"profile": ["invalid_grant"]}, {"nada": ["429"]}, {"token": ["302"]}, [],
+                   {"token": ["429"], "nada": ["429"]}, {"token": [["429"]]}):  # fmt: skip
         assert call(fake, "POST", "/_sim/then", body=json.dumps(wanted).encode())[0] == 400
+    assert fake.script["token"] == []  # nada aplicado a medias
     ok = call(fake, "POST", "/_sim/then", body=json.dumps({"profile": ["404"]}).encode())
     assert ok[1] == {"profile": ["404"]} and fake.script["token"] == []
+    assert fake.handle("GET", "http://[x/token", {}, None)[0] == 400  # URL no válida
     assert call(fake, "GET", "/_sim/state")[1] == {"tokens": 0, "granted": []}
     for path in ("/_sim/nada", "/gmail/v1/users/otro/profile", f"{API}/messages", "/token"):
         assert call(fake, "GET", path)[0] == 404

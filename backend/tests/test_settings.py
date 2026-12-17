@@ -733,19 +733,12 @@ def test_only_the_local_settings_start_with_the_graph_simulator(
     assert getattr(load_local(monkeypatch, **{variable: value}), variable) == value
 
 
-@pytest.mark.parametrize("hosts", ["", "api.example.com"])
-def test_only_the_local_settings_with_the_gmail_simulator_allow_the_google_hosts(
-    monkeypatch: pytest.MonkeyPatch, hosts: str
+def test_the_gmail_simulator_adds_no_google_host_to_the_allowlist(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """F12-01: la allowlist gana los hosts de Google solo en `local` y con el simulador; production
-    (sin la variable, que no admite) y `local` sin ella, nunca."""
-    allowed = load_local(monkeypatch, HTTP_ALLOWED_HOSTS=hosts, GMAIL_SIMULATOR_URL=SIMULATOR)
-    without = load_local(monkeypatch, HTTP_ALLOWED_HOSTS=hosts, GMAIL_SIMULATOR_URL=None)
-    assert set(allowed.HTTP_ALLOWED_HOSTS) == set(without.HTTP_ALLOWED_HOSTS) | GOOGLE
-    assert set(hosts.split(",")) - {""} <= set(without.HTTP_ALLOWED_HOSTS)
-    production: Any = load_production(monkeypatch, HTTP_ALLOWED_HOSTS=hosts)
-    for loaded in (without, production):
-        assert not GOOGLE & set(loaded.HTTP_ALLOWED_HOSTS)
+    """F12-01: la variable no abre nada; la excepción de `core.http` para Google espera a #1299."""
+    loaded = load_local(monkeypatch, HTTP_ALLOWED_HOSTS="", GMAIL_SIMULATOR_URL=SIMULATOR)
+    assert not GOOGLE & set(loaded.HTTP_ALLOWED_HOSTS)
 
 
 @pytest.mark.parametrize("variable", VARIABLES)

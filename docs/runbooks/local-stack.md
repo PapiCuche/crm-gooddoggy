@@ -248,41 +248,56 @@ La tarjeta pasa a **Con problemas**, con el motivo «La página no tiene suscrit
 
 ## 9. Correo de Google contra el simulador de Gmail (F12-01)
 
-Para desarrollar y probar el correo empresarial ([ADR-052](../adr/ADR-052-gmail-business-mailbox.md) §11, todavía `Proposed`: decisión del propietario en [#1299](https://github.com/PapiCuche/crm-gooddoggy/issues/1299)) sin Google. El servicio `gmail-sim` sirve el OAuth de Google y la Gmail API v1 falsos de `backend/tests/gmail_sim` (fuera de toda imagen), y el backend le manda **solo** las llamadas a `oauth2.googleapis.com` y `gmail.googleapis.com`, y **solo** con los settings `local`. Todavía no hay código del CRM que lo use: `apps.mail` llega con F12-03a, después de la aceptación. Todos los valores son ficticios; nunca pegues un token ni un cliente OAuth reales en este stack. No pongas `GMAIL_SIMULATOR_URL` sin el perfil `gmail-sim` (el mismo riesgo de resolución de nombres que con `meta-sim`).
+Para desarrollar el correo empresarial sin Google ([ADR-052](../adr/ADR-052-gmail-business-mailbox.md) §11, todavía `Proposed`: decisión del propietario en [#1299](https://github.com/PapiCuche/crm-gooddoggy/issues/1299)). El servicio `gmail-sim` sirve el OAuth de Google y la Gmail API v1 falsos de `backend/tests/gmail_sim` (fuera de toda imagen), con las mismas rutas que los reales.
 
-**1. Configuración.** En `infra/env/.env`:
+**Todavía nada del CRM lo usa.** La excepción de `core.http` sigue siendo solo de Graph ([ADR-041](../adr/ADR-041-local-meta-graph-simulator.md) §2). Llevar `oauth2.googleapis.com` y `gmail.googleapis.com` al simulador es F12-01c ([#1420](https://github.com/PapiCuche/crm-gooddoggy/issues/1420)), después de la decisión del propietario. Hasta entonces, el simulador se prueba a mano. Todos los valores son ficticios: nunca pegues un token ni un cliente OAuth reales.
 
-```bash
-GMAIL_SIMULATOR_URL=http://gmail-sim:8091
-```
-
-Con ella, los settings `local` añaden los dos hosts de Google a la allowlist. production, el job de migraciones y las pruebas no arrancan con la variable puesta.
-
-**2. Arranque.** Con el perfil (los dos simuladores a la vez: `COMPOSE_PROFILES=meta-sim,gmail-sim`):
+**1. Configuración y arranque.** `GMAIL_SIMULATOR_URL=http://gmail-sim:8091` en `infra/env/.env` es opcional: solo la leen los settings `local`, y hoy no cambia nada. production, migrate y test no arrancan con ella.
 
 ```bash
-COMPOSE_PROFILES=gmail-sim make up
-curl -s http://127.0.0.1:8091/_sim/state   # {"tokens": 0, "granted": []}
+COMPOSE_PROFILES=gmail-sim make up          # con Meta: COMPOSE_PROFILES=meta-sim,gmail-sim
+curl -s http://127.0.0.1:8091/_sim/state     # {"tokens": 0, "granted": []}
 ```
 
 Si el puerto 8091 está ocupado, define `GMAIL_SIM_HOST_PORT`.
 
-**3. Datos del simulador.**
+**2. Datos del simulador.**
 
 | Campo | Valor |
 |---|---|
 | Buzón | `buzon@negocio-sim.example` |
 | `client_id` | `gmail-sim-client-id-not-real` |
 | `client_secret` | `gmail-sim-client-secret-not-real` |
-| `redirect_uri` | cualquier URL http(s) de `localhost` o `127.0.0.1` |
+| `redirect_uri` | `http(s)://localhost` o `http(s)://127.0.0.1`, con puerto numérico opcional y una ruta ASCII sin `\`, `@`, espacios ni controles |
 | Alcances | `gmail.readonly` y `gmail.send` (los del borrador de ADR-052); otro es `invalid_scope` |
 
-**4. Consentimiento.** Abre en el navegador `http://127.0.0.1:8091/o/oauth2/v2/auth?client_id=gmail-sim-client-id-not-real&redirect_uri=http://localhost:8080/cb&response_type=code&state=x&scope=https://www.googleapis.com/auth/gmail.readonly%20https://www.googleapis.com/auth/gmail.send`. Los botones «Permitir todo», «Solo lectura» (concesión parcial) y «Denegar» vuelven a `redirect_uri` con `code`, `scope` y `state`, o con `error=access_denied` (la página de vuelta no existe todavía: el código se ve en la barra de direcciones). Con `include_granted_scopes=true` se suman los alcances ya concedidos (autorización incremental). El canje (`POST /token`) admite `authorization_code` y `refresh_token`; `POST /revoke` revoca toda la concesión. De la Gmail API, por ahora solo `GET /gmail/v1/users/me/profile` (exige `gmail.readonly`); el buzón, los mensajes, el historial, los adjuntos, el envío y el correo entrante nuevo llegan con F12-01b ([#1415](https://github.com/PapiCuche/crm-gooddoggy/issues/1415)). El simulador solo guarda el SHA-256 de cada token, en memoria, y no registra peticiones.
+**3. Consentimiento.** Abre en el navegador:
 
-**5. Errores de Google.** El resultado de las próximas llamadas de una ruta (`token`, `revoke`, `profile`), uno por llamada: un estado (`400`, `401`, `403`, `404`, `429`, `500`, `503`) o `invalid_grant` en `token`:
+`http://127.0.0.1:8091/o/oauth2/v2/auth?client_id=gmail-sim-client-id-not-real&redirect_uri=http://localhost:8080/cb&response_type=code&state=x&scope=https://www.googleapis.com/auth/gmail.readonly%20https://www.googleapis.com/auth/gmail.send`
+
+- Los botones «Permitir todo», «Solo lectura» (concesión parcial) y «Denegar» vuelven a `redirect_uri`, con `code`, `scope` y `state`, o con `error=access_denied`.
+- La página de vuelta no existe todavía: el código se ve en la barra de direcciones.
+- Con `include_granted_scopes=true` se suman los alcances ya concedidos (autorización incremental).
+
+**4. Tokens y perfil.**
+
+```bash
+curl -s -X POST http://127.0.0.1:8091/token -d grant_type=authorization_code -d code=<code> \
+  -d client_id=gmail-sim-client-id-not-real -d client_secret=gmail-sim-client-secret-not-real \
+  -d redirect_uri=http://localhost:8080/cb
+curl -s -H "Authorization: Bearer <access_token>" http://127.0.0.1:8091/gmail/v1/users/me/profile
+```
+
+- `/token` también admite `grant_type=refresh_token`.
+- `POST /revoke -d token=…` revoca toda la concesión.
+- De la Gmail API, por ahora solo el perfil, que exige `gmail.readonly`.
+- El buzón, los mensajes, el historial, los adjuntos, el envío y el correo entrante nuevo llegan con F12-01b ([#1415](https://github.com/PapiCuche/crm-gooddoggy/issues/1415)).
+- El simulador solo guarda el SHA-256 de cada token, en memoria, y no registra peticiones.
+
+**5. Errores de Google.** Cada llamada consume un resultado de la cola de su ruta (`token`, `revoke` o `profile`). El resultado es un estado (`400`, `401`, `403`, `404`, `429`, `500`, `503`) o `invalid_grant` en `token`. Si una ruta o un resultado no existen, no se aplica nada:
 
 ```bash
 curl -s -X POST http://127.0.0.1:8091/_sim/then -d '{"token": ["invalid_grant"], "profile": ["429"]}'
 ```
 
-El estado vive en memoria: reiniciar el servicio lo vacía y los tokens emitidos dejan de valer.
+El estado vive en memoria: al reiniciar el servicio se vacía y los tokens emitidos dejan de valer.

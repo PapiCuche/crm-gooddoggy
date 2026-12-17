@@ -19,7 +19,8 @@ def serve(host: str, port: int, simulator: Any) -> ThreadingHTTPServer:
 
         def _serve(self) -> None:
             size = self.headers.get("Content-Length") or "0"
-            if "Transfer-Encoding" in self.headers or not size.isdigit() or int(size) > BODY_MAX:
+            valid = size.isascii() and size.isdecimal() and len(size) <= 8  # nada de «²» ni «٣»
+            if "Transfer-Encoding" in self.headers or not valid or int(size) > BODY_MAX:
                 self.close_connection = True
                 return self._reply(413, {"Connection": "close"}, b"")
             body = self.rfile.read(int(size)) if int(size) else None

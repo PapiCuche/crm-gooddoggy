@@ -7,6 +7,7 @@ el SHA-256 de los tokens. `GET /_sim/state` (sin tokens) y `POST /_sim/then` con
 import hashlib
 import html
 import json
+import re
 import secrets
 import threading
 from typing import Any
@@ -26,7 +27,8 @@ ROUTES = {("POST", "/token"): "token", ("POST", "/revoke"): "revoke",
           ("GET", f"{API}/profile"): "profile"}  # fmt: skip
 OUTCOMES = {route: {str(s) for s in STATUS} for route in ROUTES.values()}
 OUTCOMES["token"] |= {"invalid_grant"}
-LOCAL_HOSTS = ("localhost", "127.0.0.1")  # adonde puede volver el consentimiento
+# Adonde puede volver el consentimiento: solo esta máquina, con un puerto numérico opcional.
+REDIRECT = re.compile(r"https?://(localhost|127\.0\.0\.1)(:[0-9]{1,5})?(/[!-?A-\[\]-~]*)?")
 
 
 def _digest(token: str) -> str:
@@ -63,14 +65,22 @@ class FakeGmail:
         self.grants = 0
 
     def then(self, route: str, *outcomes: str) -> None:
-        if route not in OUTCOMES or not set(outcomes) <= OUTCOMES[route]:
+        self.then_all({route: list(outcomes)})
+
+    def then_all(self, wanted: dict[str, list[str]]) -> None:
+        """Todas las rutas y resultados se validan antes de aplicar ninguno."""
+        if not all(r in OUTCOMES and set(o) <= OUTCOMES[r] for r, o in wanted.items()):
             raise ValueError("ruta o resultado desconocido")
-        self.script[route].extend(outcomes)
+        for route, outcomes in wanted.items():
+            self.script[route].extend(outcomes)
 
     def handle(
         self, method: str, target: str, headers: dict[str, str], body: bytes | None
     ) -> Response:
-        parts = urlsplit(target)
+        try:
+            parts = urlsplit(target)
+        except ValueError:  # p. ej., un corchete suelto
+            return _error(400, "URL no válida")
         query = parse_qs(parts.query)
         form = {**query, **parse_qs((body or b"").decode("utf-8", "replace"))}
         with self.lock:
@@ -105,11 +115,10 @@ class FakeGmail:
     def _consent(self, method: str, form: dict[str, list[str]]) -> Response:
         """La pantalla falsa: «Permitir todo», «Solo lectura» (concesión parcial) o «Denegar»."""
         redirect, state = _one(form, "redirect_uri"), _one(form, "state")
-        back = urlsplit(redirect)
         scopes = frozenset(_one(form, "scope").split())
         if _one(form, "client_id") != CLIENT_ID:
             return _html(401, "Error 401: invalid_client")
-        if back.scheme not in ("http", "https") or back.hostname not in LOCAL_HOSTS:
+        if not REDIRECT.fullmatch(redirect):  # sin `\`, `@`, espacios, controles ni no ASCII
             return _html(400, "Error 400: redirect_uri_mismatch")
         if _one(form, "response_type") != "code" or not scopes or not scopes <= SCOPES:
             return _html(400, "Error 400: invalid_scope")
@@ -174,8 +183,8 @@ class FakeGmail:
             return _json(200, {"tokens": len(self.tokens), "granted": sorted(self.granted)})
         if (method, path) == ("POST", "/_sim/then"):
             try:
-                for route, outcomes in json.loads(body or b"{}").items():
-                    self.then(route, *outcomes)
+                wanted = json.loads(body or b"{}")
+                self.then_all(wanted if isinstance(wanted, dict) else {"": []})
             except ValueError, AttributeError, TypeError:
                 return _error(400, "resultado desconocido")
             return _json(200, {r: s for r, s in self.script.items() if s})
