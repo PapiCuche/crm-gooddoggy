@@ -87,6 +87,7 @@ def test_a_reaction_without_a_phone_is_still_a_reaction(crm: SimpleNamespace, mi
     assert rows(migrator)[webhooks.key("msg", "wamid.SIMIN000003")]["ignored_reason"] == "REACTION"
 
 
+@pytest.mark.usefixtures("any_kek")  # F7-13d20: con cualquier clave, no por suerte
 def test_the_log_line_has_the_account_type_and_a_flag_never_the_user_id_text_or_name(
     crm: SimpleNamespace, caplog: pytest.LogCaptureFixture
 ) -> None:

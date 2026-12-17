@@ -32,6 +32,7 @@ FUNCTIONS = (
     "public.credentials_stale_organizations(integer, integer)",  # F7-02b, SECURITY DEFINER
     "public.ai_provider_keys_stale_organizations(integer, integer)",  # F8-03a, SECURITY DEFINER
     "public.webhook_ingress_insert(text, text, text, text, text, jsonb)",  # F7-03b
+    "public.webhook_ingress_insert_with_id(text, text, text, text, text, jsonb, uuid)",  # F7-13d20
     "public.webhook_ingress_claim(integer, integer)",  # F7-03c
     "public.webhook_ingress_claim_kinds(integer, integer, boolean)",  # F7-13j2
     "public.webhook_ingress_mark(uuid, integer, text, uuid, uuid, text)",

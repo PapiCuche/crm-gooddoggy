@@ -241,10 +241,12 @@ def test_the_two_functions_are_replaced_in_place_both_ways(migrator: DB) -> None
     with as_migrator():
         call_command("migrate", "conversations", MINE.Migration.dependencies[0][1], verbosity=0)
         old = migrator.execute(PROCS, [FUNCTIONS]).fetchall()
+        call_command("migrate", "conversations", "0097", verbosity=0)  # la `0099` vuelve a cambiar
+        mid = migrator.execute(PROCS, [FUNCTIONS]).fetchall()
         call_command("migrate", verbosity=0)
     assert migrator.execute(PROCS, [FUNCTIONS]).fetchall() == now and len(now) == 2
     ops = {op.name: op for op in MINE.Migration.operations if hasattr(op, "old")}
-    for before, after in zip(old, now, strict=True):  # mismo OID y permisos; otro cuerpo
+    for before, after in zip(old, mid, strict=True):  # mismo OID y permisos; otro cuerpo
         assert before[2].strip() == ops[after[0]].old.body.replace("%%", "%").strip()
         assert after[2].strip() == ops[after[0]].body.replace("%%", "%").strip()
         assert (before[1], before[3]) == (after[1], after[3])

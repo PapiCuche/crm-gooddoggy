@@ -34,6 +34,7 @@ MINE = import_module("apps.conversations.migrations.0094_ingress_hash_from_key_a
 PREVIOUS = import_module("apps.conversations.migrations.0092_ingress_hash_from_key")
 REHASH = import_module("apps.conversations.migrations.0095_ingress_rehash_all_kinds").REHASH
 LATEST = import_module("apps.conversations.migrations.0097_ingress_keyed_wamid")
+ARRIVAL = import_module("apps.conversations.migrations.0099_ingress_arrival_ids")  # F7-13d20
 FUNCTIONS = ["webhook_ingress_insert", "webhook_ingress_refuse"]
 PROCS = "SELECT proname, oid, prosrc, proacl::text FROM pg_proc WHERE proname = ANY(%s) ORDER BY 1"
 KINDS = {"message", "status", "echo", "history", "history_declined", "contact_sync", "account",
@@ -141,6 +142,7 @@ def test_the_previous_image_writes_get_the_key_hash_too(migrator: DB) -> None:
     assert len(hashes(migrator)) == 3 and keyless(migrator) == []
 
 
+@pytest.mark.usefixtures("old_image")  # guarda sobre el esquema anterior (F7-13d20)
 def test_the_rewrite_waits_for_an_open_writer_and_leaves_social_rows(migrator: DB) -> None:
     """Hacia atrás vuelven los cuerpos de la `0092` (mismo OID y permisos); lo guardado con ellos
     y una fila sin confirmar mientras corre la `0095` pasan al hash de su clave; un `other` de
@@ -202,7 +204,7 @@ def test_the_rewrite_waits_for_an_open_writer_and_leaves_social_rows(migrator: D
     assert migrator.execute(PROCS, [FUNCTIONS]).fetchall() == now
     assert {r[0]: r[2].strip() for r in now} == {
         op.name: op.body.replace("%%", "%").strip() for op in LATEST.Migration.operations[1:3]
-    }  # los de la última que los cambia
+    } | {"webhook_ingress_insert": ARRIVAL.WRAPPER}  # los de la última que los cambia
 
 
 def test_a_rewrite_that_times_out_leaves_the_new_bodies_and_the_previous_image_working(
