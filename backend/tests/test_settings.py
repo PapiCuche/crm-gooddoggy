@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 
+from config.env import LOCAL_ONLY
+
 GOOD_KEY = "k" * 60
 MIGRATOR_SECRET = secrets.token_hex(16)  # aleatorio por ejecución
 BASE_ENV: dict[str, str | None] = {
@@ -41,6 +43,7 @@ BASE_ENV: dict[str, str | None] = {
     "META_WEBHOOK_VERIFY_TOKEN": None,
     "MFA_ENFORCEMENT": None,
     "META_GRAPH_SIMULATOR_URL": None,
+    "GMAIL_SIMULATOR_URL": None,
     "CHANNEL_HEALTH_INTERVAL_MINUTES": None,
     "META_COEXISTENCE_ENABLED": None,
     "META_COEX_HISTORY_SYNC_ALLOWED": None,
@@ -707,6 +710,11 @@ def load_test(monkeypatch: pytest.MonkeyPatch, **env: str | None) -> Any:
     return importlib.import_module("config.settings.test")
 
 
+VARIABLES = ["META_GRAPH_SIMULATOR_URL", "GMAIL_SIMULATOR_URL"]  # ADR-041 y F12-01
+GOOGLE = {"oauth2.googleapis.com", "gmail.googleapis.com"}
+
+
+@pytest.mark.parametrize("variable", VARIABLES)
 @pytest.mark.parametrize("value", [SIMULATOR, ""])
 @pytest.mark.parametrize(
     "loader",
@@ -714,17 +722,26 @@ def load_test(monkeypatch: pytest.MonkeyPatch, **env: str | None) -> Any:
     ids=["production", "migrate", "test"],
 )
 def test_only_the_local_settings_start_with_the_graph_simulator(
-    monkeypatch: pytest.MonkeyPatch, loader: Callable[..., Any], value: str
+    monkeypatch: pytest.MonkeyPatch, loader: Callable[..., Any], value: str, variable: str
 ) -> None:
     """ADR-041: production, el job de migraciones y las pruebas no arrancan con la variable puesta,
     aunque venga vacía; sin ella, su valor es vacío (`core.http` no la usa)."""
-    with pytest.raises(ImproperlyConfigured, match="META_GRAPH_SIMULATOR_URL") as raised:
-        loader(monkeypatch, META_GRAPH_SIMULATOR_URL=value)
+    with pytest.raises(ImproperlyConfigured, match=variable) as raised:
+        loader(monkeypatch, **{variable: value})
     assert SIMULATOR not in str(raised.value)
-    assert loader(monkeypatch, META_GRAPH_SIMULATOR_URL=None).META_GRAPH_SIMULATOR_URL == ""
-    assert load_local(monkeypatch, META_GRAPH_SIMULATOR_URL=value).META_GRAPH_SIMULATOR_URL == value
+    assert getattr(loader(monkeypatch, **{variable: None}), variable) == ""
+    assert getattr(load_local(monkeypatch, **{variable: value}), variable) == value
 
 
+def test_the_gmail_simulator_adds_no_google_host_to_the_allowlist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F12-01: la variable no abre nada; la excepción de `core.http` para Google espera a #1299."""
+    loaded = load_local(monkeypatch, HTTP_ALLOWED_HOSTS="", GMAIL_SIMULATOR_URL=SIMULATOR)
+    assert not GOOGLE & set(loaded.HTTP_ALLOWED_HOSTS)
+
+
+@pytest.mark.parametrize("variable", VARIABLES)
 @pytest.mark.parametrize(
     "value",
     [
@@ -735,10 +752,10 @@ def test_only_the_local_settings_start_with_the_graph_simulator(
     ],
 )  # fmt: skip
 def test_the_local_settings_refuse_a_simulator_that_is_not_a_bare_http_origin(
-    monkeypatch: pytest.MonkeyPatch, value: str
+    monkeypatch: pytest.MonkeyPatch, value: str, variable: str
 ) -> None:
-    with pytest.raises(ImproperlyConfigured, match="META_GRAPH_SIMULATOR_URL"):
-        load_local(monkeypatch, META_GRAPH_SIMULATOR_URL=value)
+    with pytest.raises(ImproperlyConfigured, match=variable):
+        load_local(monkeypatch, **{variable: value})
 
 
 def _imports_local(path: Path, root: Path) -> bool:
@@ -790,19 +807,21 @@ def test_the_import_check_sees_every_form(tmp_path: Path, where: str, code: str)
     assert not _imports_local(path, tmp_path)
 
 
-def test_only_the_local_settings_read_the_simulator_and_nothing_imports_them() -> None:
+@pytest.mark.parametrize("variable", VARIABLES)
+def test_only_the_local_settings_read_the_simulator_and_nothing_imports_them(variable: str) -> None:
     """ADR-041: en `config/settings/` solo `base` (vacío, sin leer el entorno) y `local` nombran
     la variable; `env.simulator` solo en `local`; el código de la aplicación nunca importa
     `config.settings.local` (solo por su nombre, en `DJANGO_SETTINGS_MODULE`)."""
+    assert variable in LOCAL_ONLY
     root = Path(__file__).resolve().parents[1]
     base_lines = [
         line.strip() for line in (root / "config/settings/base.py").read_text().splitlines()
-        if "META_GRAPH_SIMULATOR_URL" in line and not line.strip().startswith("#")
+        if variable in line and not line.strip().startswith("#")
     ]  # fmt: skip
-    assert base_lines == ['META_GRAPH_SIMULATOR_URL = ""']
+    assert base_lines == [f'{variable} = ""']
     named = sorted(
         path.name for path in (root / "config/settings").glob("*.py")
-        if "META_GRAPH_SIMULATOR_URL" in path.read_text()
+        if variable in path.read_text()
     )  # fmt: skip
     assert named == ["base.py", "local.py"]
     sources = [

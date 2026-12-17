@@ -25,6 +25,8 @@ Los issues llevan la etiqueta `phase:f12` y `release:correo`. **El issue es la f
 | F12-00 | [#1298](https://github.com/PapiCuche/crm-gooddoggy/issues/1298) Publicar ADR-052 (Proposed) y esta fase | `docs/f12-gmail-business-mailbox-adr` | — |
 | F12-ACC | [#1299](https://github.com/PapiCuche/crm-gooddoggy/issues/1299) Decisión del propietario y preparación de Google Cloud/Workspace | `docs/f12-gmail-adr-acceptance` | #1298 |
 | F12-01 | [#1300](https://github.com/PapiCuche/crm-gooddoggy/issues/1300) Simulador local de Gmail y del OAuth de Google | `feature/f12-gmail-simulator` | — |
+| F12-01b | [#1415](https://github.com/PapiCuche/crm-gooddoggy/issues/1415) Simulador de Gmail, parte 2: buzón, mensajes, historial, adjuntos y envío | `feature/f12-gmail-simulator-mailbox` | #1300 |
+| F12-01c | [#1420](https://github.com/PapiCuche/crm-gooddoggy/issues/1420) Excepción de `core.http` para los hosts de Google hacia el simulador (enmienda de ADR-041) | `feature/f12-gmail-simulator-egress` | #1299, #1300 |
 | F12-02 | [#1301](https://github.com/PapiCuche/crm-gooddoggy/issues/1301) Analizador MIME puro con corpus hostil | `feature/f12-mail-mime-parser` | — |
 | F12-03a | [#1302](https://github.com/PapiCuche/crm-gooddoggy/issues/1302) Base de `apps.mail` y conectar/desconectar por OAuth (API) | `feature/f12-mail-oauth-connect` | #1299, #1300 |
 | F12-03b | [#1303](https://github.com/PapiCuche/crm-gooddoggy/issues/1303) Importación inicial acotada de Recibidos y su API de lista | `feature/f12-mail-initial-import` | #1302, #1301 |
@@ -44,6 +46,13 @@ Los issues llevan la etiqueta `phase:f12` y `release:correo`. **El issue es la f
 
 ## Hecho
 
+- **Hecho en F12-01 ([#1300](https://github.com/PapiCuche/crm-gooddoggy/issues/1300)):** primera parte del simulador local de Google en `backend/tests/gmail_sim/` (patrón de ADR-041, solo biblioteca estándar):
+  - consentimiento falso con concesión total, parcial (incremental con `include_granted_scopes`) y denegación; `redirect_uri` solo a `localhost` o `127.0.0.1`;
+  - `/token` (`authorization_code`, `refresh_token`, `invalid_grant` forzable), `/revoke` y `users/me/profile`;
+  - 429 y 5xx por ruta;
+  - solo guarda el SHA-256 de los tokens y no registra peticiones.
+
+  `GMAIL_SIMULATOR_URL` entra en `LOCAL_ONLY` (production, migrate y test no arrancan con ella). Perfil `gmail-sim` del compose de desarrollo y [local-stack.md](../runbooks/local-stack.md) §9. La excepción de `core.http` **sigue siendo solo de Graph**: llevar Google al simulador es F12-01c ([#1420](https://github.com/PapiCuche/crm-gooddoggy/issues/1420)), que necesita que el propietario amplíe ADR-041 (#1299). **Pasa a F12-01b ([#1415](https://github.com/PapiCuche/crm-gooddoggy/issues/1415))**, por el tope de 800 líneas: el buzón de fixtures sintéticas, `messages`, `history`, `attachments`, `messages.send` y el script del correo entrante. Sin `apps.mail` ni llamadas reales a Google: ADR-052 sigue `Proposed`.
 - **Hecho en F12-02 ([#1301](https://github.com/PapiCuche/crm-gooddoggy/issues/1301), PR [#1338](https://github.com/PapiCuche/crm-gooddoggy/pull/1338)):** `backend/apps/mail/mime.py`, un analizador MIME puro (solo la biblioteca estándar; sin base de datos, red, Django ni logs). `parse(raw)` nunca lanza: devuelve asunto, fecha, `Message-ID`, `In-Reply-To`, `References`, remitente y destinatarios normalizados, texto (tope 128 KiB) y HTML **sin sanear** (tope 512 KiB), metadatos de adjuntos y las marcas `auto_generated`, `truncated` y `malformed`. Topes antes del parser contra bombas de partes, anidación, líneas y cabeceras. `auth` resume SPF, DKIM y DMARC solo de la cabecera `Authentication-Results` más alta de `mx.google.com`. `safe_filename` limpia nombres de adjuntos (rutas, controles, reordenadores, nombres reservados de Windows). Pruebas con un corpus hostil en `backend/tests/test_mail_mime.py`. **No** dice si un adjunto es seguro: el clasificador se movió a F12-06 (#1307).
 - **Hecho en F12-00 ([#1298](https://github.com/PapiCuche/crm-gooddoggy/issues/1298)):** ADR-052 publicada como `Proposed`, su fila en el índice de los ADR, esta fase y la nota de numeración en el backlog.
 
