@@ -66,7 +66,8 @@ def _code(raw: bytes) -> int | None:
 def phone_number(token: str, waba_id: str, phone_number_id: str) -> dict[str, Any]:
     """El número `phone_number_id` del WABA `waba_id` según Meta, visto con `token`: `id`, el
     número visible, la calidad y el nivel de mensajería (normalizados a los conjuntos cerrados de
-    la base). `GraphRejected` si el token no sirve o el número no es de ese WABA."""
+    la base). `GraphRejected` si el token no sirve (`TokenRejected` con el `190`) o el número no
+    es de ese WABA."""
     if not settings.META_ENABLED:
         raise ChannelNotEnabled
     if not (re.fullmatch(META_ID, waba_id) and re.fullmatch(META_ID, phone_number_id)):
@@ -82,8 +83,8 @@ def phone_number(token: str, waba_id: str, phone_number_id: str) -> dict[str, An
         raise GraphUnavailable from None  # sin el mensaje: puede llevar la URL
     if status == 429 or _code(raw) in THROTTLED:  # un límite de tasa no dice nada del token
         raise GraphUnavailable
-    if status in (400, 401, 403, 404):
-        raise GraphRejected
+    if status in (400, 401, 403, 404):  # F7-13d8: el `190` es el token, como en `_ask`
+        raise TokenRejected if _code(raw) == 190 else GraphRejected
     if status != 200 or len(raw) > BODY_MAX:
         raise GraphUnavailable
     try:
