@@ -196,7 +196,7 @@ def test_a_stale_claim_taken_over_by_another_pass_is_marked_and_counted_once(
 ) -> None:
     made = received(inbox, migrator, blobs, inbox.a, inbox.convs["ana"], 400)
     monkeypatch.setattr(retention, "RETRY_SECONDS", 0)  # el reclamo de la primera ya vence
-    real, inner = blobs.delete, []
+    real, inner = blobs.delete, list[Any]()
 
     def slow(key: str) -> None:  # mientras la primera borra, otra pasada la adelanta entera
         if not inner:
