@@ -27,8 +27,10 @@ from apps.files.models import File
 
 # El archivo de un adjunto `DONE` que se puede servir: el suyo (`message-media`), con el antivirus
 # en `CLEAN` (D-F7-04; F7-15: ni `PENDING`, ni `INFECTED`, ni `ERROR`) y un tipo del mapa canónico
-# (el de los magic bytes).
-SERVABLE = Q(purpose="message-media", scan_status="CLEAN", mime_type__in=EXTENSIONS)
+# (el de los magic bytes). MEDIA-10: ni uno reclamado por la purga (`retention`).
+SERVABLE = Q(purpose="message-media", scan_status="CLEAN", mime_type__in=EXTENSIONS,
+             purge_started_at__isnull=True)  # fmt: skip
+PURGED = "PURGED"  # MEDIA-10: el archivo se eliminó (o se está eliminando) por antigüedad
 # MEDIA-03: los motivos de un `FAILED` que la lista enseña (los del archivo); los del canal, no.
 FILE_FAILURES = ("TOO_LARGE", "TYPE_NOT_ALLOWED", "TYPE_MISMATCH", "ENCRYPTED")
 # El adjunto que se puede servir: `DONE` y de un mensaje **entrante** o enviado desde la app del
@@ -41,7 +43,8 @@ SERVED = Q(download_status="DONE", message__revoked_at__isnull=True) & (
 # nunca un blob entrante ni de otro propósito), con el antivirus en `CLEAN` y un tipo que se envía
 # (`outbound_media.TYPES`: JPEG, PNG o PDF). `SERVED` y `SERVABLE` (lo entrante) no cambian.
 SENT_FILE = Q(purpose=outbound_media.PURPOSE)
-SENDABLE = SENT_FILE & Q(scan_status="CLEAN", mime_type__in=list(outbound_media.TYPES))
+SENDABLE = SENT_FILE & Q(scan_status="CLEAN", mime_type__in=list(outbound_media.TYPES),
+                        purge_started_at__isnull=True)  # fmt: skip
 # El mensaje: saliente desde el CRM (un eco del teléfono lleva su adjunto, `SERVED`), de un medio,
 # con su archivo y no eliminado.
 SENT = Q(direction="OUTBOUND", origin="CRM", message_type__in=OUTBOUND_MEDIA,
@@ -76,15 +79,16 @@ def attachments(message_ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
     rows = list(found_rows.annotate(served=SERVED))
     done = [row.file_id for row in rows if row.download_status == "DONE"]
     mine = File.objects.filter(pk__in=done, purpose="message-media")
-    shown = mine.annotate(ok=Q(SERVABLE)).values(
-        "id", "mime_type", "size_bytes", "scan_status", "ok"
+    shown = mine.annotate(ok=Q(SERVABLE), gone=Q(purge_started_at__isnull=False)).values(
+        "id", "mime_type", "size_bytes", "scan_status", "ok", "gone"
     )
     files = {f["id"]: f for f in shown}
     found = {}
     for row in rows:
         file = files.get(row.file_id) or {}
         found[row.message_id] = {
-            "id": row.pk, "kind": row.kind, "status": row.download_status,
+            "id": row.pk, "kind": row.kind,
+            "status": PURGED if file.get("gone") else row.download_status,
             "mime_type": file.get("mime_type"), "size_bytes": file.get("size_bytes"),
             "scan_status": file.get("scan_status"),
             "available": bool(row.served and file.get("ok")),
@@ -118,7 +122,8 @@ def sent(page: list[Message]) -> dict[UUID, dict[str, Any]]:
         if file is None:  # de otro propósito: ni se describe
             continue
         found[message.pk] = {
-            "id": message.pk, "kind": message.message_type, "status": "DONE",
+            "id": message.pk, "kind": message.message_type,
+            "status": PURGED if file.purge_started_at else "DONE",
             "mime_type": file.mime_type, "size_bytes": file.size_bytes,
             "scan_status": file.scan_status, "failure_code": None,
             "available": file.ok and outbound_media.TYPES[file.mime_type] == message.message_type,

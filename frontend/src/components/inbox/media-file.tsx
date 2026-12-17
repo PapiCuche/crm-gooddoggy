@@ -1,7 +1,15 @@
 "use client";
 
 import { useMutation } from "@tanstack/react-query";
-import { Download, Hourglass, ShieldAlert, ShieldEllipsis, TriangleAlert, X } from "lucide-react";
+import {
+  Download,
+  FileX,
+  Hourglass,
+  ShieldAlert,
+  ShieldEllipsis,
+  TriangleAlert,
+  X,
+} from "lucide-react";
 import { useFormatter, useTranslations } from "next-intl";
 import {
   type ReactNode,
@@ -46,6 +54,8 @@ const STATES: Record<string, { icon: ReactNode; text: string }> = {
   DONE: { icon: <ShieldEllipsis aria-hidden />, text: "waiting" },
   FAILED: { icon: <TriangleAlert aria-hidden />, text: "failed" },
   EXPIRED: { icon: <TriangleAlert aria-hidden />, text: "expired" },
+  // MEDIA-10: eliminado por antigüedad (ADR-054 §8); nunca se pide la URL ni se ofrece descargar.
+  PURGED: { icon: <FileX aria-hidden />, text: "purged" },
 };
 const UNKNOWN = { icon: <TriangleAlert aria-hidden />, text: "unknown" };
 // F7-15: el veredicto del antivirus de un archivo DONE que no se ofrece (PENDING sigue en `waiting`).

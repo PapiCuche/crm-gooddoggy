@@ -15,13 +15,14 @@ export interface MessageAttachment {
   id: string;
   kind: MessageAttachmentKindEnum;
   /**
-   * `PENDING` y `DOWNLOADING`: aún se baja; `FAILED` y `EXPIRED`: no se pudo.
+   * `PENDING` y `DOWNLOADING`: aún se baja; `FAILED` y `EXPIRED`: no se pudo; `PURGED`: eliminado por antigüedad (MEDIA-10), nunca se sirve.
    *
    * * `PENDING` - PENDING
    * * `DOWNLOADING` - DOWNLOADING
    * * `DONE` - DONE
    * * `FAILED` - FAILED
    * * `EXPIRED` - EXPIRED
+   * * `PURGED` - PURGED
    */
   status: MessageAttachmentStatusEnum;
   /**
