@@ -201,6 +201,9 @@ if MEDIA_PURGE_MODE not in ("off", "dry_run", "on"):
     raise ImproperlyConfigured("MEDIA_PURGE_MODE debe ser off, dry_run u on")
 if not MEDIA_RETENTION_FLOOR <= MEDIA_RETENTION_DAYS <= 36500:
     raise ImproperlyConfigured(f"MEDIA_RETENTION_DAYS debe ser de {MEDIA_RETENTION_FLOOR} a 36500")
+# MEDIA-09: el video MP4 recibido se sirve en línea (`<video>`) solo con esto. Apagado: `<video>` no
+# tiene `referrerpolicy` y C4 de ADR-054 lo exige; encenderlo es una decisión del propietario.
+MEDIA_INLINE_VIDEO = env.boolean("MEDIA_INLINE_VIDEO", False)
 MEDIA_PER_ORG = 2  # F7-09a1b: descargas de medios a la vez por organización (a confirmar)
 # F7-15 (ADR-008): `host:puerto` de `clamd` (ClamAV). Vacío: nada recibe veredicto, ningún medio
 # entrante se abre (tras los reintentos queda `ERROR`) y ningún envío de un archivo se guarda

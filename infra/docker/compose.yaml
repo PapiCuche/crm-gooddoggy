@@ -46,6 +46,8 @@ x-runtime: &runtime
     AI_ENABLED: ${AI_ENABLED:-false}
     # MEDIA-10 (ADR-054 §8): la purga de medios por antigüedad, apagada por omisión (`dry_run`, `on`).
     MEDIA_PURGE_MODE: ${MEDIA_PURGE_MODE:-off}
+    # MEDIA-09: el video MP4 recibido en línea, apagado por omisión (C4 de ADR-054; solo en local).
+    MEDIA_INLINE_VIDEO: ${MEDIA_INLINE_VIDEO:-false}
     # Canal de WhatsApp (ADR-029, Proposed): apagado por omisión; apagado no exige nada.
     META_ENABLED: ${META_ENABLED:-false}
     META_APP_SECRETS: ${META_APP_SECRETS:-}
