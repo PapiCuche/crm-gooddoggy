@@ -783,6 +783,7 @@ def test_a_resolved_conversation_past_the_reopen_limit_is_closed_by_an_old_event
     assert [c.status for c in snap(crm.a).conversations] == ["CLOSED", "PENDING"]
 
 
+@pytest.mark.usefixtures("any_kek")  # F7-13d20: con cualquier clave, no por suerte
 def test_past_the_new_contacts_per_minute_cap_the_message_waits_and_is_never_lost(
     crm: SimpleNamespace, migrator: DB, settings: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -823,6 +824,7 @@ def test_past_the_new_contacts_per_minute_cap_the_message_waits_and_is_never_los
     assert "12345" not in logged and not any(s in logged for s in senders)
 
 
+@pytest.mark.usefixtures("any_kek")  # F7-13d20: con cualquier clave, no por suerte
 def test_a_sustained_spike_never_kills_a_rate_limited_item(
     crm: SimpleNamespace, migrator: DB, settings: Any
 ) -> None:

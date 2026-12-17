@@ -262,6 +262,7 @@ def _bodies(org: Any) -> list[str]:
 
 
 @pytest.mark.usefixtures("tenant_db", "no_realtime_broker")
+@pytest.mark.usefixtures("any_kek")  # F7-13d20: con cualquier clave, no por suerte
 def test_whatsapp_stores_the_message_without_the_hidden_part_and_never_rejects_it(
     crm: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
