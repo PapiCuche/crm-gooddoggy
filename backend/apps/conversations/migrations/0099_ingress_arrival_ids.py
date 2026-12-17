@@ -10,7 +10,8 @@ sigue en orden de clave. El reclamo (`next_attempt_at, id`) no cambia.
   variante de RFC 9562: `uuid_extract_version` da `NULL` con otra variante) o cuya hora esté a más
   de 5 minutos de `clock_timestamp()` lanza `22000`, que la aplicación no registra como rechazo
   (`REFUSABLE`): es un fallo de la aplicación, la ruta responde 503 y Meta reintenta. Un reloj
-  desviado no adelanta ni retrasa una entrega frente a los ids que da la base.
+  de la aplicación desviado mueve sus ids frente a los que da la base como mucho 5 minutos; más
+  allá, la entrega se rechaza y se reintenta.
 - `webhook_ingress_insert` (la imagen anterior y `ingress.insert`) pasa a llamar a la nueva con
   `uuidv7()`: mismo OID, mismos argumentos y mismo resultado. Queda un solo cuerpo que cambiar
   (#1370 y #1394 parten de este). Hacia atrás vuelve el cuerpo de la `0097` y se quita la nueva.

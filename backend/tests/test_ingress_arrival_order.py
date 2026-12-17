@@ -146,6 +146,7 @@ def test_the_new_contacts_cap_holds_back_the_last_senders_under_any_key(
     settings.INBOUND_NEW_CONTACTS_PER_MINUTE = 2
     wamids = [f"wamid.SIMCAP{n:06d}" for n in range(5)]
     keys = against_arrival([webhooks.key("msg", w) for w in wamids])
+    assert set(sorted(keys)[:2]) != set(keys[:2]), "con esta clave el tope pasaría por suerte"
     deliver(*[webhooks.text_message("Hola", wamid=w, sender=f"5190000040{n}")
               for n, w in enumerate(wamids)])  # fmt: skip
     assert ingress.process() == {"PROCESSED": 2, "FAILED": 3}
