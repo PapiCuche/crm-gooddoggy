@@ -4,11 +4,13 @@ que no es la restricción esperada se relanza tal cual. Con PostgreSQL real y `c
 falta la base; los errores falsos fijan la clasificación de cada módulo sin depender del texto."""
 
 import ast
+import json
 import re
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -20,6 +22,7 @@ from apps.contacts import commands as contacts
 from apps.contacts import tags
 from apps.conversations import commands as conversations
 from apps.conversations import quick_replies
+from apps.conversations.models import Conversation
 from apps.deals import commands as deals
 from apps.deals import opportunities
 from apps.inventory import warehouses
@@ -154,6 +157,27 @@ def test_an_inline_site_answers_its_constraint_and_reraises_another(
             assert caught.value is error
 
 
+def test_opening_a_conversation_reads_the_open_index_by_its_name(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """El choque con `conversations_open_uq` va a buscar la conversación que abrió otra petición
+    (aquí no hay ninguna: `DoesNotExist` lo delata); cualquier otro error se relanza."""
+    name, wanted = "conversations_open_uq", {"contact_id": world.contact_a.pk}
+    wanted["channel_account_id"] = world.account_a.pk
+    for error in (fake(name), lying(name), fake(None, name)):
+
+        def refused(*args: Any, error: IntegrityError = error, **kwargs: Any) -> None:
+            raise error
+
+        monkeypatch.setattr(conversations, "allocate", refused)
+        with tenant_scope(ctx(world.a)) as tenant, pytest.raises(Exception) as caught:
+            conversations.open_conversation(tenant, **wanted)
+        if error.__cause__.diag.constraint_name == name:  # type: ignore[union-attr]
+            assert type(caught.value) is Conversation.DoesNotExist
+        else:
+            assert caught.value is error
+
+
 def inbound(world: SimpleNamespace, body: str, external: str = "wamid.SIMIN000001") -> Any:
     with tenant_scope(ctx(world.a)) as tenant:
         return conversations.record_inbound(
@@ -177,8 +201,13 @@ def test_record_inbound_reraises_a_constraint_whose_name_contains_the_index(
         assert violated(caught.value) == PROBE
         assert "messages_external_uq" in str(caught.value)  # el texto engañaba a la comprobación
         assert PROBE_BODY not in str(caught.value)  # `crm_app`: sin la fila
-        with pytest.raises(psycopg.errors.CheckViolation) as owner:
-            migrator.execute("UPDATE messages SET body = %s WHERE id = %s", [PROBE_BODY, stored.pk])
+        copy = {"id": str(uuid4()), "body": PROBE_BODY, "external_message_id": None}
+        with pytest.raises(psycopg.errors.CheckViolation) as owner:  # una copia, otra vez el CHECK
+            migrator.execute(
+                "INSERT INTO messages SELECT (jsonb_populate_record(NULL::messages, "
+                "to_jsonb(m) || %s::jsonb)).* FROM messages m WHERE id = %s",
+                [json.dumps(copy), stored.pk],
+            )
         assert PROBE_BODY in str(owner.value)  # `crm_migrator`: la fila entera en el `DETAIL`
     finally:
         migrator.execute(f"ALTER TABLE messages DROP CONSTRAINT {PROBE}")
@@ -186,19 +215,14 @@ def test_record_inbound_reraises_a_constraint_whose_name_contains_the_index(
     assert (again.pk, created) == (stored.pk, False)
 
 
-def classified_modules() -> list[Path]:
-    return [
-        path for path in sorted(APPS.rglob("*.py"))
-        if "migrations" not in path.parts and "tests" not in path.parts
-        and re.search(r"\bviolated\b|constraint_name", path.read_text())
-    ]  # fmt: skip
-
-
 def named_constraints() -> dict[str, list[str]]:
-    """Cada literal con forma de restricción de los módulos que clasifican `IntegrityError`: las
-    comparaciones, los conjuntos, las claves de los mapas y los argumentos de sus ayudantes."""
+    """Cada literal con forma de restricción de `backend/apps/` (sin migraciones): las
+    comparaciones, los conjuntos, las claves de los mapas, los argumentos de los ayudantes y las
+    constantes que importan de otro módulo (`pricing.models.OVERLAP`)."""
     found: dict[str, list[str]] = {}
-    for path in classified_modules():
+    for path in sorted(APPS.rglob("*.py")):
+        if "migrations" in path.parts:
+            continue
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if NAME.fullmatch(node.value):
