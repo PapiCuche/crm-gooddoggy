@@ -477,6 +477,11 @@ META_GRAPH_HOST = "graph.facebook.com"
 # ADR-041: el origen del simulador local de Graph (`http://meta-sim:8090`). Vacío en todo
 # despliegue: solo `local` lo lee del entorno; production, migrate y test no arrancan con ella.
 META_GRAPH_SIMULATOR_URL = ""
+# F12-01 (ADR-052 §11, Proposed, #1299): los hosts de Google del correo (fuera de la allowlist salvo
+# en `local` con el simulador) y el origen del simulador (`http://gmail-sim:8091`), como Graph.
+GOOGLE_OAUTH_HOST = "oauth2.googleapis.com"
+GMAIL_API_HOST = "gmail.googleapis.com"
+GMAIL_SIMULATOR_URL = ""
 # F7b-05a (ADR-035 §7, D-F7b-08): Meta aprobó la función Human Agent en la app. Solo entonces una
 # persona responde por Instagram o Messenger con la ventana de 24 h cerrada, hasta 168 h después.
 # Apagado por omisión: el propietario lo enciende **después** de la aprobación, nunca antes.

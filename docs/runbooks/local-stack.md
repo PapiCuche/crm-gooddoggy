@@ -245,3 +245,44 @@ curl -s -X DELETE -H "Authorization: Bearer $SIM_TOKEN" \
 La tarjeta pasa a **Con problemas**, con el motivo «La página no tiene suscrita la app del CRM…» y ese paso del checklist en rojo. Para recuperarla, vuelve a conectar otra cuenta de la misma página (suscribe la app) o, en el simulador, `POST` a la misma ruta con `?subscribed_fields=messages`; en la siguiente comprobación vuelve a **Conectada**.
 
 **Límites.** Los medios entrantes no se descargan: la descarga sigue con la política normal, y el simulador no conoce ningún medio (la consulta falla). Si un día devolviera una URL, el backend intentaría bajarla del `lookaside.fbsbx.com` **real** con el token ficticio, y Meta lo rechazaría; ninguna otra llamada sale a Meta. El simulador guarda todo en memoria: reiniciarlo lo vacía, y las cuentas ya conectadas siguen funcionando porque siempre acepta los mismos ids y el mismo token.
+
+## 9. Correo de Google contra el simulador de Gmail (F12-01)
+
+Para desarrollar y probar el correo empresarial ([ADR-052](../adr/ADR-052-gmail-business-mailbox.md) §11, todavía `Proposed`: decisión del propietario en [#1299](https://github.com/PapiCuche/crm-gooddoggy/issues/1299)) sin Google. El servicio `gmail-sim` sirve el OAuth de Google y la Gmail API v1 falsos de `backend/tests/gmail_sim` (fuera de toda imagen), y el backend le manda **solo** las llamadas a `oauth2.googleapis.com` y `gmail.googleapis.com`, y **solo** con los settings `local`. Todavía no hay código del CRM que lo use: `apps.mail` llega con F12-03a, después de la aceptación. Todos los valores son ficticios; nunca pegues un token ni un cliente OAuth reales en este stack. No pongas `GMAIL_SIMULATOR_URL` sin el perfil `gmail-sim` (el mismo riesgo de resolución de nombres que con `meta-sim`).
+
+**1. Configuración.** En `infra/env/.env`:
+
+```bash
+GMAIL_SIMULATOR_URL=http://gmail-sim:8091
+```
+
+Con ella, los settings `local` añaden los dos hosts de Google a la allowlist. production, el job de migraciones y las pruebas no arrancan con la variable puesta.
+
+**2. Arranque.** Con el perfil (los dos simuladores a la vez: `COMPOSE_PROFILES=meta-sim,gmail-sim`):
+
+```bash
+COMPOSE_PROFILES=gmail-sim make up
+curl -s http://127.0.0.1:8091/_sim/state   # {"tokens": 0, "granted": []}
+```
+
+Si el puerto 8091 está ocupado, define `GMAIL_SIM_HOST_PORT`.
+
+**3. Datos del simulador.**
+
+| Campo | Valor |
+|---|---|
+| Buzón | `buzon@negocio-sim.example` |
+| `client_id` | `gmail-sim-client-id-not-real` |
+| `client_secret` | `gmail-sim-client-secret-not-real` |
+| `redirect_uri` | cualquier URL http(s) de `localhost` o `127.0.0.1` |
+| Alcances | `gmail.readonly` y `gmail.send` (los del borrador de ADR-052); otro es `invalid_scope` |
+
+**4. Consentimiento.** Abre en el navegador `http://127.0.0.1:8091/o/oauth2/v2/auth?client_id=gmail-sim-client-id-not-real&redirect_uri=http://localhost:8080/cb&response_type=code&state=x&scope=https://www.googleapis.com/auth/gmail.readonly%20https://www.googleapis.com/auth/gmail.send`. Los botones «Permitir todo», «Solo lectura» (concesión parcial) y «Denegar» vuelven a `redirect_uri` con `code`, `scope` y `state`, o con `error=access_denied` (la página de vuelta no existe todavía: el código se ve en la barra de direcciones). Con `include_granted_scopes=true` se suman los alcances ya concedidos (autorización incremental). El canje (`POST /token`) admite `authorization_code` y `refresh_token`; `POST /revoke` revoca toda la concesión. De la Gmail API, por ahora solo `GET /gmail/v1/users/me/profile` (exige `gmail.readonly`); el buzón, los mensajes, el historial, los adjuntos, el envío y el correo entrante nuevo llegan con F12-01b ([#1415](https://github.com/PapiCuche/crm-gooddoggy/issues/1415)). El simulador solo guarda el SHA-256 de cada token, en memoria, y no registra peticiones.
+
+**5. Errores de Google.** El resultado de las próximas llamadas de una ruta (`token`, `revoke`, `profile`), uno por llamada: un estado (`400`, `401`, `403`, `404`, `429`, `500`, `503`) o `invalid_grant` en `token`:
+
+```bash
+curl -s -X POST http://127.0.0.1:8091/_sim/then -d '{"token": ["invalid_grant"], "profile": ["429"]}'
+```
+
+El estado vive en memoria: reiniciar el servicio lo vacía y los tokens emitidos dejan de valer.
