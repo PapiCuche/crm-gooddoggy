@@ -233,7 +233,12 @@ def _event(ctx: TenantContext, quote: Quote, name: str, **ids: UUID) -> None:
 
 def _reference(error: IntegrityError) -> Exception:
     """La restricción que la base violó, por su nombre (no por el texto): una referencia que no
-    sirve es `BadReference`; cualquier otra, `QuoteRefused`, sin detalle (nunca un error crudo)."""
+    sirve es `BadReference`; cualquier otra, `QuoteRefused`, sin detalle (nunca un error crudo).
+
+    F7-13d21: es el único clasificador que no relanza lo que no reconoce, a propósito. Las tablas
+    de la cotización tienen decenas de reglas en la base (CHECK y disparadores con su nombre) que
+    los comandos no repiten; cualquiera de ellas es un «no» de negocio (409 sin detalle), y su
+    nombre queda en el registro del servidor. Nunca lee el texto del error."""
     name = getattr(getattr(error.__cause__, "diag", None), "constraint_name", None)
     if name in _REFERENCES:
         return BadReference(_REFERENCES[name])

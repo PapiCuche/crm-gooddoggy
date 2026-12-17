@@ -32,6 +32,13 @@ from core.tenancy.context import ActorType, TenantContext
 from core.tenancy.scope import require_scope
 
 CLOCK = Func(function="clock_timestamp", output_field=DateTimeField())  # el instante real
+# Las demás restricciones de `variant_costs`: la base rechazó la fila del costo. Lo que no es de la
+# fila (la auditoría, el disparador `[INM]`, sin nombre) es un fallo y se relanza (F7-13d21).
+REJECTED = frozenset({
+    "variant_costs_amount_ck", "variant_costs_validity_ck", "variant_costs_source_ck",
+    "variant_costs_currency_ck", "variant_costs_organization_fk", "variant_costs_variant_fk",
+    "variant_costs_created_by_fk",
+})  # fmt: skip
 
 
 class CostUnchanged(Exception):
@@ -75,7 +82,8 @@ def set_cost(
 ) -> VariantCost:
     """Fija el costo desde ahora (IGV incluido, origen MANUAL) y lo audita (`cost.changed`).
     `ValueError` por el importe, la moneda o el motivo, `ProductVariant.DoesNotExist` (borrada),
-    `CostUnchanged`, `CostTooSoon`, `CostConflict` o `CostRejected`, siempre sin escribir nada."""
+    `CostUnchanged`, `CostTooSoon`, `CostConflict` o `CostRejected` (un CHECK o una FK de la fila,
+    `REJECTED`), siempre sin escribir nada. Otro `IntegrityError` se relanza tal cual."""
     alias, value, why = require_scope(ctx), parse_amount(amount), change_reason(reason)
     money = check_currency(currency)
     if value <= 0:
@@ -126,9 +134,11 @@ def set_cost(
                 },
             )
     except IntegrityError as error:
-        if violated(error) == COST_OVERLAP:
+        if (name := violated(error)) == COST_OVERLAP:
             raise CostConflict from None
-        raise CostRejected from None  # el mensaje de un CHECK trae la fila entera
+        if name not in REJECTED:
+            raise
+        raise CostRejected from None  # sin el mensaje: el de `crm_migrator` traería la fila
     return cost
 
 

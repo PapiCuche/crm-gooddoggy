@@ -14,12 +14,16 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 
 from apps.organizations.models import Organization, OrganizationMembership
+from core.db.constraints import violated
 from core.tenancy.context import ActorType, TenantContext
 from core.tenancy.scope import require_scope
 
 # Minúsculas, dígitos y guiones; empieza y acaba en alfanumérico. La URL lo usa tal cual.
 SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 NAME_MAX = Organization._meta.get_field("name").max_length or 0
+# Lo que dice que la organización ya existe: su slug (el `UNIQUE` de la `0001`, con el nombre que le
+# dio PostgreSQL) o su id, que no se adopta nunca (`test_bootstrap`). Lo demás se relanza.
+TAKEN = frozenset({"organizations_slug_key", "organizations_pkey"})
 
 
 class SlugTaken(Exception):
@@ -53,6 +57,8 @@ def create_organization(
         with transaction.atomic(using=alias):  # savepoint: el scope sigue utilizable si falla
             organization.save(using=alias, force_insert=True)
     except IntegrityError as error:
+        if violated(error) not in TAKEN:
+            raise
         raise SlugTaken(slug) from error
     membership: OrganizationMembership = OrganizationMembership.objects.using(alias).create(
         user_id=owner_user_id, status=OrganizationMembership.Status.ACTIVE
