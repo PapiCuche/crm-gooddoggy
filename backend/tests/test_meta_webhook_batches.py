@@ -4,6 +4,7 @@ hasta 7 días. Hasta `MAX_ITEMS` (5000) ítems y 3 MiB se guardan enteros; más 
 nada; un ítem que la base rechaza queda registrado como `DEAD` (sin payload) y el resto se guarda.
 PostgreSQL real con `crm_app` y el simulador de Meta."""
 
+import base64
 import hashlib
 import logging
 import threading
@@ -12,6 +13,7 @@ from collections.abc import Iterator, Sequence
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import quote
 
 import psycopg
 import pytest
@@ -22,7 +24,7 @@ from psycopg.errors import NumericValueOutOfRange
 from psycopg.types.json import Jsonb
 
 from apps.conversations import ingress, meta_webhook
-from tests.meta_sim import webhooks
+from tests.meta_sim import coexistence, webhooks
 from tests.meta_sim.webhooks import PHONE_NUMBER_ID, WABA_ID
 from tests.test_meta_webhook import channel, post
 from tests.test_pipelines_tables import as_migrator
@@ -93,6 +95,38 @@ def test_a_batch_up_to_the_cap_is_stored_whole_and_a_repeat_adds_nothing(
     assert post(delivery).status_code == 200 and count(migrator) == n
     assert time.monotonic() - start < 15
     assert post(delivery).status_code == 200 and count(migrator) == n  # Meta repite
+
+
+def keyed(n: int) -> bytes:
+    """F7-13d14 (#1398): `n` mensajes, `n` estados y `n // 2` ecos con `wamid` sintéticos de la
+    forma de Meta (`wamid.` + base64, con `+`, `/` y `=`): cada uno pasa por el HMAC del `wamid` y
+    por la comprobación de la clave anterior de la `0097`, que rehace `quote` byte a byte."""
+
+    def wamid(tag: bytes, k: int) -> str:
+        record = b"\x15SIM" + tag + k.to_bytes(4) * 9 + b"\xfb\xff"
+        return "wamid." + base64.b64encode(record).decode()
+
+    people = [{"user_id": webhooks.BSUID, "wa_id": webhooks.CUSTOMER}]
+    echoes = [coexistence.echo(wamid=wamid(b"E", k)) for k in range(n // 2)]
+    return body([
+        change([webhooks.text_message("Hola", wamid=wamid(b"M", k)) for k in range(n)],
+               [webhooks.status(wamid(b"S", k), "delivered") for k in range(n)]),
+        {"field": "smb_message_echoes",
+         "value": coexistence.numbered(contacts=people, message_echoes=echoes)},
+    ])  # fmt: skip
+
+
+def test_a_full_batch_of_keyed_messages_statuses_and_echoes_is_stored_once(migrator: DB) -> None:
+    delivery = webhooks.deliver(keyed(MAX * 2 // 5))
+    items = meta_webhook.parse(delivery.body).items
+    assert len(items) == MAX and len(delivery.body) <= meta_webhook.BODY_MAX
+    assert {i.kind for i in items} == {"message", "status", "echo"}
+    assert all("%2F" in quote(i.payload["id"], safe="") for i in items)  # todos con `%XX`
+    start = time.monotonic()
+    assert post(delivery).status_code == 200 and count(migrator) == MAX
+    assert post(delivery).status_code == 200 and count(migrator) == MAX  # Meta repite
+    # Solo un techo de humo: los números medidos (unos 1 s por envío) van en phase-7.md (F7-13d14).
+    assert time.monotonic() - start < 120
 
 
 @pytest.mark.parametrize("shape", SHAPES)
