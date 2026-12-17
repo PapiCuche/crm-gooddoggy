@@ -16,6 +16,7 @@ from apps.audit.services import Entity, record
 from apps.catalog.events import variants_retiring
 from apps.catalog.models import Brand, Category, Product, ProductVariant
 from apps.catalog.slugs import clean_slug, slug_from
+from core.db.constraints import violated
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
 from core.text import line, shows_all
@@ -106,10 +107,10 @@ def _reference(model: Any, alias: str, pk: UUID | None, field: str) -> Any:
 
 
 def _taken(error: IntegrityError, slug: str, code: str) -> Exception:
-    text = str(error)
-    if SLUG_TAKEN in text:
+    name = violated(error)
+    if name == SLUG_TAKEN:
         return ProductSlugTaken(slug)
-    if SKU_TAKEN in text:
+    if name == SKU_TAKEN:
         return SkuTaken(code)
     raise error
 
