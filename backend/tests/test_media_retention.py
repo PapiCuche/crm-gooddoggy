@@ -21,6 +21,7 @@ from apps.conversations import retention, scan, tasks
 from config.settings import base
 from core import storage
 from core.storage.memory import InMemoryStorage
+from core.tenancy.scope import tenant_scope
 from tests.logs import log_text
 from tests.test_automations_foundation import as_app, refused
 from tests.test_conversations_api import BASE, crm, inbox, real_stack
@@ -61,9 +62,10 @@ def received(inbox: Any, migrator: DB, store: InMemoryStorage, org: UUID, convo:
 
 
 def shipped(inbox: Any, migrator: DB, store: InMemoryStorage, convo: UUID, days: int,
-            **kw: Any) -> SimpleNamespace:  # fmt: skip
+            message_days: int | None = None, **kw: Any) -> SimpleNamespace:  # fmt: skip
     made = sent(migrator, store, inbox, convo, **kw)
-    age(migrator, days, made.file, made.pk)
+    age(migrator, message_days or days, made.file, made.pk)
+    age(migrator, days, made.file)
     return made
 
 
@@ -95,8 +97,11 @@ def test_off_by_default_never_queries_and_a_period_under_the_floor_is_refused(
     for mode, days in (("off", 365), ("OFF", 365), ("on", 364), ("dry_run", 30)):
         settings.MEDIA_PURGE_MODE, settings.MEDIA_RETENTION_DAYS = mode, days
         with CaptureQueriesContext(connection) as queries:
-            assert set(tasks.purge_media().values()) == {0}
+            assert set(retention.purge().values()) == {0}
         assert len(queries) == 0
+        with CaptureQueriesContext(connection) as queries:  # la tarea: solo su chequeo de contexto
+            assert set(tasks.purge_media().values()) == {0}
+        assert [q["sql"] for q in queries if "current_setting" not in q["sql"]] == []
     assert "media.purge_refused" in log_text(caplog)
     for days in (0, 364):  # y la función misma, antes de consultar nada
         with pytest.raises(ValueError, match="365"):
@@ -118,19 +123,21 @@ def test_only_expired_media_of_both_purposes_in_the_scope_organization_is_purged
         "queued": shipped(inbox, migrator, blobs, convo, 400, delivery_status="QUEUED").file,
         "sending": shipped(inbox, migrator, blobs, convo, 400, delivery_status="SENDING").file,
         "other org": received(inbox, migrator, blobs, inbox.b, other, 400).file,
+        "new sent message": shipped(inbox, migrator, blobs, convo, 400, message_days=10).file,
     }
-    quote = uuid4()  # otro propósito, viejo y sin mensaje
-    migrator.execute(FILE, [quote, inbox.a, storage.tenant_key(inbox.a, "quote-pdf", quote),
-                            "application/pdf", "0" * 64, "quote-pdf", "CLEAN"])  # fmt: skip
-    age(migrator, 900, quote)
-    kept["quote"] = quote
+    for purpose, days in (("quote-pdf", 900), ("message-media", 364)):  # sin mensaje
+        orphan = uuid4()
+        migrator.execute(FILE, [orphan, inbox.a, storage.tenant_key(inbox.a, purpose, orphan),
+                                "application/pdf", "0" * 64, purpose, "CLEAN"])  # fmt: skip
+        age(migrator, days, orphan)
+        kept[purpose] = orphan
     assert retention.purge_batch(ctx(inbox.a), 365) == (2, 2, 0)
     assert retention.purge_batch(ctx(inbox.a), 365) == (0, 0, 0)  # nada más: idempotente
     found = marks(migrator)
     assert found[gone_in.file] == found[gone_out.file] == (True, True)
     assert {found[pk] for pk in kept.values()} == {(False, False)}
     assert not blobs.head(gone_in.key) and not blobs.head(gone_out.key)
-    assert len(blobs.objects) == 5  # los de `kept` con blob (el de la cotización no tenía)
+    assert len(blobs.objects) == 6  # los de `kept` con blob (los huérfanos no tenían)
     rows = audits(migrator)
     assert rows == [(inbox.a, "SYSTEM", "file", None, {}, {
         "count": 2, "purposes": {"message-media": 1, "message-media-out": 1},
@@ -161,15 +168,19 @@ def test_a_failed_delete_stays_claimed_never_served_and_is_retried_later(
 ) -> None:  # fmt: skip
     convo = inbox.convs["ana"]
     made = received(inbox, migrator, blobs, inbox.a, convo, 400)
+    fine = received(inbox, migrator, blobs, inbox.a, convo, 400)
     real = blobs.delete
 
     def broken(key: str) -> None:
-        raise OSError("storage down")
+        if key == made.key:
+            raise OSError("storage down")
+        real(key)
 
     monkeypatch.setattr(blobs, "delete", broken)
-    assert retention.purge_batch(ctx(inbox.a), 365) == (1, 0, 1)
+    assert retention.purge_batch(ctx(inbox.a), 365) == (2, 1, 1)
     assert marks(migrator)[made.file] == (True, False) and blobs.head(made.key)
-    assert audits(migrator) == []
+    assert marks(migrator)[fine.file] == (True, True) and not blobs.head(fine.key)
+    assert [row[5]["file_ids"] for row in audits(migrator)] == [[str(fine.file)]]
     assert reply(signed(inbox.ana).get(url_of(convo, made.pk))) == NOT_FOUND  # el blob sigue: no
     assert "media.purge_delete_failed" in log_text(caplog) and made.key not in log_text(caplog)
     monkeypatch.setattr(blobs, "delete", real)
@@ -177,7 +188,26 @@ def test_a_failed_delete_stays_claimed_never_served_and_is_retried_later(
     monkeypatch.setattr(retention, "RETRY_SECONDS", 0)
     assert retention.purge_batch(ctx(inbox.a), 365) == (1, 1, 0)
     assert marks(migrator)[made.file] == (True, True) and not blobs.head(made.key)
-    assert [row[5]["count"] for row in audits(migrator)] == [1]
+    assert [row[5]["count"] for row in audits(migrator)] == [1, 1]
+
+
+def test_a_stale_claim_taken_over_by_another_pass_is_marked_and_counted_once(
+    inbox: SimpleNamespace, migrator: DB, blobs: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = received(inbox, migrator, blobs, inbox.a, inbox.convs["ana"], 400)
+    monkeypatch.setattr(retention, "RETRY_SECONDS", 0)  # el reclamo de la primera ya vence
+    real, inner = blobs.delete, []
+
+    def slow(key: str) -> None:  # mientras la primera borra, otra pasada la adelanta entera
+        if not inner:
+            inner.append(None)
+            inner[0] = retention.purge_batch(ctx(inbox.a), 365)
+        real(key)
+
+    monkeypatch.setattr(blobs, "delete", slow)
+    assert retention.purge_batch(ctx(inbox.a), 365) == (1, 0, 0)  # ya marcado: no lo cuenta
+    assert inner == [(1, 1, 0)] and marks(migrator)[made.file] == (True, True)
+    assert [row[5]["file_ids"] for row in audits(migrator)] == [[str(made.file)]]
 
 
 class Crash(BaseException):  # el proceso cae: nada lo atrapa
@@ -336,10 +366,15 @@ def test_the_scanner_skips_a_claimed_file(
     inbox: SimpleNamespace, migrator: DB, blobs: InMemoryStorage
 ) -> None:
     pending = received(inbox, migrator, blobs, inbox.a, inbox.convs["ana"], 400, scan="PENDING")
-    assert scan.stale(ctx(inbox.a), 10) == [pending.file]  # sin reclamo, el barredor lo vería
+
+    def stale() -> list[UUID]:
+        with tenant_scope(ctx(inbox.a)) as tenant:
+            return scan.stale(tenant, 10)
+
+    assert stale() == [pending.file]  # sin reclamo, el barredor lo vería
     migrator.execute("UPDATE files SET scan_checked_at = NULL WHERE id = %s", [pending.file])
     as_app(inbox.a, "UPDATE files SET purge_started_at = now() WHERE id = %s", [pending.file])
-    assert scan.stale(ctx(inbox.a), 10) == []
+    assert stale() == []
     assert scan.scan(inbox.a, pending.file, 1) == ("SKIPPED", None)
 
 
