@@ -303,16 +303,26 @@ def test_a_large_delivery_never_overflows_the_subtransaction_cache(bad: int | No
     assert not overflowed and used <= (2 if bad is None else 30), used
 
 
-def test_items_go_in_by_key_order_whatever_order_they_arrive_in(migrator: DB) -> None:
-    """El orden de clave fija el orden de los bloqueos entre entregas solapadas; `uuidv7()` de
-    PostgreSQL 18 es creciente dentro de una sesión, así que el id muestra el orden de inserción."""
+def test_items_go_in_by_key_order_and_keep_their_arrival_order_in_the_id(
+    migrator: DB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """El orden de clave fija el orden de los bloqueos entre entregas solapadas (la sentencia
+    inserta en el orden dado); el id, que ordena el reclamo, es el de la llegada (F7-13d20)."""
     keys = [f"wa:msg:{n:03d}" for n in range(200)]
     arrived = keys[1::2] + keys[::2][::-1]
     items = [SimpleNamespace(kind="message", key=k, waba_id=WABA_ID, phone_number_id=None,
                              payload={"id": k}) for k in arrived]  # fmt: skip
-    assert ingress.store(items) == 200
+    sent: list[Any] = []
+    real = ingress._insert_all
+
+    def spy(pairs: list[Any]) -> int:
+        sent.extend(pairs)
+        return real(pairs)
+
+    monkeypatch.setattr(ingress, "_insert_all", spy)
+    assert ingress.store(items) == 200 and [i.key for _, i in sent] == keys
     found = migrator.execute("SELECT event_key FROM webhook_ingress ORDER BY id").fetchall()
-    assert [k for (k,) in found] == keys
+    assert [k for (k,) in found] == arrived
 
 
 @pytest.mark.usefixtures("inflate")

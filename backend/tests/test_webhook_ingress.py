@@ -201,7 +201,7 @@ def test_a_delivery_is_stored_whole_or_not_at_all(
 
     def flaky(items: list[Any]) -> int:
         new = real(items)  # guarda y después falla: transitorio, todo o nada
-        if any(i.key == "wa:msg:2" for i in items):
+        if any(i.key == "wa:msg:2" for _, i in items):  # (id de llegada, ítem): F7-13d20
             raise OperationalError("la base se cayó")
         return new
 
@@ -724,8 +724,8 @@ def test_going_back_to_the_tables_only_removes_the_processing_functions(migrator
     with as_migrator():
         call_command("migrate", "conversations", verbosity=0)
     assert migrator.execute(names, ["resolve_channel_account"]).fetchone() == (
-        10,
-    )  # y el registro de rechazos (F7-11b), las versiones sociales (F7b-04a) y la cola (F7-13j2)
+        11,
+    )  # y los rechazos (F7-11b), las sociales (F7b-04a), la cola (F7-13j2) y el id (F7-13d20)
 
 
 def test_the_purge_never_deletes_a_pending_item_before_the_cap_whatever_the_days_asked(

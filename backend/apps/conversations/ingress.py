@@ -29,6 +29,7 @@ from psycopg.types.json import Jsonb
 from apps.audit.services import Entity, record
 from apps.conversations import accounts, contacts_sync, delivery, history, inbound
 from apps.conversations.models import META_ID, ChannelAccount
+from core.ids import new_id
 from core.observability.logging import get_logger
 from core.tenancy.context import ActorType, TenantContext
 from core.tenancy.scope import tenant_scope
@@ -118,26 +119,27 @@ def refuse(item: Any, sqlstate: str) -> bool:
     return _bound(sql, args)[0][0] is not None
 
 
-def _insert_all(items: list[Any]) -> int:
-    """Todos los ítems en una sola sentencia, en el orden dado; devuelve cuántos eran nuevos."""
-    social = getattr(items[0], "platform", "WHATSAPP") != "WHATSAPP"  # un solo `object`
+def _insert_all(pairs: list[tuple[UUID, Any]]) -> int:
+    """Todos los ítems en una sola sentencia, en el orden dado; devuelve cuántos eran nuevos. En
+    WhatsApp cada uno lleva su id (F7-13d20, `0099`); Instagram y Messenger, el de la base."""
+    social = getattr(pairs[0][1], "platform", "WHATSAPP") != "WHATSAPP"  # un solo `object`
     rows = [
         {"k": i.key, "t": i.kind, "p": clean(i.payload)}
         | ({"w": i.platform, "n": i.routing_id} if social else
-           {"w": i.waba_id, "n": i.phone_number_id})
-        for i in items
+           {"w": i.waba_id, "n": i.phone_number_id, "i": str(id_)})
+        for id_, i in pairs
     ]  # fmt: skip
     sql = (  # la función, volátil, se evalúa después del `ORDER BY`: en el orden dado
-        "SELECT count(s.id) FROM (SELECT public.webhook_ingress_insert(%s, e->>'k', e->>'t',"
-        " e->>'w', e->>'n', e->'p') AS id FROM jsonb_array_elements(%s) WITH ORDINALITY AS a(e, n)"
-        " ORDER BY a.n) AS s"
+        "SELECT count(s.id) FROM (SELECT public.webhook_ingress_insert_with_id(%s, e->>'k',"
+        " e->>'t', e->>'w', e->>'n', e->'p', (e->>'i')::uuid) AS id"
+        " FROM jsonb_array_elements(%s) WITH ORDINALITY AS a(e, n) ORDER BY a.n) AS s"
     )
     if social:  # la versión con plataforma y `entry.id` (0040): mismo orden de argumentos
-        sql = sql.replace("webhook_ingress_insert(", "webhook_ingress_insert_social(")
+        sql = sql.replace("insert_with_id(", "insert_social(").replace(", (e->>'i')::uuid", "")
     return int(_bound(sql, [PROVIDER, Jsonb(rows)])[0][0])
 
 
-def _store(items: list[Any], refused: list[Any]) -> int:
+def _store(items: list[tuple[UUID, Any]], refused: list[Any]) -> int:
     """Intenta el lote entero con un solo punto de guardado; si la base rechaza un ítem, deshace
     ese intento y prueba cada mitad, hasta aislarlo y registrarlo con `refuse`. Unos 2·log2(n)
     puntos de guardado por ítem rechazado, no uno por ítem: más de 64 desbordan la caché de
@@ -152,20 +154,34 @@ def _store(items: list[Any], refused: list[Any]) -> int:
         if len(items) > 1:
             half = len(items) // 2
             return _store(items[:half], refused) + _store(items[half:], refused)
-        refuse(items[0], state)
-        refused.append(items[0])
+        refuse(items[0][1], state)
+        refused.append(items[0][1])
         return 0
 
 
+def arrival_ids(items: list[Any]) -> list[UUID]:
+    """Un id (`uuidv7`) por ítem, crecientes en el orden de llegada del payload (F7-13d20): el
+    reclamo va por `next_attempt_at, id` y el chat, por el id del mensaje que sale de ahí. Los
+    estados, después de lo demás de la entrega, como cuando la clave ordenaba (`wa:status:` es el
+    último prefijo): un estado no se adelanta al mensaje o al eco que confirma. Se ordenan los ids
+    generados: crecientes aunque otro hilo del proceso genere a la vez."""
+    ids = sorted(new_id() for _ in items)
+    order = sorted(range(len(items)), key=lambda n: (items[n].kind == "status", n))
+    found = dict(zip(order, ids, strict=True))
+    return [found[n] for n in range(len(items))]
+
+
 def store(items: list[Any]) -> int:
-    """Guarda todos los ítems de una entrega en una transacción, en orden de clave (dos entregas
-    que se solapan bloquean en el mismo orden). Un ítem que la base rechaza (`DataError`) no
+    """Guarda todos los ítems de una entrega en una transacción. Se insertan en orden de clave (dos
+    entregas que se solapan bloquean en el mismo orden, también con la imagen anterior), pero cada
+    uno lleva el id de su llegada (`arrival_ids`). Un ítem que la base rechaza (`DataError`) no
     envenena el lote: queda registrado con `refuse` y el resto se guarda. Cualquier otro error
     deshace la entrega entera y sube (la ruta responde 503 y Meta reintenta; repetir no duplica).
     Devuelve cuántos eran nuevos."""
     refused: list[Any] = []
+    pairs = sorted(zip(arrival_ids(items), items, strict=True), key=lambda pair: pair[1].key)
     with transaction.atomic():
-        new = _store(sorted(items, key=lambda item: item.key), refused) if items else 0
+        new = _store(pairs, refused) if items else 0
     if refused:
         logger.error("meta.webhook.refused", count=len(refused))  # solo cuántos, nunca el contenido
     return new
