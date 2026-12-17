@@ -274,11 +274,15 @@ def test_an_import_closed_in_the_middle_of_a_chunk_stops_there_without_a_retry(
     assert ingress.process() == {}
 
 
-@pytest.mark.parametrize(("name", "state"), [("messages_history_guard", "REQUESTED"),
-                                             ("otra", "EXPIRED")])  # fmt: skip
+@pytest.mark.parametrize(
+    ("name", "state"),
+    [("messages_history_guard", "REQUESTED"), ("messages_history_guard_probe", "EXPIRED")],
+)
 def test_any_other_refusal_of_a_thread_stays_a_failure_that_is_retried(
     name: str, state: str, orgs: dict[str, UUID], migrator: DB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """«otra» es un error real de PostgreSQL (F7-13d8, revisión de #1378) de una restricción cuyo
+    nombre y texto contienen el de la guardia: solo la igualdad del nombre la distingue."""
     mine = coex(orgs["A"], history_sync_state="REQUESTED")
     refused = IntegrityError("x")
     cause = Exception()
@@ -288,6 +292,9 @@ def test_any_other_refusal_of_a_thread_stays_a_failure_that_is_retried(
     def failing(*args: Any) -> int:
         if state == "EXPIRED":
             migrator.execute("UPDATE channel_accounts SET history_sync_state = 'EXPIRED'")
+            with connection.cursor() as cursor:  # como `crm_app`, en la transacción del hilo
+                cursor.execute(f"CREATE TEMP TABLE probe (v int CONSTRAINT {name} CHECK (v > 0))")
+                cursor.execute("INSERT INTO probe VALUES (0)")
         raise refused
 
     monkeypatch.setattr(history, "_thread", failing)

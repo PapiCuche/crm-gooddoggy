@@ -327,6 +327,13 @@ Al construir el simulador ([#740](https://github.com/PapiCuche/crm-gooddoggy/iss
 
 Lo que no cambia: el tenant sale solo de las funciones de enrutado, nada se desconecta sin la confirmación de la Graph API, y el desregistro nunca se llama. Si el propietario rechaza la propuesta, `account_update` se desactiva antes de F7-13k.
 
+**Añadido por F7-13d8 ([#1372](https://github.com/PapiCuche/crm-gooddoggy/issues/1372), 2026-12-17), también pendiente de decisión.** El código sigue el texto aceptado de §3 y solo estrecha qué cuenta como confirmación: con la cuenta en `APP_DISCONNECTED`, la desconecta un `is_on_biz_app: false` explícito o un `190`; un campo que falta no se sabe y otro rechazo no cambia nada. Se proponen, sin implementar:
+
+| Texto aceptado | Propuesta |
+| --- | --- |
+| §3: pasa a `DISCONNECTED` si la Graph API confirma «que el token ya no vale» | Un `190` deja la cuenta en `ERROR` (`TOKEN_INVALID`), como en cualquier otra comprobación de salud (ADR-029 §12), sin el correo de «desconectada desde el teléfono»: un token caducado no dice nada de la app del teléfono |
+| §3 y §9 no dicen cuándo se confirma una degradación que vino de la comprobación de salud (F7-13d5, `APP_LEFT`); hoy se encola enseguida, como la de un `account_update` | Confirmarla en la comprobación siguiente (`CHANNEL_HEALTH_INTERVAL_MINUTES` después), para que las dos lecturas no sean del mismo momento |
+
 ## Nota de F7-13d12 (2026-12-08): el `wamid` en `messages.external_message_id`
 
 **No cambia ninguna decisión ni el código.** Analiza el riesgo que resume la nota de F7-13d12 en §10 ([#1392](https://github.com/PapiCuche/crm-gooddoggy/issues/1392)) y deja escritas las opciones sin implementarlas. Lo que dice del código se leyó en `main` 13187217.
