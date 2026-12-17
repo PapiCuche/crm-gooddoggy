@@ -55,6 +55,8 @@ x-runtime: &runtime
     # ADR-041: solo este stack (settings `local`). Con `http://meta-sim:8090`, Graph va al
     # simulador del perfil `meta-sim`; vacía, a Meta como siempre.
     META_GRAPH_SIMULATOR_URL: ${META_GRAPH_SIMULATOR_URL:-}
+    # F12-01 (ADR-052 §11): igual, el OAuth de Google y la Gmail API, con `http://gmail-sim:8091`.
+    GMAIL_SIMULATOR_URL: ${GMAIL_SIMULATOR_URL:-}
     # F7-15 (ADR-008): el antivirus de los medios. Sin él, nada se abre (los reintentos acaban en
     # `ERROR`) y ningún archivo se envía (F7-15b: la subida responde 503); no se espera a que esté
     # sano para arrancar: el escaneo reintenta y la persona reintenta el envío. F7-15c: por el
@@ -256,6 +258,29 @@ services:
       - "127.0.0.1:${META_SIM_HOST_PORT:-8090}:8090" # `GET /_sim/state` desde el equipo
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8090/_sim/state', timeout=3)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # F12-01 (ADR-052 §11): Gmail y el OAuth de Google falsos de `backend/tests/gmail_sim`, que ninguna
+  # imagen copia. Solo con `--profile gmail-sim`; nunca en el compose de producción.
+  gmail-sim:
+    image: python:3.14.7-slim@sha256:51dafde81dbdb6ebde285137a295cf18a47ca95234fe388a343719cb97305b3d
+    profiles: [gmail-sim]
+    restart: unless-stopped
+    command: ["python", "-m", "tests.gmail_sim.server", "--host", "0.0.0.0", "--port", "8091"]
+    working_dir: /sim
+    environment: { PYTHONDONTWRITEBYTECODE: "1" }
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ../../backend/tests/gmail_sim:/sim/tests/gmail_sim:ro
+    ports:
+      - "127.0.0.1:${GMAIL_SIM_HOST_PORT:-8091}:8091" # consentimiento y `/_sim/state` desde el equipo
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8091/_sim/state', timeout=3)"]
       interval: 5s
       timeout: 3s
       retries: 10

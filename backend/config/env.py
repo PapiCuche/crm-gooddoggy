@@ -21,8 +21,8 @@ _ORIGIN = re.compile(
 )
 # `versión:clave`. 43 caracteres de base64 para URL son 32 bytes; el relleno `=` es opcional.
 _KEY = re.compile(r"([1-9][0-9]{0,4}):([A-Za-z0-9_-]{43})=?")
-# ADR-041: variables que solo aceptan los settings `local`, y la forma del simulador de Graph.
-LOCAL_ONLY = ("META_GRAPH_SIMULATOR_URL",)
+# ADR-041 y F12-01: variables que solo aceptan los settings `local`, y la forma de un simulador.
+LOCAL_ONLY = ("META_GRAPH_SIMULATOR_URL", "GMAIL_SIMULATOR_URL")
 _SIMULATOR = re.compile(r"http://[a-z0-9][a-z0-9.-]{0,252}:([1-9][0-9]{0,4})")
 
 
