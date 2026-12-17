@@ -9,12 +9,16 @@ import hmac
 import io
 import json
 import re
+import shutil
 import socket
+import subprocess
+import sys
 import threading
 import time
 import urllib.request
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,6 +27,7 @@ from urllib3.connectionpool import HTTPConnectionPool
 
 from apps.conversations import graph, ingress
 from core import http
+from tests import meta_sim
 from tests.meta_sim import GRAPH_VERSION, send_webhook
 from tests.meta_sim import server as sim_server
 from tests.meta_sim.graph import TEST_TOKEN
@@ -295,3 +300,25 @@ def test_the_simulator_refuses_a_bad_or_oversized_body_and_keeps_a_bounded_log(
     whatsapp = local.graph.whatsapp
     assert len(local.graph.page.calls) == len(whatsapp.calls) == sim_server.CALLS_MAX
     assert len(whatsapp.requests) == sim_server.CALLS_MAX
+
+
+def test_the_server_and_sender_import_with_only_their_folder_on_the_path(tmp_path: Path) -> None:
+    """OPS-SIM-01 (#1416): el contenedor `meta-sim` solo monta `tests/meta_sim` en `/sim`. Aquí la
+    misma carpeta en un directorio vacío y un intérprete sin `site-packages` ni `PYTHON*`: ni
+    `core` ni Django están, así que el servidor y `send_webhook` (que el runbook también corre
+    dentro del contenedor) no pueden necesitarlos."""
+    folder = Path(meta_sim.__file__).parent
+    shutil.copytree(
+        folder, tmp_path / "tests" / "meta_sim", ignore=shutil.ignore_patterns("__pycache__")
+    )
+    probe = (
+        "import sys; import tests.meta_sim.server, tests.meta_sim.send_webhook; "
+        "names = {m.split('.')[0] for m in sys.modules}; "
+        "print(sorted(names - {'__main__', *sys.stdlib_module_names}))"
+    )
+    found = subprocess.run(  # noqa: S603 — el intérprete de los tests, código fijo
+        [sys.executable, "-S", "-E", "-s", "-B", "-c", probe],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False,
+    )  # fmt: skip
+    assert found.returncode == 0, found.stderr[-2000:]
+    assert found.stdout.strip() == "['tests']"
