@@ -22,7 +22,7 @@ from apps.contacts import commands as contacts
 from apps.contacts import tags
 from apps.conversations import commands as conversations
 from apps.conversations import quick_replies
-from apps.conversations.models import Conversation
+from apps.conversations.models import ChannelAccount, Conversation, Message
 from apps.deals import commands as deals
 from apps.deals import opportunities
 from apps.inventory import warehouses
@@ -30,7 +30,7 @@ from apps.organizations import branches
 from apps.pricing import price_lists
 from apps.tasks import commands as tasks
 from core.db.constraints import violated
-from core.tenancy.scope import tenant_scope
+from core.tenancy.scope import require_scope, tenant_scope
 from tests import test_conversations_tables as tables
 from tests.test_memberships import ctx
 
@@ -178,6 +178,40 @@ def test_opening_a_conversation_reads_the_open_index_by_its_name(
             assert caught.value is error
 
 
+def test_the_sandbox_account_and_a_message_id_read_their_own_index_and_nothing_else(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, settings: Any
+) -> None:
+    """F7-13d21: la cuenta Sandbox que otra petición creó a la vez (aquí no la hay: `DoesNotExist`
+    lo delata) y el `client_message_id` de otra conversación; cualquier otro error se relanza."""
+    settings.SANDBOX_INBOUND_ENABLED = True
+    convo = tables.conversation(world.a, world.contact_a, world.account_a)
+    sites: list[tuple[Any, str, type[Exception], Callable[[Any], Any]]] = [
+        (ChannelAccount, "channel_accounts_external_uq", ChannelAccount.DoesNotExist,
+         conversations.ensure_sandbox_account),
+        (Message, "messages_client_uq", conversations.ClientMessageConflict,
+         lambda tenant: conversations._insert(
+             tenant, require_scope(tenant), convo, uuid4(), "Hola", direction="OUTBOUND"
+         )),
+    ]  # fmt: skip
+    for model, name, expected, call in sites:
+        for error in (fake(name), lying(name), fake(None, name), fake(name + "_x")):
+
+            def refused(*args: Any, error: IntegrityError = error, **kwargs: Any) -> None:
+                raise error
+
+            monkeypatch.setattr(model, "save", refused)
+            with (
+                tenant_scope(ctx(world.a, world.ana)) as tenant,
+                pytest.raises(Exception) as caught,
+            ):
+                call(tenant)
+            if violated(error) == name:
+                assert type(caught.value) is expected
+            else:
+                assert caught.value is error
+        monkeypatch.undo()
+
+
 def inbound(world: SimpleNamespace, body: str, external: str = "wamid.SIMIN000001") -> Any:
     with tenant_scope(ctx(world.a)) as tenant:
         return conversations.record_inbound(
@@ -215,73 +249,246 @@ def test_record_inbound_reraises_a_constraint_whose_name_contains_the_index(
     assert (again.pk, created) == (stored.pk, False)
 
 
-def named_constraints() -> dict[str, list[str]]:
-    """Cada literal con forma de restricción de `backend/apps/` (sin migraciones): las
-    comparaciones, los conjuntos, las claves de los mapas, los argumentos de los ayudantes y las
-    constantes que importan de otro módulo (`pricing.models.OVERLAP`)."""
-    found: dict[str, list[str]] = {}
+Module = dict[str, ast.expr]  # las constantes de nivel de módulo y los nombres importados
+CAUGHT = ("IntegrityError", "DatabaseError")
+LOGGING = ("debug", "info", "warning", "error", "exception", "critical", "log")
+EXC_TEXT = ("traceback.format_exc", "traceback.print_exc", "sys.exc_info", "sys.exception")
+# El único clasificador que no relanza lo que no reconoce, a propósito: las reglas de la base de las
+# cotizaciones son un «no» de negocio (409 sin detalle) y su nombre va al registro del servidor.
+TRANSLATES_ALL = {"quotes/commands.py:_reference"}
+ANSWERS = ("bool", "str | None")  # una pregunta sobre el error (¿es este?, ¿cuál?), no un error
+
+
+def sources() -> dict[str, tuple[Path, ast.Module]]:
+    """Cada módulo de `backend/apps/` sin migraciones, por su nombre (`apps.inventory.stock`)."""
+    found = {}
     for path in sorted(APPS.rglob("*.py")):
-        if "migrations" in path.parts:
-            continue
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if NAME.fullmatch(node.value):
-                    found.setdefault(node.value, []).append(str(path.relative_to(APPS)))
+        if "migrations" not in path.parts:
+            parts = path.relative_to(APPS.parent).with_suffix("").parts
+            module = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+            found[module] = (path, ast.parse(path.read_text()))
     return found
+
+
+def bindings(tree: ast.Module) -> Module:
+    """`NOMBRE = expr` (también `A, B = x, y`) y `from apps.m import N as A` (como `apps.m.N`)."""
+    found: Module = {}
+    for statement in tree.body:
+        value = getattr(statement, "value", None)
+        targets: list[Any] = [getattr(statement, "target", None)]
+        if isinstance(statement, ast.Assign):
+            targets = list(statement.targets)
+        for target in targets:
+            if isinstance(target, ast.Name) and value is not None:
+                found[target.id] = value
+            if isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple):
+                pairs = zip(target.elts, value.elts, strict=True)
+                found |= {t.id: v for t, v in pairs if isinstance(t, ast.Name)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("apps"):
+            for alias in node.names:
+                dotted = f"{node.module}.{alias.name}"
+                found[alias.asname or alias.name] = ast.parse(dotted, mode="eval").body
+    return found
+
+
+def strings(
+    node: ast.expr | None, module: str, modules: dict[str, Module], depth: int = 0
+) -> set[str]:
+    """Los textos de una expresión: un literal, una colección (de un mapa, sus claves), una
+    constante del módulo o una importada (`stock.KEY_TAKEN`, `OVERLAP`)."""
+    if node is None or depth > 6:
+        return set()
+
+    def again(item: ast.expr | None, where: str = module) -> set[str]:
+        return strings(item, where, modules, depth + 1)
+
+    if isinstance(node, ast.Constant):
+        return {node.value} if isinstance(node.value, str) else set()
+    if isinstance(node, (ast.Tuple, ast.Set, ast.List)):
+        return set().union(*map(again, node.elts))
+    if isinstance(node, ast.Dict):
+        return set().union(*map(again, node.keys))
+    if isinstance(node, ast.Call) and ast.unparse(node.func) in ("frozenset", "set", "tuple"):
+        return set().union(*map(again, node.args))
+    if isinstance(node, ast.Name):
+        return again(modules.get(module, {}).get(node.id))
+    if isinstance(node, ast.Attribute):
+        owner = ast.unparse(node.value)
+        bound = modules.get(module, {}).get(owner)  # `from apps.inventory import stock`
+        owner = ast.unparse(bound) if bound is not None else owner
+        if owner in modules:
+            return again(ast.Name(node.attr), owner)
+    return set()
+
+
+def compared(tree: ast.Module, module: str, modules: dict[str, Module]) -> set[str]:
+    """Lo que se compara con el nombre que dio PostgreSQL (`violated(…)`, `.constraint_name`, una
+    variable que lo guarda o un ayudante que lo devuelve), función a función: con `==`, `!=`,
+    `in` o `not in`, o como clave de `.get`. Así entran los nombres sin sufijo (F7-13d21)."""
+    functions = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
+    helpers = {
+        function.name for function in functions for node in ast.walk(function)
+        if isinstance(node, ast.Return) and "constraint_name" in ast.unparse(node)
+    }  # fmt: skip
+    found: set[str] = set()
+    for function in functions:
+        held: set[str] = set()
+
+        def named(node: ast.expr, held: set[str] = held) -> bool:
+            if isinstance(node, ast.BoolOp):
+                return any(map(named, node.values))
+            if isinstance(node, ast.NamedExpr):
+                return named(node.value)
+            if isinstance(node, ast.Name):
+                return node.id in held
+            if isinstance(node, ast.Attribute):
+                return node.attr == "constraint_name"
+            if isinstance(node, ast.Call):
+                called = ast.unparse(node.func)
+                first = [a.value for a in node.args[1:2] if isinstance(a, ast.Constant)]
+                return called in ("violated", *helpers) or first == ["constraint_name"]
+            return False
+
+        for _ in range(2):  # una variable puede tomar el nombre de otra
+            for node in ast.walk(function):
+                if isinstance(node, ast.Assign) and named(node.value):
+                    held |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+                if isinstance(node, ast.NamedExpr) and named(node.value):
+                    held.add(node.target.id)
+        for node in ast.walk(function):
+            if isinstance(node, ast.Compare) and any(
+                map(named, sides := [node.left, *node.comparators])
+            ):
+                found |= set().union(*(strings(s, module, modules) for s in sides if not named(s)))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr == "get" and node.args and named(node.args[0]):
+                    found |= strings(node.func.value, module, modules)
+    return found
+
+
+def named_constraints() -> dict[str, list[str]]:
+    """Cada nombre de restricción de `backend/apps/` (sin migraciones): los literales con forma de
+    restricción (`_uq`, `_fk`, `_ex`, `_ck`) y, con cualquier forma, lo que se compara con el
+    nombre que dio PostgreSQL, en el sitio o en una constante propia o importada: el
+    `organizations_pkey`, un `…_key` de PostgreSQL o el nombre de un disparador (F7-13d21)."""
+    trees = sources()
+    modules = {module: bindings(tree) for module, (_, tree) in trees.items()}
+    found: dict[str, list[str]] = {}
+    for module, (path, tree) in trees.items():
+        names = {
+            node.value for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and NAME.fullmatch(node.value)
+        }  # fmt: skip
+        for name in sorted(names | compared(tree, module, modules)):
+            found.setdefault(name, []).append(str(path.relative_to(APPS)))
+    return found
+
+
+def test_the_names_compared_with_the_diagnostic_are_collected_whatever_their_shape() -> None:
+    tree = ast.parse("""
+from apps.m import OTHER
+from apps import m
+KEYS = frozenset({"a_pkey", "b_uniq"})
+def _name(error):
+    return getattr(error.__cause__.diag, "constraint_name", None)
+def f(error, name):
+    found = violated(error)
+    if found in KEYS or found == OTHER or m.LAST != violated(error): pass
+    if (kept := _name(error)) == "c_guard" or name == "not_this": pass
+    field = REFS.get(violated(error) or "")
+REFS = {"d_fk": "x"}
+""")
+    other = ast.parse('OTHER, LAST = "e_member", "f_once"')
+    modules = {"apps.n": bindings(tree), "apps.m": bindings(other)}
+    found = compared(tree, "apps.n", modules)
+    assert found == {"a_pkey", "b_uniq", "c_guard", "d_fk", "e_member", "f_once"}
 
 
 def test_every_constraint_name_the_code_classifies_exists_in_the_migrated_schema(
     world: SimpleNamespace, migrator: psycopg.Connection[Any]
 ) -> None:
-    """Con igualdad exacta, un nombre mal escrito dejaría de reconocerse en silencio."""
+    """Con igualdad exacta, un nombre mal escrito dejaría de reconocerse en silencio. Los de los
+    disparadores (`USING … CONSTRAINT = '…'`) cuentan como del esquema."""
     names = named_constraints()
     known = {"messages_external_uq", "qr_categories_name_uq", "lost_reasons_code_uq"}
     known |= {"tasks_assigned_fk", "product_prices_no_overlap_ex", "warehouses_branch_fk"}
+    known |= {"organizations_pkey", "organizations_slug_key", "users_email_key"}
+    known |= {"quotes_answer_expired", "ai_budget_requester_member", "messages_history_guard"}
     assert known <= set(names)  # la recolección no queda vacía
     schema = {
         name for (name,) in migrator.execute(
             "SELECT conname FROM pg_constraint "
-            "UNION SELECT relname FROM pg_class WHERE relkind = 'i'"
+            "UNION SELECT relname FROM pg_class WHERE relkind = 'i' "
+            "UNION SELECT (regexp_matches(prosrc, 'CONSTRAINT\\s*=\\s*''([a-z0-9_]+)''', 'g'))[1] "
+            "FROM pg_proc WHERE pronamespace = 'public'::regnamespace"
         ).fetchall()
     }  # fmt: skip
     assert {n: where for n, where in names.items() if n not in schema} == {}
 
 
+def caught(node: ast.expr | None, kinds: tuple[str, ...] = CAUGHT) -> bool:
+    if isinstance(node, ast.Tuple):
+        return any(caught(item, kinds) for item in node.elts)
+    return node is not None and ast.unparse(node).split(".")[-1] in kinds
+
+
 def handled_names(tree: ast.AST) -> list[tuple[str, list[ast.stmt]]]:
-    """(nombre, cuerpo) de cada `except IntegrityError as nombre` y de cada función con un
-    parámetro anotado `IntegrityError`."""
-
-    def integrity(node: ast.expr | None) -> bool:
-        if isinstance(node, ast.Tuple):
-            return any(integrity(item) for item in node.elts)
-        return node is not None and ast.unparse(node).split(".")[-1] == "IntegrityError"
-
+    """(nombre, cuerpo) de cada `except IntegrityError|DatabaseError as nombre` y de cada función
+    con un parámetro anotado con una de las dos."""
     found = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.ExceptHandler) and node.name and integrity(node.type):
+        if isinstance(node, ast.ExceptHandler) and node.name and caught(node.type):
             found.append((node.name, node.body))
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for arg in [*node.args.args, *node.args.kwonlyargs]:
-                if integrity(arg.annotation):
+                if caught(arg.annotation):
                     found.append((arg.arg, node.body))
     return found
 
 
 def text_reads(name: str, body: list[ast.stmt]) -> list[str]:
-    """Lo que lee el texto del error: `str()`/`repr()` del error o de su causa, `.args`, o el error
-    dentro de una f-string. Leer `diag` o el tipo no cuenta."""
+    """Lo que lee el texto del error, de su causa (`__cause__`), de su contexto (`__context__`) o
+    de su `diag`: `str()`/`repr()`/`ascii()`/`format()`, `.format()`, `%`, una f-string, el error
+    en un registro (o `exc_info`, `.exception`), `.args`, `.pgerror` o `diag.message_*` (también
+    con `getattr`). Leer `diag.constraint_name` o el tipo no cuenta."""
 
     def rooted(node: ast.expr) -> bool:
-        while isinstance(node, ast.Attribute) and node.attr == "__cause__":
+        while isinstance(node, ast.Attribute) and node.attr in ("__cause__", "__context__", "diag"):
             node = node.value
         return isinstance(node, ast.Name) and node.id == name
 
+    def textual(attr: object) -> bool:
+        return attr in ("args", "pgerror") or str(attr).startswith("message_")
+
     bad = []
     for node in (inner for statement in body for inner in ast.walk(statement)):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if node.func.id in ("str", "repr", "format") and node.args and rooted(node.args[0]):
+        if isinstance(node, ast.Call):
+            values = [*node.args, *(k.value for k in node.keywords)]
+            called = node.func.id if isinstance(node.func, ast.Name) else None
+            method = node.func.attr if isinstance(node.func, ast.Attribute) else None
+            if ast.unparse(node.func) in EXC_TEXT:  # el error en curso, sin nombrarlo
                 bad.append(ast.unparse(node))
-        if isinstance(node, ast.Attribute) and node.attr == "args" and rooted(node.value):
+            elif (
+                called in ("str", "repr", "ascii", "format", "vars")
+                and node.args
+                and rooted(node.args[0])
+            ):
+                bad.append(ast.unparse(node))
+            elif method in ("format", *LOGGING) and any(map(rooted, values)):
+                bad.append(ast.unparse(node))
+            elif method == "exception" or any(k.arg == "exc_info" for k in node.keywords):
+                bad.append(ast.unparse(node))
+            elif called == "getattr" and len(node.args) > 1 and rooted(node.args[0]):
+                if isinstance(node.args[1], ast.Constant) and textual(node.args[1].value):
+                    bad.append(ast.unparse(node))
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+            if any(
+                map(rooted, node.right.elts if isinstance(node.right, ast.Tuple) else [node.right])
+            ):
+                bad.append(ast.unparse(node))
+        if isinstance(node, ast.Attribute) and textual(node.attr) and rooted(node.value):
             bad.append(ast.unparse(node))
         if isinstance(node, ast.FormattedValue) and rooted(node.value):
             bad.append(ast.unparse(node))
@@ -289,29 +496,139 @@ def text_reads(name: str, body: list[ast.stmt]) -> list[str]:
 
 
 def test_the_guard_catches_text_reads_and_lets_the_diagnostic_and_the_type_through() -> None:
-    caught = """
+    source = """
 try: pass
 except (ValueError, IntegrityError) as e:
     if "x_uq" in str(e): pass
     if e.args[0]: pass
     log(f"{e.__cause__}")
     log(type(e).__name__, violated(e), e.__cause__.diag.constraint_name)
+    text = "%s" % e.__context__
+    text = "{}".format(e)
+    logger.warning("x %s", e)
+    logger.info("x", exc_info=True)
+    text = e.__cause__.pgerror + e.__cause__.diag.message_detail + getattr(e.__cause__, "pgerror")
+    text = traceback.format_exc() + str(sys.exc_info()) + str(vars(e))
+except DatabaseError as d:
+    raise Wrapped(ascii(d.__cause__.diag)) from None
 def helper(error: db.IntegrityError) -> None:
     text = repr(error.__cause__)
 def other(error: ValueError) -> None:
     text = str(error)
 """
-    tree = ast.parse(caught)
+    tree = ast.parse(source)
     reads = [read for name, body in handled_names(tree) for read in text_reads(name, body)]
-    assert sorted(reads) == ["e.args", "repr(error.__cause__)", "str(e)", "{e.__cause__}"]
+    assert sorted(reads) == sorted([
+        "str(e)", "e.args", "{e.__cause__}", "'%s' % e.__context__", "'{}'.format(e)",
+        "logger.warning('x %s', e)", "logger.info('x', exc_info=True)", "e.__cause__.pgerror",
+        "e.__cause__.diag.message_detail", "getattr(e.__cause__, 'pgerror')",
+        "ascii(d.__cause__.diag)", "repr(error.__cause__)", "traceback.format_exc()",
+        "sys.exc_info()", "vars(e)",
+    ])  # fmt: skip
 
 
 def test_no_integrity_error_in_backend_apps_is_classified_by_its_text() -> None:
     reads = {}
-    for path in sorted(APPS.rglob("*.py")):
-        if "migrations" in path.parts:
-            continue
-        for name, body in handled_names(ast.parse(path.read_text())):
+    for path, tree in sources().values():
+        for name, body in handled_names(tree):
             if found := text_reads(name, body):
                 reads[str(path.relative_to(APPS))] = found
     assert reads == {}
+
+
+def catch_alls(trees: dict[str, ast.Module]) -> list[str]:
+    """Los `except IntegrityError` y los clasificadores (una función con un parámetro
+    `IntegrityError` que devuelve un error) sin ningún relanzamiento: ni `raise` a secas, ni
+    `raise <error>`, ni `raise <clasificador>(<error>)` (que se mira aparte), ni un `raise` justo
+    después del `try` (lo que se relanza fuera del `except`, sin el original). Una pregunta
+    (`-> bool`, `-> str | None`) no relanza nada: no cuenta. No ve si ese `raise` es alcanzable."""
+
+    def reraises(body: list[ast.stmt], name: str | None) -> bool:
+        raised = [n.exc for s in body for n in ast.walk(s) if isinstance(n, ast.Raise)]
+        return any(e is None or (isinstance(e, ast.Name) and e.id == name) for e in raised)
+
+    integrity = ("IntegrityError",)
+    classifiers: dict[str, set[str]] = {}
+    bad, followed = [], set()
+    for where, tree in trees.items():
+        for function in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
+            for arg in (a for a in function.args.args if caught(a.annotation, integrity)):
+                returns = ast.unparse(function.returns) if function.returns else ""
+                classifiers.setdefault(function.name, set()).add(returns)
+                if returns not in ANSWERS and not reraises(function.body, arg.arg):
+                    if f"{where}:{function.name}" not in TRANSLATES_ALL:
+                        bad.append(f"{where}:{function.name}")
+        for node in ast.walk(tree):
+            for field in ("body", "orelse", "finalbody"):
+                block = getattr(node, field, None)
+                if isinstance(block, list):
+                    pairs = zip(block, block[1:], strict=False)
+                    followed |= {id(t) for t, n in pairs if isinstance(n, ast.Raise)}
+
+    def delegated(raised: ast.expr | None, name: str | None) -> bool:
+        if not (
+            isinstance(raised, ast.Call)
+            and any(isinstance(a, ast.Name) and a.id == name for a in raised.args)
+        ):
+            return False
+        return bool(classifiers.get(ast.unparse(raised.func).split(".")[-1], set()) - set(ANSWERS))
+
+    for where, tree in trees.items():
+        for node in (n for n in ast.walk(tree) if isinstance(n, ast.Try)):
+            for handler in (h for h in node.handlers if caught(h.type, integrity)):
+                raised = [
+                    n.exc for s in handler.body for n in ast.walk(s) if isinstance(n, ast.Raise)
+                ]
+                if not handler.name or not (
+                    reraises(handler.body, handler.name) or id(node) in followed
+                    or any(delegated(r, handler.name) for r in raised)
+                ):  # fmt: skip
+                    bad.append(f"{where}:{handler.lineno}")
+    return bad
+
+
+def test_the_catch_all_guard_sees_a_handler_or_a_classifier_that_translates_everything() -> None:
+    tree = ast.parse("""
+try: pass
+except IntegrityError:
+    raise Taken from None
+try: pass
+except IntegrityError as error:
+    raise _taken(error) from None
+try: pass
+except (ValueError, db.IntegrityError) as error:
+    if violated(error) != "x_uq":
+        raise
+    raise Taken from None
+def _taken(error: IntegrityError) -> Exception:
+    return Taken() if violated(error) == "x_uq" else Other()
+def _fine(error: IntegrityError) -> Exception:
+    if violated(error) != "x_uq":
+        raise error
+    return Taken()
+def _asks(error: IntegrityError) -> bool:
+    return violated(error) == "x_uq"
+try: pass
+except IntegrityError as error:  # una pregunta no relanza: traduce todo igual
+    if _asks(error):
+        raise Taken from None
+    raise Other from None
+try: pass
+except IntegrityError as error:
+    raise Wrapped(_asks(error)) from None
+def outside() -> None:  # se relanza fuera del `except`, solo con el nombre
+    try:
+        return write()
+    except IntegrityError as error:
+        if (name := violated(error)) == "x_uq":
+            raise Taken from None
+    raise hidden(name)
+""")
+    assert catch_alls({"m.py": tree}) == ["m.py:_taken", "m.py:3", "m.py:22", "m.py:27"]
+
+
+def test_no_integrity_error_in_backend_apps_is_translated_whatever_its_constraint() -> None:
+    """F7-13d21: cada manejador relanza lo que no reconoce o delega en un clasificador que lo
+    relanza. La única excepción, a propósito, está en `TRANSLATES_ALL`."""
+    trees = {str(path.relative_to(APPS)): tree for path, tree in sources().values()}
+    assert catch_alls(trees) == []
