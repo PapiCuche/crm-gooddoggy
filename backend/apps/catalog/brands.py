@@ -13,6 +13,7 @@ from django.utils import timezone
 from apps.audit.services import Entity, record
 from apps.catalog.models import Brand, Product
 from apps.catalog.slugs import clean_slug, slug_from
+from core.db.constraints import violated
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
 from core.text import name as clean_name
@@ -48,7 +49,7 @@ def create_brand(ctx: TenantContext, *, name: str, slug: str | None = None) -> B
             changes = {"name": [None, cleaned], "slug": [None, chosen]}
             record(ctx, "brand.created", Entity("brand", brand.pk, brand.slug), changes)
     except IntegrityError as error:
-        if TAKEN_CONSTRAINT not in str(error):
+        if violated(error) != TAKEN_CONSTRAINT:
             raise
         raise BrandSlugTaken(chosen) from None
     return brand

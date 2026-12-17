@@ -24,6 +24,7 @@ from apps.audit.services import Entity, record
 from apps.conversations import selectors
 from apps.conversations.models import SHORTCUT, QuickReply, QuickReplyCategory
 from apps.conversations.text import clean_body
+from core.db.constraints import violated
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
 from core.text import name as clean_name
@@ -250,7 +251,7 @@ def _not_in_use(alias: str, category_id: UUID, every: bool) -> None:
 
 
 def _taken(error: IntegrityError) -> Exception:
-    if not any(c in str(error) for c in ("qr_categories_name_uq", "quick_replies_shortcut_uq")):
+    if violated(error) not in ("qr_categories_name_uq", "quick_replies_shortcut_uq"):
         raise error
     return Taken()
 

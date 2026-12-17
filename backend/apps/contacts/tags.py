@@ -15,6 +15,7 @@ from django.db import IntegrityError, transaction
 
 from apps.audit.services import Entity, record
 from apps.contacts.models import TAG_COLOR, Contact, ContactTag, Tag
+from core.db.constraints import violated
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
 from core.text import name as clean_name
@@ -49,7 +50,7 @@ def _entity(tag: Tag) -> Entity:
 
 
 def _taken(error: IntegrityError, name: str) -> Exception:
-    if TAKEN_CONSTRAINT not in str(error):
+    if violated(error) != TAKEN_CONSTRAINT:
         raise error
     return TagNameTaken(name)
 

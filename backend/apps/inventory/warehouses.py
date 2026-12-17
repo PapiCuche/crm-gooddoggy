@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from apps.audit.services import Entity, record
 from apps.inventory.models import InventoryLevel, Warehouse
+from core.db.constraints import violated
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
 from core.text import name as clean_name
@@ -71,9 +72,10 @@ def create_warehouse(
             entity = Entity("warehouse", warehouse.pk, warehouse.code)
             record(ctx, "warehouse.created", entity, {k: [None, v] for k, v in values.items()})
     except IntegrityError as error:
-        if BRANCH_FK in str(error):
+        found = violated(error)
+        if found == BRANCH_FK:
             raise UnknownBranch("branch_id") from None
-        if CODE_TAKEN in str(error):
+        if found == CODE_TAKEN:
             raise WarehouseCodeTaken(values["code"]) from None
         raise
     return warehouse

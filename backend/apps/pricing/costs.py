@@ -25,6 +25,7 @@ from apps.audit.services import Entity, record
 from apps.catalog.selectors import live_variants
 from apps.pricing.models import COST_OVERLAP, CostSource, VariantCost
 from apps.pricing.text import change_reason
+from core.db.constraints import violated
 from core.money import amount_text, parse_amount
 from core.money import currency as check_currency
 from core.tenancy.context import ActorType, TenantContext
@@ -125,7 +126,7 @@ def set_cost(
                 },
             )
     except IntegrityError as error:
-        if COST_OVERLAP in str(error):
+        if violated(error) == COST_OVERLAP:
             raise CostConflict from None
         raise CostRejected from None  # el mensaje de un CHECK trae la fila entera
     return cost

@@ -19,6 +19,7 @@ from apps.access.selectors import AccessDenied, Denied, execution_context, has_p
 from apps.audit.services import Entity, record
 from apps.pricing.models import DISTRIBUTOR, INTERNAL, VIEW, WHOLESALE, PriceList
 from apps.pricing.selectors import visible_price_lists
+from core.db.constraints import violated
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
 from core.text import name as clean_name
@@ -166,7 +167,7 @@ def create_price_list(
             entity = Entity("price_list", price_list.pk, price_list.code)
             record(ctx, "price_list.created", entity, {k: [None, v] for k, v in values.items()})
     except IntegrityError as error:
-        if CODE_TAKEN in str(error):
+        if violated(error) == CODE_TAKEN:
             raise PriceListCodeTaken(values["code"]) from None
         raise
     return price_list
