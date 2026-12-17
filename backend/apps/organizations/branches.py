@@ -18,6 +18,7 @@ from django.db import IntegrityError, transaction
 from apps.audit.services import Entity, record
 from apps.organizations.models import Branch, Organization
 from apps.organizations.zones import canonical_zone
+from core.db.constraints import violated
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
 from core.text import line, name
@@ -108,7 +109,7 @@ def create_branch(ctx: TenantContext, **fields: Any) -> Branch:
             changes = {field: [None, value] for field, value in values.items() if value != ""}
             record(ctx, "branch.created", Entity("branch", branch.pk, branch.code), changes)
     except IntegrityError as error:
-        if "branches_org_code_uq" not in str(error):
+        if violated(error) != "branches_org_code_uq":
             raise
         raise BranchCodeTaken(values["code"]) from None
     return branch

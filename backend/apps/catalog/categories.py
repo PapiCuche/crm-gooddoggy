@@ -15,6 +15,7 @@ from django.utils import timezone
 from apps.audit.services import Entity, record
 from apps.catalog.models import Category, Product
 from apps.catalog.slugs import clean_slug, slug_from
+from core.db.constraints import violated
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
 from core.text import name as clean_name
@@ -89,7 +90,7 @@ def _parent(alias: str, parent_id: UUID | None) -> Category | None:
 
 
 def _taken(error: IntegrityError, slug: str) -> CategorySlugTaken:
-    if TAKEN_CONSTRAINT not in str(error):
+    if violated(error) != TAKEN_CONSTRAINT:
         raise error
     return CategorySlugTaken(slug)
 

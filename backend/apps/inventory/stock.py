@@ -24,6 +24,7 @@ from apps.audit.services import Entity, record
 from apps.catalog.models import ProductVariant
 from apps.catalog.selectors import live_variants
 from apps.inventory.models import InventoryLevel, InventoryMovement
+from core.db.constraints import violated
 from core.tenancy.context import ActorType, TenantContext
 from core.tenancy.scope import require_scope
 from core.text import line
@@ -278,7 +279,7 @@ def move(ctx: TenantContext, wanted: Wanted) -> tuple[InventoryMovement, bool]:
             action = f"inventory.{ACTIONS[Type(wanted.movement_type)]}"
             record(ctx, action, entity, changes, {**metadata, "quantity": movement.quantity})
     except IntegrityError as error:
-        if KEY_TAKEN not in str(error):
+        if violated(error) != KEY_TAKEN:
             raise
         done = _replay(alias, wanted)  # la misma clave, a la vez, para otra celda
         assert done is not None  # noqa: S101 — el índice único acaba de verla

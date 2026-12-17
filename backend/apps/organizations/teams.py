@@ -18,6 +18,7 @@ from django.db import IntegrityError, transaction
 
 from apps.audit.services import Entity, record
 from apps.organizations.models import OrganizationMembership, Team, TeamMember
+from core.db.constraints import violated
 from core.tenancy.context import TenantContext
 from core.tenancy.scope import require_scope
 from core.text import line, name
@@ -100,7 +101,7 @@ def create_team(ctx: TenantContext, **fields: Any) -> Team:
             changes = {field: [None, value] for field, value in values.items() if value != ""}
             record(ctx, "team.created", Entity("team", team.pk, team.slug), changes)
     except IntegrityError as error:
-        if "teams_org_slug_uq" not in str(error):
+        if violated(error) != "teams_org_slug_uq":
             raise
         raise TeamSlugTaken(values["slug"]) from None
     return team
