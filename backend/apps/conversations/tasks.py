@@ -427,9 +427,11 @@ def check_account(organization_id: UUID, account_id: UUID) -> str:
     (F7b-06g) lee las apps suscritas de la página: solo un `190` es un token rechazado; otro rechazo
     (sin rol en la página) no cambia el estado y solo guarda la hora (`KEPT`). Una cuenta de la
     coexistencia que Meta dice claramente fuera de la app queda `DEGRADED` (`APP_LEFT`, F7-13d5);
-    otro rechazo de esa lectura que no sea del token no cambia nada (`APP_UNKNOWN`). Devuelve un
-    resultado corto (`OK`, `REJECTED`, `KEPT`, `UNAVAILABLE`, `SKIPPED`, `APP_LEFT`, `APP_UNKNOWN`,
-    `APP_GONE`)."""
+    otro rechazo de esa lectura que no sea del token no cambia nada (`APP_UNKNOWN`). En
+    `APP_DISCONNECTED` es la confirmación (ADR-032 §3, F7-13d8): solo un `is_on_biz_app: false`
+    explícito o un `190` la desconectan y avisan (`APP_GONE`); un campo que falta es
+    `UNAVAILABLE` y otro rechazo, `APP_UNKNOWN`, sin cambios. Devuelve un resultado corto (`OK`,
+    `REJECTED`, `KEPT`, `UNAVAILABLE`, `SKIPPED`, `APP_LEFT`, `APP_UNKNOWN`, `APP_GONE`)."""
     ctx = TenantContext(organization_id, "celery")
     with tenant_scope(ctx):
         syncs.close_stale(ctx, account_id)  # F7-13d2/d6: lo vencido, como `close_stale_syncs`
@@ -443,9 +445,9 @@ def check_account(organization_id: UUID, account_id: UUID) -> str:
         try:
             if whatsapp:
                 seen = graph.phone_number(token, parent, number)
-                if app or coexistence:  # ¿sigue en la coexistencia? (F7-13f, F7-13d5)
-                    asking = not app  # fuera de `APP_DISCONNECTED`, la lectura de F7-13d5
-                    graph.business_app(token, number, definite=asking)
+                asking = app or coexistence  # ¿sigue en la coexistencia? (F7-13f, F7-13d5)
+                if asking:  # solo un «no» explícito es un «no» (F7-13d8, también al confirmar)
+                    graph.business_app(token, number, definite=True)
             else:
                 subscribed = graph.subscription(token, parent)
         finally:
@@ -459,7 +461,9 @@ def check_account(organization_id: UUID, account_id: UUID) -> str:
             return "UNAVAILABLE"
         return _reject(ctx, account_id, credential)
     except graph.GraphRejected as error:  # el token ya no abre ese número (o esa página: un 190)
-        if app:  # Meta confirma la desconexión desde el teléfono
+        if app:  # ¿confirma Meta la desconexión desde el teléfono? (ADR-032 §3)
+            if not isinstance(error, (graph.NotOnBusinessApp, graph.TokenRejected)):
+                return "APP_UNKNOWN"  # otro rechazo no confirma nada: la cuenta sigue igual
             with tenant_scope(ctx):
                 gone = accounts.app_gone(ctx, channel_account_id=account_id,
                                          credential_id=credential.pk)  # fmt: skip
