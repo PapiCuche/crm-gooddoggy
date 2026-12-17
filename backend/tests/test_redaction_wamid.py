@@ -36,6 +36,21 @@ WAMID_ = f"wamid.{BODY}"
 URLSAFE = f"wamid.{base64.urlsafe_b64encode(RECORD).decode()}"
 QUOTED = quote(WAMID_, safe="")  # la clave antigua de la ingesta (`meta_webhook._quote`)
 ESCAPED = WAMID_.replace("/", "\\/")  # `\/`: la barra escapada de algunos serializadores JSON
+# Las `/` de `BODY` van casi al final: con `\xff\xff\xff` en un límite de 3 bytes, `////` cae en
+# mitad de la tira y una cola cortada ahí tiene más de 8 caracteres, así que `leaks` la ve.
+MIDDLE = base64.b64encode(RECORD[:15] + b"\xff\xff\xff" + RECORD[15:]).decode()
+WAMID_MIDDLE = f"wamid.{MIDDLE}"
+
+
+def unicode_escaped(times: int, *, lower: bool = False) -> str:
+    """El `wamid` con `/`, `+` y `=` como escapes `u00XX` de JSON tras `times` barras invertidas
+    (`\\u002F`, `\\\\u002F`…)."""
+    codes = {"/": "u002F", "+": "u002B", "=": "u003D"}
+    if lower:
+        codes = {c: code.lower() for c, code in codes.items()}
+    return "".join("\\" * times + codes[c] if c in codes else c for c in WAMID_)
+
+
 HIDDEN = f"wamid.{REDACTED}"
 DETAIL = (
     'duplicate key value violates unique constraint "messages_external_uq"\n'
@@ -53,6 +68,7 @@ def test_the_synthetic_wamid_has_the_shape_that_matters() -> None:
     assert {"+", "/"} <= set(BODY) and BODY.endswith("==") and len(BODY) > 60
     assert {"%2B", "%2F", "%3D"} <= {QUOTED[i : i + 3] for i in range(len(QUOTED))}
     assert {"-", "_"} <= set(URLSAFE) and "\\/" in ESCAPED
+    assert MIDDLE[20:24] == "////" and "/" not in MIDDLE[24:60]  # 36 caracteres sin `/`
 
 
 @pytest.mark.parametrize(
@@ -78,11 +94,64 @@ def test_the_synthetic_wamid_has_the_shape_that_matters() -> None:
         (WAMID_.replace("/", "\\u002f").replace("+", "\\u002B"), HIDDEN),
         (f"wamid.{BODY[:40]}/messages", HIDDEN),  # sin relleno, la ruta detrás también
         (f"{WAMID_}/messages", f"{HIDDEN}/messages"),  # el relleno corta la tira
+        # La ruta se tapa solo hasta el primer carácter que no es de la tira.
+        (f"wamid.{BODY[:40]}/messages.json", f"{HIDDEN}.json"),
+        (f"wamid.{BODY[:40]}/messages?x=1", f"{HIDDEN}?x=1"),
     ],
 )  # fmt: skip
 def test_the_whole_wamid_is_hidden_in_any_text(text: str, expected: str) -> None:
     assert redact_text(text) == expected
     assert redact_text(expected) == expected  # idempotente
+
+
+# F7-13d19 (#1411): la barra invertida repetida. Un JSON escapado otra vez, o el `repr` de un texto
+# ya escapado (Celery: «raised unexpected: %r»), dejaba a la vista la cola tras el primer `\\/`.
+@pytest.mark.parametrize(
+    "text",
+    [
+        WAMID_.replace("/", "\\\\/"),  # `\\/`: `repr` o `json.dumps` de `\/`
+        WAMID_.replace("/", "\\\\\\/"),  # `\\\/`: `json_encode` de PHP sobre `\/`
+        WAMID_.replace("/", "\\" * 7 + "/"),  # cualquier número de barras
+        repr(ESCAPED)[1:-1],
+        json.dumps(ESCAPED)[1:-1],
+        json.dumps(json.dumps(ESCAPED))[3:-3],  # sin las comillas `"\"`
+        unicode_escaped(1),
+        unicode_escaped(1, lower=True),
+        unicode_escaped(2),
+        unicode_escaped(2, lower=True),
+        unicode_escaped(3),
+        json.dumps(unicode_escaped(1))[1:-1],
+        repr(unicode_escaped(2, lower=True))[1:-1],
+    ],
+)  # fmt: skip
+def test_a_wamid_escaped_more_than_once_is_hidden_whole(text: str) -> None:
+    assert text != WAMID_ and "\\" in text
+    assert redact_text(text) == HIDDEN
+    assert redact_text(HIDDEN) == HIDDEN
+
+
+@pytest.mark.parametrize("escape", ["\\\\u002B", "\\\\u002b", "\\\\u003D", "\\\\u003d"])
+def test_plus_and_equals_escaped_twice_in_either_case_do_not_cut_the_wamid(escape: str) -> None:
+    """`+` y `=` en mayúsculas y minúsculas, cada uno en medio de la tira: la cola también."""
+    text = f"wamid.{BODY[:20]}{escape}{BODY[20:40]} fin"
+    assert redact_text(text) == f"{HIDDEN} fin"
+
+
+def test_a_twice_escaped_wamid_in_a_celery_repr_leaves_no_piece_visible() -> None:
+    """El texto de Celery: `…raised unexpected: %r` de una excepción cuyo mensaje lleva un JSON
+    con la barra escapada (y el mismo JSON escapado otra vez)."""
+    middle = WAMID_MIDDLE.replace("/", "\\/")
+    payload = json.dumps(
+        {"id": ESCAPED, "again": json.dumps({"id": unicode_escaped(1)}), "middle": middle}
+    )
+    for value in (
+        f"Task x raised unexpected: {ValueError(payload)!r}",
+        repr(repr(ValueError(payload))),
+        json.dumps({"exception": repr(ValueError(payload))}),
+    ):
+        text = redact_text(value)
+        assert not leaks(text, BODY, MIDDLE, ESCAPED, unicode_escaped(1)) and HIDDEN in text
+        assert text.count(HIDDEN) == value.count("wamid.") == 3
 
 
 def test_a_detail_of_postgresql_with_a_wamid_or_a_quoted_key_hides_all_of_it() -> None:
@@ -128,6 +197,8 @@ def test_the_wamid_goes_first_so_another_pattern_cannot_leave_a_tail() -> None:
         "wamid.OTHER-ACCOUNT",
         "wamid.HBgM=-_.x==",
         "el campo wamid. falta",
+        "wamid." + "\\u003c" * 20,  # solo los escapes de `/`, `+` y `=` cuentan
+        "wamid." + "\\\\u0041" * 20,
         "error con la clave " + REDACTED,
     ],
 )
@@ -194,6 +265,29 @@ def test_the_pattern_is_linear_on_hostile_text() -> None:
     for text in hostile:
         redact_text(text)
     assert time.perf_counter() - started < 3  # margen para un runner de CI cargado
+
+
+def test_runs_of_backslashes_that_do_not_close_stay_linear() -> None:
+    """El peor caso de `\\+` dentro del grupo repetido: muchos `wamid.`, cada uno con una tira
+    larga de barras invertidas que no acaba en `/` ni en `u00…` (cerca de 1 MB por caso). Y 15
+    `/` sin cerrar: con `\\*` en lugar de `\\+`, la rama del escape se solaparía con la clase en
+    `/` y cada `wamid.` probaría 2^15 caminos."""
+    hostile = (
+        ("wamid." + "/" * 15 + "!") * 1_000,
+        ("wamid." + "\\" * 1_000 + "!") * 1_000,
+        ("wamid." + "\\" * 1_000 + "u00") * 1_000,  # escape a medias
+        ("wamid." + "\\" * 1_000 + "u002") * 1_000,
+        ("wamid." + "Ab" * 7 + "\\" * 1_000 + "u003") * 1_000,  # 14 piezas buenas, luego nada
+        ("wamid." + ("\\" * 60 + "/") * 15 + "\\" * 1_000 + "=") * 900,  # 15 y una a medias
+        "wamid." + "\\" * 10_000 + "!",
+        "wamid." + "\\" * 1_000_000,
+        ("\\" * 999 + "wamid.") * 1_000,
+    )
+    assert all(len(text) > 10_000 for text in hostile)
+    for text in hostile:
+        started = time.perf_counter()
+        assert redact_text(text) == text  # ninguna tiene 16 piezas
+        assert time.perf_counter() - started < 2  # margen para un runner de CI cargado
 
 
 DATABASE = pytest.mark.usefixtures("tenant_db")
