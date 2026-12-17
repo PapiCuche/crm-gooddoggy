@@ -21,11 +21,12 @@ from django.http import HttpRequest
 
 from apps.accounts import throttle
 from apps.accounts.emails import canonical_email, presented_email
-from apps.accounts.models import MfaDevice, User
+from apps.accounts.models import EMAIL_TAKEN, MfaDevice, User, hidden
 from apps.audit import platform
 from apps.audit.services import Entity, Result
 from core import text
 from core.api.errors import ApiError
+from core.db.constraints import violated
 from core.observability import reporting
 
 logger = logging.getLogger(__name__)
@@ -254,9 +255,11 @@ def invited_account(
     try:
         with transaction.atomic():  # savepoint: la misma cuenta pudo nacer en otra organización
             user = User.objects.create_user(email=email, password=password, **names)
-    except IntegrityError:
-        raise AccountExists from None
-    return user.pk, True
+        return user.pk, True
+    except IntegrityError as error:
+        if (name := violated(error)) == EMAIL_TAKEN:
+            raise AccountExists from None
+    raise hidden(name)  # fuera del `except`: sin la fila de `users`
 
 
 def logout(request: HttpRequest) -> None:

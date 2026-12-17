@@ -10,7 +10,8 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 
-from apps.accounts.models import User
+from apps.accounts.models import EMAIL_TAKEN, User, hidden
+from core.db.constraints import violated
 
 
 def owner_account(email: str, password: str | None) -> tuple[UUID, bool]:
@@ -35,8 +36,10 @@ def owner_account(email: str, password: str | None) -> tuple[UUID, bool]:
     try:
         with transaction.atomic():  # savepoint: otra alta pudo crear la misma cuenta a la vez
             return User.objects.create_user(email=email, password=password).pk, True
-    except IntegrityError:
-        raise exists from None
+    except IntegrityError as error:
+        if (name := violated(error)) == EMAIL_TAKEN:
+            raise exists from None
+    raise hidden(name)  # fuera del `except`: sin la fila de `users`
 
 
 def test_account(email: str, password: str | None) -> tuple[UUID, bool]:
@@ -72,9 +75,11 @@ def member_account(email: str, password: str | None) -> tuple[UUID, bool]:
             user = User.objects.create_user(
                 email=email, password=password, password_change_required=True
             )
-    except IntegrityError:
-        raise ValidationError("El usuario se creó a la vez: repite el comando") from None
-    return user.pk, True
+        return user.pk, True
+    except IntegrityError as error:
+        if (name := violated(error)) == EMAIL_TAKEN:
+            raise ValidationError("El usuario se creó a la vez: repite el comando") from None
+    raise hidden(name)  # fuera del `except`: sin la fila de `users`
 
 
 def account_exists(email: str) -> bool:

@@ -9,7 +9,7 @@ from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import IntegrityError, models
 from django.db.models.functions import Length, Lower
 
 from apps.accounts.emails import canonical_email
@@ -50,6 +50,18 @@ class UserManager(BaseUserManager["User"]):
         ):
             raise ValueError("El staff de plataforma debe estar activo y ser is_platform_staff")
         return self._create(email, password, **extra)
+
+
+# El único choque que dice «esa cuenta ya existe»: el `UNIQUE` del correo (ya canónico), con el
+# nombre que le dio PostgreSQL en la `0001`. Otra restricción de `users` es un fallo: `hidden`.
+EMAIL_TAKEN = "users_email_key"
+
+
+def hidden(name: str | None) -> IntegrityError:
+    """Otra restricción de `users`, para relanzarla solo con su nombre y **fuera** del `except`
+    (sin el original ni como `__context__`): `users` no tiene RLS, y el `DETAIL` de PostgreSQL
+    traería la fila (el correo y el hash) a la terminal o al registro."""
+    return IntegrityError(f"users: rechazado por {name}")
 
 
 class User(AbstractBaseUser):

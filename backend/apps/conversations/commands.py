@@ -224,7 +224,9 @@ def ensure_sandbox_account(ctx: TenantContext) -> ChannelAccount:
                     external_account_id=external,
                     created_by_user_id=ctx.user_id,
                 )
-        except IntegrityError:  # otra petición la creó a la vez
+        except IntegrityError as error:  # otra petición la creó a la vez
+            if violated(error) != "channel_accounts_external_uq":
+                raise
             again: ChannelAccount = live.get()
             return again
         record(ctx, "channel_account.created", Entity("channel_account", made.pk, made.name))
