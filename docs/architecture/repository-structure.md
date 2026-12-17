@@ -151,7 +151,7 @@ Las versiones exactas y su política de actualización están en **[ADR-012](../
 
 | Componente | Versión |
 |---|---|
-| Python / Django | 3.14.7 / 5.2.17 LTS |
+| Python / Django | 3.14.7 / 5.2.20 LTS |
 | PostgreSQL / Redis | 18.6 / 8.8.3 |
 | Node.js / Next.js / React / TypeScript | 24.21.0 LTS / 16.3.8 (F1-09, ADR-012 §4.1) / 19.2.8 / 6.0.3 |
 | Gestores de paquetes | `uv` 0.12.19 (Python), `pnpm` 12.8.1 (Node) |
