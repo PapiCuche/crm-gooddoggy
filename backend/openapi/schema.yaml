@@ -4133,12 +4133,11 @@ paths:
     get:
       operationId: conversation_attachment_url
       description: 'Una URL firmada de corta vida (60 s) para el medio de un mensaje:
-        como adjunto, o en línea si se pide y es una imagen JPEG, PNG o WebP o un
-        audio Ogg, M4A, MP3 o AAC, con el tipo real del archivo y sin caché. Pide
-        `conversations.view` sobre la conversación y `contacts.view` sobre su contacto.
-        Solo un adjunto `DONE` cuyo archivo pasó el antivirus. 404 en cualquier otro
-        caso: no existe, es de otra organización o conversación, queda fuera del alcance
-        o no se puede servir.'
+        como adjunto, o en línea si se pide y el adjunto dice `inline`, con el tipo
+        real del archivo y sin caché. Pide `conversations.view` sobre la conversación
+        y `contacts.view` sobre su contacto. Solo un adjunto `DONE` cuyo archivo pasó
+        el antivirus. 404 en cualquier otro caso: no existe, es de otra organización
+        o conversación, queda fuera del alcance o no se puede servir.'
       parameters:
       - in: path
         name: attachment_id
@@ -4160,9 +4159,9 @@ paths:
           - attachment
           - inline
           default: attachment
-        description: '`inline` solo cambia algo para una imagen JPEG, PNG o WebP o
-          un audio Ogg, M4A, MP3 o AAC (el chat los muestra); cualquier otro tipo,
-          AMR incluido, sale como adjunto.'
+        description: '`inline` solo cambia algo si el adjunto dice `inline` (una imagen
+          JPEG, PNG o WebP, un audio Ogg, M4A, MP3 o AAC y, si el despliegue lo permite,
+          un video MP4); cualquier otro tipo, AMR y 3GP incluidos, sale como adjunto.'
       - in: path
         name: org_slug
         schema:
@@ -16505,6 +16504,11 @@ components:
           type: boolean
           description: Si su ruta (`…/attachments/{id}/url/`, o `…/messages/{id}/file/url/`
             en un saliente) lo sirve ahora (solo con antivirus `CLEAN`).
+        inline:
+          type: boolean
+          description: 'Si su URL sale en línea al pedir `?disposition=inline` (MEDIA-01/02/09):
+            imagen JPEG, PNG o WebP, audio Ogg, M4A, MP3 o AAC y, solo si el despliegue
+            lo permite, video MP4. Si no, «Descargar».'
         failure_code:
           nullable: true
           description: |-
@@ -16521,6 +16525,7 @@ components:
       - available
       - failure_code
       - id
+      - inline
       - kind
       - mime_type
       - scan_status

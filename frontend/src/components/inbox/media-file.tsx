@@ -23,6 +23,7 @@ import {
 import { useTenant } from "@/components/app-shell/tenant-context";
 import { AUDIO_TYPES, MediaAudio } from "@/components/inbox/media-audio";
 import { useMediaOrigin } from "@/components/inbox/media-origin";
+import { MediaVideo, VIDEO_TYPES } from "@/components/inbox/media-video";
 import { Button } from "@/components/ui/button";
 import { conversationAttachmentUrl, conversationMessageFileUrl } from "@/lib/api/client";
 import type { ConversationAttachmentUrlParams, MessageAttachment } from "@/lib/api/model";
@@ -39,6 +40,8 @@ import type { ApiError } from "@/lib/http";
 // CSP admite el almacén (`useMediaOrigin`); si no, sigue «Descargar».
 // MEDIA-02: igual un audio Ogg, M4A, MP3 o AAC se escucha en la burbuja (`MediaAudio`); AMR, no.
 // MEDIA-03: un PDF del cliente nunca se muestra en la burbuja: solo «Descargar» (siempre adjunto).
+// MEDIA-09: un video MP4 se reproduce en la burbuja (`MediaVideo`) solo si la API dice `inline`
+// (`MEDIA_INLINE_VIDEO` en el backend, apagado por omisión); 3GP, solo «Descargar».
 // MEDIA-05: lo que envió el equipo (`sent`, por la dirección del mensaje que pasa la burbuja) usa su
 // propia ruta con el id del mensaje; nunca la de los adjuntos. Su imagen, igual; su PDF, «Abrir».
 const INLINE_KINDS = new Set(["IMAGE", "STICKER"]);
@@ -145,6 +148,9 @@ export function MediaFile({
   const audio = attachment.kind === "AUDIO" && AUDIO_TYPES.has(attachment.mime_type ?? "");
   if (origin !== null && audio && !sent)
     return <MediaAudio {...{ conversationId, attachment, origin, download }} />;
+  const video = attachment.kind === "VIDEO" && VIDEO_TYPES.has(attachment.mime_type ?? "");
+  if (origin !== null && video && attachment.inline && !sent)
+    return <MediaVideo {...{ conversationId, attachment, origin, download }} />;
   return inline ? <MediaImage {...{ conversationId, attachment, origin, sent }} /> : download;
 }
 

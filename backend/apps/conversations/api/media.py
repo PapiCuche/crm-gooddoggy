@@ -9,9 +9,10 @@ haría esperar a quien está fuera del alcance detrás de otro, y eso ya es una 
 
 La URL dura `EXPIRES` segundos, con un nombre generado, el tipo del mapa y `private, no-store`
 firmados; la respuesta no se guarda en caché y nunca se registra. `attachment` salvo que se pida
-`?disposition=inline` (MEDIA-01) para un tipo de `INLINE`: una imagen JPEG, PNG o WebP que el chat
-pinta, o un audio Ogg, M4A, MP3 o AAC que el chat reproduce (MEDIA-02; AMR no: ningún navegador).
-Otro tipo sigue `attachment` sin avisar, también un PDF recibido (MEDIA-03, siempre
+`?disposition=inline` (MEDIA-01) para un tipo de `media.inline`: una imagen JPEG, PNG o WebP que el
+chat pinta, un audio Ogg, M4A, MP3 o AAC (MEDIA-02; AMR no: ningún navegador) o, solo con
+`MEDIA_INLINE_VIDEO`, un video MP4 (MEDIA-09; 3GP no) que el chat reproduce. Otro tipo sigue
+`attachment` sin avisar, también un PDF recibido (MEDIA-03, siempre
 `documento.pdf`); un valor desconocido es 400 antes de mirar nada (no revela si existe).
 
 `GET …/conversations/{id}/messages/{message_id}/file/url/` (MEDIA-05): lo mismo para el archivo
@@ -56,7 +57,7 @@ from apps.access.selectors import can, scoped
 from apps.conversations import commands, limits, media_views, outbound_media, policy, selectors
 from apps.conversations.api import inputs
 from apps.conversations.api.messages import REASONS, MessageSerializer, queue, shows_body
-from apps.conversations.media import generated
+from apps.conversations.media import generated, inline
 from apps.conversations.models import Conversation
 from apps.files.models import File
 from core import antivirus, storage
@@ -79,11 +80,6 @@ REFUSED = {
 }
 Finder = Callable[[Any], tuple[str, File] | None]  # la clase y el archivo que se sirven, o nada
 FORM = "Un formulario multipart/form-data con un solo archivo, en `file`."
-# MEDIA-01/02: lo único que se pide `inline` (`<img>`, `<audio>`), dentro de `storage.INLINE_TYPES`
-# (el almacén lo vuelve a exigir); SVG, GIF, PDF, AMR, video y el resto, nunca.
-INLINE = frozenset({
-    "image/jpeg", "image/png", "image/webp", "audio/ogg", "audio/mp4", "audio/mpeg", "audio/aac",
-})  # fmt: skip
 
 
 class MessageAttachmentUrlSerializer(serializers.Serializer[Any]):
@@ -109,15 +105,14 @@ class AttachmentUrlQuerySerializer(serializers.Serializer[Any]):
                 str,
                 enum=["attachment", "inline"],
                 default="attachment",
-                description="`inline` solo cambia algo para una imagen JPEG, PNG o WebP o un audio "
-                "Ogg, M4A, MP3 o AAC (el chat los muestra); cualquier otro tipo, AMR incluido, "
-                "sale como adjunto.",
+                description="`inline` solo cambia algo si el adjunto dice `inline` (una imagen "
+                "JPEG, PNG o WebP, un audio Ogg, M4A, MP3 o AAC y, si el despliegue lo permite, un "
+                "video MP4); cualquier otro tipo, AMR y 3GP incluidos, sale como adjunto.",
             ),
         ],
         responses={200: MessageAttachmentUrlSerializer, **errors(400, 401, 403, 404)},
         description="Una URL firmada de corta vida (60 s) para el medio de un mensaje: como "
-        "adjunto, o en línea si se pide y es una imagen JPEG, PNG o WebP o un audio Ogg, M4A, "
-        "MP3 o AAC, con el tipo real del "
+        "adjunto, o en línea si se pide y el adjunto dice `inline`, con el tipo real del "
         "archivo y sin caché. Pide "
         "`conversations.view` sobre la conversación y `contacts.view` sobre su contacto. Solo "
         "un adjunto `DONE` cuyo archivo pasó el antivirus. 404 en cualquier otro caso: no "
@@ -185,11 +180,11 @@ def _signed(request: Request, conversation_id: Any, find: Finder) -> Response:
     if served is None:  # desconocido, ajeno, fuera del alcance o sin servir: el mismo 404
         raise NotFound
     kind, file = served
-    inline = query.validated_data["disposition"] == "inline" and file.mime_type in INLINE
+    shown = query.validated_data["disposition"] == "inline" and inline(file.mime_type)
     url = storage.storage().presign_get(
         file.storage_key, expires_in=EXPIRES, content_type=file.mime_type,
         filename=generated(kind, file.mime_type),
-        disposition="inline" if inline else "attachment",
+        disposition="inline" if shown else "attachment",
     )  # fmt: skip
     media_views.count(context.require(), kind)  # C8: tras todo y antes de responder; falla cerrado
     expires_at = timezone.now() + dt.timedelta(seconds=EXPIRES)

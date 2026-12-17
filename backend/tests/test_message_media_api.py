@@ -18,7 +18,7 @@ from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from apps.conversations.api import media
+from apps.conversations import media
 from apps.conversations.media import EXTENSIONS
 from core import storage
 from core.storage.memory import InMemoryStorage
@@ -111,12 +111,15 @@ def test_the_message_list_shows_kind_state_real_type_and_size_and_nothing_else(
     assert rows[str(ready.message)] == {
         "id": str(ready.pk), "kind": "IMAGE", "status": "DONE", "mime_type": "image/jpeg",
         "size_bytes": 1234, "scan_status": "CLEAN", "available": True, "failure_code": None,
+        "inline": True,
     }  # fmt: skip
     assert rows[str(waiting.message)] == {
         "id": str(waiting.pk), "kind": "AUDIO", "status": "PENDING", "mime_type": None,
         "size_bytes": None, "scan_status": None, "available": False, "failure_code": None,
+        "inline": False,
     }  # fmt: skip
     assert rows[str(unscanned.message)]["mime_type"] == "video/mp4"
+    assert rows[str(unscanned.message)]["inline"] is False  # MEDIA-09: sin `MEDIA_INLINE_VIDEO`
     assert rows[str(unscanned.message)]["available"] is False  # antivirus `PENDING`: no
     for verdict in ("PENDING", "INFECTED", "ERROR"):  # F7-15: dice por qué, y no se ofrece
         made = attach(migrator, inbox.a, convo, scan=verdict)
@@ -125,7 +128,7 @@ def test_the_message_list_shows_kind_state_real_type_and_size_and_nothing_else(
         assert (row["scan_status"], row["available"]) == (verdict, False), verdict
     assert rows[str(smuggled.message)] | {"id": None} == {
         "id": None, "kind": "IMAGE", "status": "DONE", "mime_type": None, "size_bytes": None,
-        "scan_status": None, "available": False, "failure_code": None,
+        "scan_status": None, "available": False, "failure_code": None, "inline": False,
     }  # fmt: skip  # el archivo de otro propósito ni se describe
     text = response.content.decode()
     for hidden in ("900000000000009", "org/", "evil.html", str(ready.attempt), "quote-pdf"):
@@ -237,22 +240,70 @@ def test_inline_is_only_for_images_and_playable_audio_and_changes_nothing_else(
     assert parse_qs(urlsplit(plain.json()["url"]).query)["disposition"][0].startswith("attach")
 
 
-def test_svg_gif_pdf_amr_and_video_are_never_served_inline() -> None:
+def test_svg_gif_pdf_amr_and_3gp_are_never_served_inline_and_mp4_only_with_the_flag(
+    settings: Any,
+) -> None:
     assert media.INLINE == {
         "image/jpeg", "image/png", "image/webp",
         "audio/ogg", "audio/mp4", "audio/mpeg", "audio/aac",
     }  # fmt: skip
-    assert media.INLINE <= storage.INLINE_TYPES  # el almacén también las sirve en línea
+    assert media.INLINE | {media.VIDEO} <= storage.INLINE_TYPES  # el almacén también en línea
+    assert settings.MEDIA_INLINE_VIDEO is False and not media.inline("video/mp4")  # por omisión
+    settings.MEDIA_INLINE_VIDEO = "true"  # solo `True` (el valor de `env.boolean`) lo enciende
+    assert not media.inline("video/mp4")
+    settings.MEDIA_INLINE_VIDEO = True
+    assert media.inline("video/mp4") and not media.inline("video/3gpp")
+    assert not media.inline(None) and not media.inline("audio/amr")
     # MEDIA-03: el almacén sí admite un PDF en línea (otros propósitos); el recibido, la vista nunca
     assert "application/pdf" in EXTENSIONS and "application/pdf" not in media.INLINE
-    for mime in ("audio/amr", "video/mp4", "video/3gpp"):  # en el mapa, pero siempre adjunto
-        assert mime in EXTENSIONS and mime not in media.INLINE, mime
+    for mime in ("audio/amr", "video/3gpp"):  # en el mapa, pero siempre adjunto
+        assert mime in EXTENSIONS and not media.inline(mime), mime
         header = storage.disposition_header("x", "inline", mime)
         assert header.startswith("attachment;"), mime  # tampoco el almacén lo deja pasar
     for mime in ("image/svg+xml", "text/html", "image/gif"):
         assert mime not in media.INLINE and mime not in EXTENSIONS, mime  # ni llega a la ruta
     header = storage.disposition_header("image.svg", "inline", "image/svg+xml")
     assert header.startswith("attachment;")  # y el almacén lo vuelve a forzar
+
+
+@pytest.mark.parametrize("flag", [False, True])
+def test_a_received_mp4_plays_inline_only_with_the_flag_and_3gp_is_always_a_download(
+    inbox: SimpleNamespace, migrator: DB, blobs: InMemoryStorage, settings: Any, flag: bool
+) -> None:
+    """MEDIA-09: `MEDIA_INLINE_VIDEO` apagado (por omisión), un MP4 pedido `inline` sale
+    `attachment` como un 3GP (C4: `<video>` sin `referrerpolicy`); encendido, solo el MP4. La lista
+    dice lo mismo (`inline`). Quién recibe la URL no cambia (el mismo 404) y C8 cuenta cada URL
+    emitida, nunca un 404."""
+    settings.MEDIA_INLINE_VIDEO = flag
+    convo, a = inbox.convs["ana"], inbox.a
+    mp4 = attach(migrator, a, convo, kind="VIDEO")
+    gp3 = attach(migrator, a, convo, kind="VIDEO", mime="video/3gpp")
+    ana, vera = signed(inbox.ana), signed(inbox.vera)
+    for made, ext, inline in ((mp4, "mp4", flag), (gp3, "3gp", False)):
+        url = ana.get(url_of(convo, made.pk) + "?disposition=inline").json()["url"]
+        wanted = f'{"inline" if inline else "attachment"}; filename="video.{ext}"'
+        assert parse_qs(urlsplit(url).query)["disposition"][0].startswith(wanted), ext
+    shown = ana.get(f"{BASE}{convo}/messages/").json()["results"]
+    rows = {r["id"]: r["attachment"] for r in shown}
+    assert (rows[str(mp4.message)]["inline"], rows[str(gp3.message)]["inline"]) == (flag, False)
+    hidden = {
+        "de otra organización": url_of(inbox.convs["b"], attach(migrator, inbox.b,
+                                       inbox.convs["b"], kind="VIDEO").pk),
+        "de otra conversación": url_of(convo, attach(migrator, a, inbox.convs["sam"],
+                                       kind="VIDEO").pk),
+        "antivirus INFECTED": url_of(convo, attach(migrator, a, convo, kind="VIDEO",
+                                     scan="INFECTED").pk),
+        "antivirus PENDING": url_of(convo, attach(migrator, a, convo, kind="VIDEO",
+                                    scan="PENDING").pk),
+    }  # fmt: skip
+    for case, url in hidden.items():
+        assert reply(ana.get(url + "?disposition=inline")) == NOT_FOUND, case
+    mine = attach(migrator, a, inbox.convs["vera"], kind="VIDEO")
+    assert reply(vera.get(url_of(inbox.convs["vera"], mine.pk) + "?disposition=inline")) == (
+        NOT_FOUND
+    )  # sin ver al cliente (`contacts.view`): ni su video
+    counted = "SELECT kind, sum(issued)::int FROM media_views WHERE organization_id = %s GROUP BY 1"
+    assert dict(migrator.execute(counted, [a]).fetchall()) == {"VIDEO": 2}
 
 
 def test_an_unknown_disposition_is_400_before_looking_and_403_still_comes_first(
