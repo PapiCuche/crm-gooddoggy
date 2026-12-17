@@ -2,15 +2,17 @@
 
 Dos columnas nulas en `files` (solo catálogo, `lock_timeout` de 5 s): `purge_started_at`, el
 reclamo de la purga (desde ahí el archivo ya no se sirve), y `purged_at`, el blob ya borrado. La
-fila nunca se borra. El disparador `files_purge_guard` lo hace cumplir para **todos** los roles:
-- Un archivo nace sin reclamo ni purga.
+purga nunca borra la fila. El disparador `files_purge_guard` (`INSERT` y `UPDATE`, no `DELETE`: un
+`DELETE` de `crm_app` sigue siendo posible, como antes) lo hace cumplir para **todos** los roles:
+- Un archivo nace sin reclamo ni purga; el de `crm_app` nace con `created_at = now()`, aunque
+  diga otra cosa (la aplicación y la imagen anterior insertan con `DEFAULT`).
 - Solo se reclama un `message-media` o `message-media-out` creado hace más de 365 días (el plazo de
   D-MEDIA-06), con la hora de la transacción; un reclamo nunca se quita ni va hacia atrás, y con
   él no cambian la organización, el id, la clave ni el propósito.
 - `purged_at` solo llega con la hora de la transacción y sobre un reclamo anterior; después ni
   él ni el reclamo cambian.
-- `crm_app` (el rol de la aplicación) nunca cambia `created_at`: no puede envejecer un archivo
-  para purgarlo antes. El migrador sí (pruebas y correcciones a la vista).
+- `crm_app` (el rol de la aplicación) nunca cambia `created_at`: ni al insertar ni después puede
+  envejecer un archivo para purgarlo antes. El migrador sí (pruebas y correcciones a la vista).
 
 Ventana del despliegue (ADR-033 §7): la imagen anterior nunca nombra las columnas nuevas ni
 cambia `created_at`; sus altas y cambios (antivirus) pasan igual. Hacia atrás, se borran el
@@ -31,6 +33,9 @@ BEGIN
         IF NEW.purge_started_at IS NOT NULL OR NEW.purged_at IS NOT NULL THEN
             RAISE EXCEPTION 'files_purge_guard: un archivo nace sin purgar'
                 USING ERRCODE = 'check_violation';
+        END IF;
+        IF current_user = {app} THEN
+            NEW.created_at := now();
         END IF;
         RETURN NEW;
     END IF;

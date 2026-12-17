@@ -51,6 +51,10 @@ Solo en local o en un entorno de prueba con datos ficticios. Con `MEDIA_PURGE_MO
 
 `MEDIA_PURGE_MODE=off` y volver a desplegar `beat` y los workers. Una tanda en curso termina; lo reclamado y aún sin borrar se retoma cuando vuelva a encenderse (sigue sin servirse mientras tanto).
 
+## 5b. Volver atrás la imagen
+
+**Antes de volver a una imagen anterior a MEDIA-10 cuando ya hubo purgas, `MEDIA_PURGE_MODE=off`.** La imagen anterior no conoce la marca de purga: sus reglas de lectura (`SERVABLE`) firmarían URLs de archivos cuyo blob ya no existe (el navegador recibe un error del almacén en lugar del 404 único, y la burbuja no dice «eliminado por antigüedad»). Las columnas y la guarda quedan en la base y la imagen anterior escribe igual; al volver a esta versión, todo vuelve a leerse bien.
+
 ## 6. Copias de seguridad y versionado
 
 - **El borrado no es inmediato en las copias.** El backup nocturno (F1-16, [backup-restore.md](backup-restore.md)) copia cada objeto a `media/` del destino y el servidor no puede borrar allí: la copia de un archivo purgado **sigue en el backup** hasta que el propietario la borre con su credencial de administración (§9 de ese runbook). Con versionado, una versión anterior vive además 30 días (`media-versions`); con Object Lock, hasta que venza el bloqueo.

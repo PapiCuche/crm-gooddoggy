@@ -326,7 +326,15 @@ def test_the_database_guards_the_purge_marks_for_crm_app(
     as_app(a, "UPDATE files SET scan_status = 'CLEAN', scan_checked_at = now() WHERE id = %s",
            [quote])  # lo que escribe la imagen anterior sigue pasando  # fmt: skip
     age(migrator, 900, quote)
+    born = uuid4()  # `crm_app` tampoco inserta un archivo ya viejo: nace con la hora de la base
+    as_app(a, "INSERT INTO files (id, organization_id, storage_key, original_name, mime_type, "
+           "size_bytes, sha256, purpose, scan_status, created_at) VALUES (%s, %s, %s, 'v.jpg', "
+           "'image/jpeg', 1, %s, 'message-media', 'CLEAN', now() - interval '900 days')",
+           [born, a, storage.tenant_key(a, "message-media", born), "0" * 64])  # fmt: skip
+    fresh = "SELECT created_at > now() - interval '1 minute' FROM files WHERE id = %s"
+    assert migrator.execute(fresh, [born]).fetchone() == (True,)
     claim = "UPDATE files SET purge_started_at = {} WHERE id = %s"
+    assert refused(a, claim.format("now()"), [born]) == CHECK
     assert (
         refused(
             a,
