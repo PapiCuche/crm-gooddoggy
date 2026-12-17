@@ -23,7 +23,7 @@ También hay que elegir el emulador S3 local (D-ENG-2): MinIO dejó de publicar 
 | Componente | Versión | Publicada | Soporte / estado | Fuente oficial |
 |---|---|---|---|---|
 | Python | **3.14.7** | 2026-08-05 | Rama 3.14 en *bugfix*; EOL 2030-10 | peps.python.org/api/release-cycle.json · python.org/api/v2/downloads/release |
-| Django | **5.2.17** (LTS) | 2026-08-04 | Extended support hasta **abril de 2028** | djangoproject.com/download · pypi.org/project/Django |
+| Django | **5.2.20** (LTS; subida en SEC-DEV-07, #1412) | 2026-12-02 | Extended support hasta **abril de 2028**. Security release: 5.2.19 y 5.2.20 corrigen los nueve CVE que `pip-audit` lista en 5.2.17: CVE-2026-111211, CVE-2026-111362, CVE-2026-132092, CVE-2026-132809, CVE-2026-115868, CVE-2026-127929, CVE-2026-124827, CVE-2026-119642 y CVE-2026-125673 | djangoproject.com/download · pypi.org/project/Django · docs.djangoproject.com/en/5.2/releases/ |
 | PostgreSQL | **18.6** (imagen `postgres:18.6`) | minor vigente | Soportada hasta 2030-11-14 | postgresql.org/support/versioning · Docker Hub `library/postgres` |
 | Redis | **8.8.3** (imagen `redis:8.8.3-alpine`) | 2026-09-17 | Línea 8.8 recibiendo parches (8.8.3 publicada junto con 8.10.2) | github.com/redis/redis/releases · Docker Hub `library/redis` |
 | Node.js | **24.21.0** LTS (*Krypton*) | 2026-09-07 | Active LTS hasta 2026-10-20; Maintenance hasta **2028-04-30** | nodejs.org/dist/index.json · github.com/nodejs/Release (schedule.json) |
@@ -47,7 +47,7 @@ Sin rangos: estas son las versiones que se escriben en `pyproject.toml`, `.pytho
 
 | Dependencia | Última versión | Python 3.14 |
 |---|---|---|
-| Django 5.2.17 | — | ✅ oficial desde 5.2.8 (FAQ de instalación de Django) |
+| Django 5.2.20 | — | ✅ oficial desde 5.2.8 (FAQ de instalación de Django) |
 | psycopg / psycopg-binary 3.3.6 | 2026-09-18 | ✅ classifier + wheel `cp314` |
 | celery 5.6.3 / kombu 5.6.2 | 2026-03 / 2025-12 | ✅ Celery 5.6.0 anuncia "initial support for Python 3.14"; kombu y celery prueban 3.14 en CI (el classifier de la release 5.6.3 aún no lo lista) |
 | channels 4.3.2 / channels-redis 4.3.0 | 2025-11 / 2025-07 | ✅ channels con classifier; channels_redis prueba 3.14 en CI |
@@ -68,7 +68,7 @@ Sin rangos: estas son las versiones que se escriben en `pyproject.toml`, `.pytho
 
 ### 3. Django 5.2 LTS frente a 6.1
 
-| Criterio | Django 5.2.17 LTS | Django 6.1.1 |
+| Criterio | Django 5.2.20 LTS | Django 6.1.1 |
 |---|---|---|
 | Fin de soporte extendido (seguridad) | **Abril de 2028** | Diciembre de 2027 |
 | Madurez | 17 patch releases; en producción desde abril de 2025 | Publicado el 2026-08-05; 1 patch release |
@@ -233,9 +233,9 @@ En CI se ejecuta contra Garage; contra S3 y R2 solo de forma manual o programada
 
 ## Compatibility matrix (resumen)
 
-| | Python 3.14.7 | Django 5.2.17 | PostgreSQL 18.6 | Node 24.21.0 | Next 16.4.5 | React 19.2.8 | TS 6.0.3 |
+| | Python 3.14.7 | Django 5.2.20 | PostgreSQL 18.6 | Node 24.21.0 | Next 16.4.5 | React 19.2.8 | TS 6.0.3 |
 |---|---|---|---|---|---|---|---|
-| Django 5.2.17 | ✅ (≥ 5.2.8) | — | ✅ (psycopg 3.3.6) | — | — | — | — |
+| Django 5.2.20 | ✅ (≥ 5.2.8) | — | ✅ (psycopg 3.3.6) | — | — | — | — |
 | Next 16.4.5 | — | — | — | ✅ (`>=20.9.0`) | — | ✅ (peer `^19.0.0`; la pareja oficial pasa a 19.3.0, F3-18) | ✅ (instala `^6.0.0`) |
 | Celery 5.6 / Channels 4.3 | ✅ | ✅ | — | — | — | — | — |
 | django-stubs 5.2.9 + mypy 1.19.1 | ⚠️ probado hasta 3.13, instalable; verificar en F1-02 | ✅ | — | — | — | — | — |
