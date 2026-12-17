@@ -26,7 +26,19 @@ _SESSION_IDS = ("session_id", "session_ids")
 _NOT_SECRET_SUFFIXES = ("_at", "_limit", "_count", "_id")  # fechas, límites, contadores y FKs
 _CONTENT_KEYS = frozenset({"body", "content", "text", "transcript", "caption"})
 _CONTENT_SUFFIXES = ("_body", "_content", "_transcript", "_text", "_preview", "_caption")
+# El `wamid` de WhatsApp (ADR-032 §10, C-WAMID-2): `wamid.` + base64 de un registro con el
+# teléfono del cliente. Se tapa la tira de caracteres de base64 o base64url que le sigue, también
+# con escapes `%XX` (la clave antigua de la ingesta, `quote(safe="")`: `%2B`, `%2F`, `%3D`) y con
+# la barra escapada de JSON (`\/`, `\u002f`, también `\u002b`), y su relleno `=`. Como `/` es
+# base64, se tapa también una ruta pegada detrás de un `wamid` sin relleno (`wamid.…/messages`):
+# tapar de más es lo seguro.
+# Sin ancla a la izquierda: `hist:wamid.…`, `wa:msg:wamid.…` y `(…, wamid.…)` también. Con menos de
+# 16 caracteres no tiene la forma de Meta (los del simulador, `wamid.SIMOUT000001`). Las ramas no
+# se solapan (ni `%` ni `\` están en la clase): coste lineal.
+WAMID = re.compile(r"(?i)wamid\.(?:[A-Za-z0-9+/_-]|%[0-9A-F]{2}|\\(?:/|u002[BF])){16,}={0,2}")
 PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # El primero: otro patrón (`EAA…` tras un `/` del base64) taparía un trozo y dejaría el resto.
+    (WAMID, f"wamid.{REDACTED}"),
     # OpenAI (sk-, sk-proj-, sk-svcacct-, sk-admin-) y Anthropic (sk-ant-…).
     (re.compile(r"(?<![A-Za-z0-9])sk-(?:ant-|proj-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}"), REDACTED),
     (re.compile(r"(?<![A-Za-z0-9])EAA[A-Za-z0-9]{20,}"), REDACTED),  # tokens de Meta
