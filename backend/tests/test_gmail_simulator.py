@@ -79,6 +79,8 @@ def test_the_consent_page_offers_three_choices_and_escapes_what_it_reflects(
         ("redirect_uri", "http://localhost/cb\r\nSet-Cookie: x=1", 400, "redirect_uri_mismatch"),
         ("redirect_uri", "http://localhost:80a/cb", 400, "redirect_uri_mismatch"),
         ("redirect_uri", "http://localhost/c b", 400, "redirect_uri_mismatch"),
+        ("redirect_uri", "http://localhost/a\\b", 400, "redirect_uri_mismatch"),
+        ("redirect_uri", "http://localhost/a@b", 400, "redirect_uri_mismatch"),
         ("redirect_uri", "http://localhost/caf\u00e9", 400, "redirect_uri_mismatch"),
         ("scope", "https://mail.google.com/", 400, "invalid_scope"),
         ("scope", f"{READONLY} https://www.googleapis.com/auth/gmail.modify", 400, "invalid_scope"),
