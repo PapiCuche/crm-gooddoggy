@@ -29,13 +29,18 @@ _CONTENT_SUFFIXES = ("_body", "_content", "_transcript", "_text", "_preview", "_
 # El `wamid` de WhatsApp (ADR-032 §10, C-WAMID-2): `wamid.` + base64 de un registro con el
 # teléfono del cliente. Se tapa la tira de caracteres de base64 o base64url que le sigue, también
 # con escapes `%XX` (la clave antigua de la ingesta, `quote(safe="")`: `%2B`, `%2F`, `%3D`) y con
-# la barra escapada de JSON (`\/`, `\u002f`, también `\u002b`), y su relleno `=`. Como `/` es
-# base64, se tapa también una ruta pegada detrás de un `wamid` sin relleno (`wamid.…/messages`):
-# tapar de más es lo seguro.
+# la barra escapada de JSON (`\/`, `\u002f`, también `\u002b` y `\u003d`), y su relleno `=`. La
+# barra invertida puede ir repetida (`\\/`, `\\\/`, `\\u002f`): un JSON escapado otra vez, o el
+# `repr` de un texto ya escapado (Celery, «raised unexpected: %r»). Como `/` es base64, una ruta
+# pegada detrás de un `wamid` sin relleno se tapa también, hasta el primer carácter que no es de la
+# tira (`wamid.…/messages`, pero `.json` o `?x=1` siguen a la vista): tapar de más es lo seguro.
 # Sin ancla a la izquierda: `hist:wamid.…`, `wa:msg:wamid.…` y `(…, wamid.…)` también. Con menos de
 # 16 caracteres no tiene la forma de Meta (los del simulador, `wamid.SIMOUT000001`). Las ramas no
-# se solapan (ni `%` ni `\` están en la clase): coste lineal.
-WAMID = re.compile(r"(?i)wamid\.(?:[A-Za-z0-9+/_-]|%[0-9A-F]{2}|\\(?:/|u002[BF])){16,}={0,2}")
+# se solapan (ni `%` ni `\` están en la clase) y una tira de `\` solo cierra con `/` o `u00…`:
+# coste lineal.
+WAMID = re.compile(
+    r"(?i)wamid\.(?:[A-Za-z0-9+/_-]|%[0-9A-F]{2}|\\+(?:/|u00(?:2[BF]|3D))){16,}={0,2}"
+)
 PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # El primero: otro patrón (`EAA…` tras un `/` del base64) taparía un trozo y dejaría el resto.
     (WAMID, f"wamid.{REDACTED}"),
