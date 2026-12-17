@@ -36,6 +36,10 @@ WAMID_ = f"wamid.{BODY}"
 URLSAFE = f"wamid.{base64.urlsafe_b64encode(RECORD).decode()}"
 QUOTED = quote(WAMID_, safe="")  # la clave antigua de la ingesta (`meta_webhook._quote`)
 ESCAPED = WAMID_.replace("/", "\\/")  # `\/`: la barra escapada de algunos serializadores JSON
+# Las `/` de `BODY` van casi al final: con `\xff\xff\xff` en un límite de 3 bytes, `////` cae en
+# mitad de la tira y una cola cortada ahí tiene más de 8 caracteres, así que `leaks` la ve.
+MIDDLE = base64.b64encode(RECORD[:15] + b"\xff\xff\xff" + RECORD[15:]).decode()
+WAMID_MIDDLE = f"wamid.{MIDDLE}"
 
 
 def unicode_escaped(times: int, *, lower: bool = False) -> str:
@@ -64,6 +68,7 @@ def test_the_synthetic_wamid_has_the_shape_that_matters() -> None:
     assert {"+", "/"} <= set(BODY) and BODY.endswith("==") and len(BODY) > 60
     assert {"%2B", "%2F", "%3D"} <= {QUOTED[i : i + 3] for i in range(len(QUOTED))}
     assert {"-", "_"} <= set(URLSAFE) and "\\/" in ESCAPED
+    assert MIDDLE[20:24] == "////" and "/" not in MIDDLE[24:60]  # 36 caracteres sin `/`
 
 
 @pytest.mark.parametrize(
@@ -135,14 +140,18 @@ def test_plus_and_equals_escaped_twice_in_either_case_do_not_cut_the_wamid(escap
 def test_a_twice_escaped_wamid_in_a_celery_repr_leaves_no_piece_visible() -> None:
     """El texto de Celery: `…raised unexpected: %r` de una excepción cuyo mensaje lleva un JSON
     con la barra escapada (y el mismo JSON escapado otra vez)."""
-    payload = json.dumps({"id": ESCAPED, "again": json.dumps({"id": unicode_escaped(1)})})
+    middle = WAMID_MIDDLE.replace("/", "\\/")
+    payload = json.dumps(
+        {"id": ESCAPED, "again": json.dumps({"id": unicode_escaped(1)}), "middle": middle}
+    )
     for value in (
         f"Task x raised unexpected: {ValueError(payload)!r}",
         repr(repr(ValueError(payload))),
         json.dumps({"exception": repr(ValueError(payload))}),
     ):
         text = redact_text(value)
-        assert not leaks(text, BODY, ESCAPED, unicode_escaped(1)) and HIDDEN in text
+        assert not leaks(text, BODY, MIDDLE, ESCAPED, unicode_escaped(1)) and HIDDEN in text
+        assert text.count(HIDDEN) == value.count("wamid.") == 3
 
 
 def test_a_detail_of_postgresql_with_a_wamid_or_a_quoted_key_hides_all_of_it() -> None:
@@ -260,8 +269,11 @@ def test_the_pattern_is_linear_on_hostile_text() -> None:
 
 def test_runs_of_backslashes_that_do_not_close_stay_linear() -> None:
     """El peor caso de `\\+` dentro del grupo repetido: muchos `wamid.`, cada uno con una tira
-    larga de barras invertidas que no acaba en `/` ni en `u00…` (cerca de 1 MB en total)."""
+    larga de barras invertidas que no acaba en `/` ni en `u00…` (cerca de 1 MB por caso). Y 15
+    `/` sin cerrar: con `\\*` en lugar de `\\+`, la rama del escape se solaparía con la clase en
+    `/` y cada `wamid.` probaría 2^15 caminos."""
     hostile = (
+        ("wamid." + "/" * 15 + "!") * 1_000,
         ("wamid." + "\\" * 1_000 + "!") * 1_000,
         ("wamid." + "\\" * 1_000 + "u00") * 1_000,  # escape a medias
         ("wamid." + "\\" * 1_000 + "u002") * 1_000,
