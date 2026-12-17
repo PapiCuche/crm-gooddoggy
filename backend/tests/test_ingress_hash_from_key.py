@@ -135,6 +135,7 @@ def test_a_key_rotation_stores_the_resend_again_and_neither_row_keeps_a_payload_
     assert all(stored != plain for _, stored, plain in found.values())
 
 
+@pytest.mark.usefixtures("old_image")  # guarda sobre el esquema anterior (F7-13d20)
 def test_the_rewrite_waits_for_an_open_writer_and_only_touches_whatsapp_contact_and_other(
     migrator: DB,
 ) -> None:

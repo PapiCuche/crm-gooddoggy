@@ -6,6 +6,7 @@
 - No se crea una BD `test_*` (crm_app no tiene CREATEDB): se usa la BD configurada.
 """
 
+import hashlib
 from collections.abc import Iterator
 from typing import Any
 from uuid import UUID, uuid4
@@ -206,6 +207,28 @@ def orgs(tenant_db: None, migrator: psycopg.Connection[Any]) -> dict[str, UUID]:
             [ids[f"widget_{org}"], ids[org], f"widget {org}"],
         )
     return ids
+
+
+@pytest.fixture(params=["a", "b"])
+def any_kek(request: pytest.FixtureRequest, settings: Any) -> str:
+    """Otra clave maestra de desarrollo, como la que `config/settings/test.py` deriva de otra
+    `SECRET_KEY` (F7-13d20): un caso que dependa del orden de un HMAC no pasa por suerte."""
+    secret = f"arrival-order-{request.param}".encode()
+    settings.SECRETS_KEKS = {1: hashlib.sha256(b"dev-kek:" + secret).digest()}
+    return str(request.param)
+
+
+@pytest.fixture
+def old_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    """La ingesta guarda como la imagen anterior a la `0099` (F7-13d20): con la función sin id, en
+    el orden dado. Para los tests que vuelven a un esquema anterior y guardan con él."""
+    from apps.conversations import ingress
+
+    def insert_all(pairs: list[Any]) -> int:
+        return sum(ingress.insert(i.kind, i.key, i.waba_id, i.phone_number_id, i.payload)
+                   for _, i in pairs)  # fmt: skip
+
+    monkeypatch.setattr(ingress, "_insert_all", insert_all)
 
 
 @pytest.fixture
