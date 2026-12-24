@@ -462,6 +462,7 @@ def receive_social(
         logger.info("meta.webhook.deleted", channel_account_id=str(account.pk))
         return "DELETED"
     body, message_type = _social_body(message)
+    found = media.found_social(message)  # MEDIA-04a: el primer medio; el tipo sigue (MEDIA-04b)
     identity = _identity(ctx, account, event["sender"]["id"])
     standby = event.get("standby") is True  # otra app controla el hilo: nunca se responde
     at = instant_ms(event.get("timestamp"))  # en segundos: dos del mismo segundo empatan
@@ -469,7 +470,10 @@ def receive_social(
         ctx, contact_id=identity.contact_id, channel_account_id=account.pk,
         external_message_id=message["mid"], body=body, message_type=message_type,
         provider_at=at, contact_identity_id=identity.pk, standby=standby,
+        social_media=found[:2] if found else None,
     )  # fmt: skip
+    if created and found and found[2]:  # solo el primero se baja; el resto se cuenta
+        logger.info("media.extra_attachments", channel_account_id=str(account.pk), count=found[2])
     if standby:
         logger.info("meta.webhook.standby", channel_account_id=str(account.pk))
     if created:

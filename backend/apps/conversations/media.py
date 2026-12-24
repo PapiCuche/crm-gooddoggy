@@ -9,7 +9,8 @@ base, que también los hace cumplir, `0022`), preguntar el id a la Graph API y b
 magic bytes (MEDIA-03: un documento, solo PDF y nunca cifrado), guardar el blob con la clave del
 intento y **cerrar** solo si el reclamo sigue siendo suyo. Lo que declara Meta (tipo, tamaño,
 nombre, pie, `sha256`) no se guarda. Registros: ids, códigos y la clase de un error; nunca la URL,
-el token ni el texto de un error."""
+el token ni el texto de un error. MEDIA-04a: Instagram y Messenger, de la URL sellada y sin token.
+"""
 
 import datetime as dt
 import hashlib
@@ -17,7 +18,7 @@ import json
 import re
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import IO, Any, cast
 from uuid import UUID
 
@@ -92,6 +93,11 @@ FTYP = {  # la marca principal de una caja `ftyp`, por clase
     **dict.fromkeys((b"isom", b"iso2", b"mp41", b"mp42", b"avc1"), ("VIDEO", "video/mp4")),
     **dict.fromkeys((b"3gp4", b"3gp5", b"3gp6"), ("VIDEO", "video/3gpp")),
 }
+# MEDIA-04a (ADR-054 §3): `attachments[].type` de Instagram y Messenger que se bajan, y su clase.
+# Nada de una historia (Meta: «must not store»): ni el adjunto ni el mensaje que la responde.
+SOCIAL_KINDS = {"image": "IMAGE", "audio": "AUDIO", "video": "VIDEO", "file": "DOCUMENT"}
+STORIES = frozenset({"story_mention", "story", "ig_story"})
+SEALED_URL = "media.cdn_url"  # el propósito de `core.sealed` de la URL de la CDN
 EXTENSIONS = {
     "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "audio/ogg": "ogg",
     "audio/amr": "amr", "audio/aac": "aac", "audio/mpeg": "mp3", "audio/mp4": "m4a",
@@ -110,9 +116,10 @@ class Claim:
     attachment_id: UUID
     attempt_id: UUID
     kind: str
-    media_id: str
+    media_id: str | None
     number: str
-    credential_id: UUID
+    credential_id: UUID | None
+    sealed_url: bytes | None = field(default=None, repr=False)  # MEDIA-04a: sin el token
 
 
 def found(kind: Any, payload: dict[str, Any]) -> tuple[str, str] | None:
@@ -140,6 +147,48 @@ def attach(ctx: TenantContext, message: Message, kind: str, media_id: str) -> No
     )  # fmt: skip
     emit(ctx, "message_attachment.pending", aggregate_type="message_attachment",
          aggregate_id=made.pk)  # fmt: skip
+
+
+def found_social(message: dict[str, Any]) -> tuple[str, str | None, int] | None:
+    """MEDIA-04a: la clase y la URL del **primer** adjunto `image`, `audio`, `video` o `file` de
+    un mensaje de Instagram o Messenger (la URL, `None` si no pasa `http.check_cdn_url`) y cuántos
+    más de esos traía; `None` sin `META_CDN_HOSTS` (apagado), sin ninguno o con una historia."""
+    found = message.get("attachments")
+    rows = [a for a in found if isinstance(a, dict)] if isinstance(found, list) else []
+    reply = message.get("reply_to")
+    story = isinstance(reply, dict) and "story" in reply
+    if not settings.META_CDN_HOSTS or story or any(a.get("type") in STORIES for a in rows):
+        return None
+    media = [a for a in rows if isinstance(a.get("type"), str) and a["type"] in SOCIAL_KINDS]
+    if not media:
+        return None
+    payload = media[0].get("payload")
+    url = payload.get("url") if isinstance(payload, dict) else None
+    try:
+        http.check_cdn_url(url) if isinstance(url, str) else None
+    except http.BlockedDestination:
+        url = None
+    return SOCIAL_KINDS[media[0]["type"]], url if isinstance(url, str) else None, len(media) - 1
+
+
+def _owner(organization_id: UUID, attachment_id: UUID) -> str:
+    return f"attachment:{organization_id}:{attachment_id}"  # atada a la fila y a la organización
+
+
+def attach_url(ctx: TenantContext, message: Message, kind: str, url: str | None) -> None:
+    """MEDIA-04a: el adjunto de un mensaje de Instagram o Messenger **recién creado**: `PENDING`
+    con la URL sellada y su evento, o, si la URL no valía (`None`), `FAILED` `HOST_NOT_ALLOWED`
+    sin URL ni evento. En la transacción de `commands.record_inbound`."""
+    pk = new_id()
+    rows = MessageAttachment.objects.using(require_scope(ctx))
+    if url is None:
+        rows.create(id=pk, message_id=message.pk, kind=kind, download_status="FAILED",
+                    failure_code="HOST_NOT_ALLOWED", attempts=0)  # fmt: skip
+        return
+    hidden = sealed.seal(SEALED_URL, _owner(ctx.organization_id, pk), url.encode())
+    rows.create(id=pk, message_id=message.pk, kind=kind, source_url_sealed=hidden,
+                download_status="PENDING", attempts=0)  # fmt: skip
+    emit(ctx, "message_attachment.pending", aggregate_type="message_attachment", aggregate_id=pk)
 
 
 def _close(alias: str, pk: UUID, status: str, code: str | None = None, **more: Any) -> None:
@@ -195,17 +244,18 @@ def claim(ctx: TenantContext, attachment_id: UUID) -> Claim | int | None:
     if message.revoked_at is not None:  # eliminado en el teléfono (F7-13h): ya no se baja
         _close(alias, row.pk, "FAILED", "UNAVAILABLE")
         return None
+    social = row.source_url_sealed is not None  # MEDIA-04a: la URL de la CDN, sin token
     account = ChannelAccount.objects.using(alias).filter(
-        pk=message.channel_account_id, platform="WHATSAPP", status="CONNECTED",
-        deleted_at__isnull=True,
+        pk=message.channel_account_id, status="CONNECTED", deleted_at__isnull=True,
+        platform__in=("INSTAGRAM", "MESSENGER") if social else ("WHATSAPP",),
     ).first()  # fmt: skip
     if account is None:
         _close(alias, row.pk, "FAILED", "CHANNEL_UNAVAILABLE")
         return None
-    credential = Credential.objects.using(alias).filter(
+    credential = None if social else Credential.objects.using(alias).filter(
         pk=account.credential_id, owner_id=account.pk, revoked_at__isnull=True
     ).first()  # fmt: skip
-    if credential is None:  # sin credencial viva no se llama a Meta
+    if credential is None and not social:  # sin credencial viva no se llama a Meta
         _close(alias, row.pk, "FAILED", "TOKEN_INVALID")
         return None
     attempt = new_id()
@@ -213,8 +263,9 @@ def claim(ctx: TenantContext, attachment_id: UUID) -> Claim | int | None:
         alias, row.pk, "DOWNLOADING", attempts=row.attempts + 1, attempt_id=attempt,
         lease_until=now + LEASE, not_before=None,
     )  # fmt: skip
-    return Claim(row.pk, attempt, row.kind, row.external_media_id,
-                 account.external_account_id, credential.pk)  # fmt: skip
+    return Claim(row.pk, attempt, row.kind, row.external_media_id, account.external_account_id,
+                 credential.pk if credential else None,
+                 bytes(row.source_url_sealed) if social else None)  # fmt: skip
 
 
 def _mine(alias: str, got: Claim) -> MessageAttachment | None:  # bloqueada, si sigue siendo suya
@@ -395,6 +446,46 @@ def _download(token: str, got: Claim, deadline: float) -> Sink:
     raise AssertionError("no llega")  # pragma: no cover
 
 
+def _download_cdn(ctx: TenantContext, got: Claim, deadline: float) -> Sink:
+    """MEDIA-04a: la URL sellada, abierta solo para este intento y comprobada otra vez (la lista
+    pudo cambiar), bajada sin token ni cabecera alguna (`META_CDN_HOSTS`). 403, 404 o 410 de la
+    CDN: `EXPIRED` (no hay otra URL que pedir). Nunca se registra ni sale en un error."""
+    assert got.sealed_url is not None  # noqa: S101 — solo la llama `fetch` con la URL
+    try:
+        url = sealed.unseal(SEALED_URL, _owner(ctx.organization_id, got.attachment_id),
+                            got.sealed_url).decode()  # fmt: skip
+    except sealed.SealError:  # sin la clave de esa versión (del despliegue), o de otra fila
+        version = int.from_bytes(got.sealed_url[1:3], "big")
+        raise Stop("UNAVAILABLE" if sealed.has_key(version) else RETRY) from None
+    try:
+        http.check_cdn_url(url)
+    except http.BlockedDestination:
+        raise Stop("HOST_NOT_ALLOWED") from None
+    sink, status = Sink(), 0
+    try:
+        status = http.download(
+            url, cast(IO[bytes], sink), max_bytes=CAPS[got.kind],
+            hosts=settings.META_CDN_HOSTS, seconds=max(deadline - time.monotonic(), 1.0),
+        )  # fmt: skip
+    except http.ResponseTooLarge:
+        raise Stop("TOO_LARGE") from None
+    except http.UnsupportedEncoding:
+        raise Stop("UNAVAILABLE") from None
+    except http.NonPublicAddress:
+        raise _refused(got, "media") from None
+    except http.BlockedDestination, http.HTTPError, OSError:
+        raise Stop(RETRY) from None
+    finally:
+        del url
+        if status != 200:
+            sink.file.close()
+    if status == 200:
+        return sink
+    if status in (403, 404, 410):
+        raise Stop("EXPIRED")
+    raise Stop(RETRY if status == 429 or status >= 500 else "UNAVAILABLE")
+
+
 def _drop(key: str, got: Claim) -> None:
     try:
         storage.storage().delete(key)
@@ -472,12 +563,18 @@ def fetch(organization_id: UUID, attachment_id: UUID) -> tuple[str, int | None]:
         return "WAIT", got
     sink = None
     try:
-        token = _token(ctx, got)
-        try:
-            sink = _download(token, got, time.monotonic() + BUDGET)
-        finally:
-            del token
+        if got.sealed_url is not None:
+            sink = _download_cdn(ctx, got, time.monotonic() + BUDGET)
+        else:
+            token = _token(ctx, got)
+            try:
+                sink = _download(token, got, time.monotonic() + BUDGET)
+            finally:
+                del token
         found = sniff(sink.file)
+        social = got.sealed_url is not None
+        if social and found is not None and (got.kind, found[0]) == ("IMAGE", "STICKER"):
+            found = ("IMAGE", found[1])  # en Instagram y Messenger, `image` incluye el sticker WebP
         if found is None or found[0] != got.kind:
             raise Stop("TYPE_NOT_ALLOWED" if found is None else "TYPE_MISMATCH")
         if found[0] == "DOCUMENT" and encrypted(sink.file):

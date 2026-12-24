@@ -1017,20 +1017,25 @@ MEDIA_KINDS = ("IMAGE", "AUDIO", "VIDEO", "STICKER", "DOCUMENT")  # documento: s
 MEDIA_STATUSES = ("PENDING", "DOWNLOADING", "DONE", "FAILED", "EXPIRED")
 MEDIA_FAILURES = (
     "TOKEN_INVALID", "CHANNEL_UNAVAILABLE", "UNAVAILABLE", "TOO_LARGE", "TYPE_NOT_ALLOWED",
-    "TYPE_MISMATCH", "ENCRYPTED",
+    "TYPE_MISMATCH", "ENCRYPTED", "HOST_NOT_ALLOWED",
 )  # fmt: skip  # `ENCRYPTED`: un PDF cifrado, que el antivirus no puede revisar entero (MEDIA-03)
+# MEDIA-04a: `HOST_NOT_ALLOWED`, la URL de un adjunto de Instagram o Messenger que no se guarda.
+OPEN_MEDIA = models.Q(download_status__in=("PENDING", "DOWNLOADING"))
 
 
 class MessageAttachment(TenantModel):
     """El medio de un mensaje entrante (F7-09a1b; ADR-029 §7), uno por mensaje; de Meta solo su id.
-    La máquina de estados la cumple el disparador de `0021`; `attempt_id`: el intento y su blob."""
+    La máquina de estados la cumple el disparador de `0021`; `attempt_id`: el intento y su blob.
+    MEDIA-04a: de Instagram o Messenger, en vez del id, la URL de la CDN sellada mientras está
+    abierto (`media.attach_url`); el disparador (`0100`) la borra al cerrarlo."""
 
     id = uuid7_primary_key()
     message = models.ForeignKey(
         Message, models.PROTECT, related_name="+", db_constraint=False, db_index=False
     )
     kind = models.CharField(max_length=8)
-    external_media_id = models.CharField(max_length=30)
+    external_media_id = models.CharField(max_length=30, null=True)  # noqa: DJ001
+    source_url_sealed = models.BinaryField(null=True, editable=False)
     download_status = models.CharField(max_length=12, default="PENDING")
     failure_code = models.CharField(max_length=24, null=True, blank=True)  # noqa: DJ001
     attempts = models.PositiveSmallIntegerField(default=0)
@@ -1081,6 +1086,21 @@ class MessageAttachment(TenantModel):
                 condition=~models.Q(download_status="DOWNLOADING")
                 | models.Q(attempt_id__isnull=False, lease_until__isnull=False),
                 name="message_attachments_lease_ck",
+            ),
+            models.CheckConstraint(  # MEDIA-04a: el id o la URL sellada, nunca los dos; abierto,
+                condition=(  # uno de ellos; cerrado, sin la URL
+                    (
+                        models.Q(external_media_id__isnull=True)
+                        | models.Q(source_url_sealed__isnull=True)
+                    )
+                    & (
+                        ~OPEN_MEDIA
+                        | models.Q(external_media_id__isnull=False)
+                        | models.Q(source_url_sealed__isnull=False)
+                    )
+                    & (OPEN_MEDIA | models.Q(source_url_sealed__isnull=True))
+                ),  # fmt: skip
+                name="message_attachments_source_ck",
             ),
         ]
 
