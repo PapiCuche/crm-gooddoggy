@@ -1,4 +1,4 @@
-"""MEDIA-04a: valida los `CHECK` que la `0100` dejó `NOT VALID`, con `SHARE UPDATE EXCLUSIVE` (no
+"""MEDIA-04a: valida los `CHECK` que la `0101` dejó `NOT VALID`, con `SHARE UPDATE EXCLUSIVE` (no
 impide leer ni escribir) y `lock_timeout` de 5 s. Hacia atrás no hace nada."""
 
 from django.db import migrations
@@ -8,7 +8,7 @@ CHECKS = ("message_attachments_failure_ck", "message_attachments_source_ck")
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("conversations", "0100_social_media_source"),
+        ("conversations", "0101_social_media_source"),
     ]
 
     operations = [

@@ -1027,7 +1027,7 @@ class MessageAttachment(TenantModel):
     """El medio de un mensaje entrante (F7-09a1b; ADR-029 §7), uno por mensaje; de Meta solo su id.
     La máquina de estados la cumple el disparador de `0021`; `attempt_id`: el intento y su blob.
     MEDIA-04a: de Instagram o Messenger, en vez del id, la URL de la CDN sellada mientras está
-    abierto (`media.attach_url`); el disparador (`0100`) la borra al cerrarlo."""
+    abierto (`media.attach_url`); el disparador (`0101`) la borra al cerrarlo."""
 
     id = uuid7_primary_key()
     message = models.ForeignKey(

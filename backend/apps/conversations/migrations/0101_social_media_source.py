@@ -9,7 +9,7 @@
   se cambia tras el alta; al pasar a `DONE`, `FAILED` o `EXPIRED` la borra él mismo, también para
   la imagen anterior. `crm_app` no tiene `UPDATE` sobre la columna: solo el disparador la vacía.
 
-Solo catálogo, con `lock_timeout` de 5 s; los `CHECK` van `NOT VALID` y los valida la `0101`.
+Solo catálogo, con `lock_timeout` de 5 s; los `CHECK` van `NOT VALID` y los valida la `0102`.
 Desplegar y volver atrás (ADR-033 §7): la imagen anterior escribe siempre el id y nunca la URL, y
 cierra un adjunto social (su reclamo solo admite WhatsApp: `CHANNEL_UNAVAILABLE`) con la URL que
 borra el disparador. Hacia atrás: se niega si ya hay un adjunto sin id (nada se pierde callado)."""
@@ -28,7 +28,7 @@ BEFORE = importlib.import_module(
 DOCS = importlib.import_module("apps.conversations.migrations.0090_inbound_documents")
 # La condición del alta en `0026`: lo que va entre el `IF TG_OP = 'INSERT'` y su `RAISE`.
 BORN = BEFORE.NEW.split("    IF TG_OP = 'INSERT' THEN\n", 1)[-1].split("            RAISE", 1)[0]
-BORN_NOW = """        -- 0100: o nace FAILED HOST_NOT_ALLOWED, sin id ni URL (la URL no valía).
+BORN_NOW = """        -- 0101: o nace FAILED HOST_NOT_ALLOWED, sin id ni URL (la URL no valía).
         IF NOT ((NEW.download_status = 'PENDING' AND NEW.failure_code IS NULL)
                 OR (NEW.download_status = 'FAILED' AND NEW.failure_code = 'HOST_NOT_ALLOWED'
                     AND NEW.external_media_id IS NULL AND NEW.source_url_sealed IS NULL))
@@ -37,7 +37,7 @@ BORN_NOW = """        -- 0100: o nace FAILED HOST_NOT_ALLOWED, sin id ni URL (la
            OR NEW.file_id IS NOT NULL THEN
 """
 END = "    RETURN NEW;\nEND\n"
-SEALED = """    -- 0100: la URL sellada no se pone ni se cambia tras el alta, y se borra al cerrar.
+SEALED = """    -- 0101: la URL sellada no se pone ni se cambia tras el alta, y se borra al cerrar.
     IF NEW.source_url_sealed IS NOT NULL
        AND NEW.source_url_sealed IS DISTINCT FROM OLD.source_url_sealed THEN
         RAISE EXCEPTION 'message_attachments_advance: la URL sellada no cambia'
@@ -52,7 +52,7 @@ if (
     or BEFORE.NEW.count(END) != 1
     or not BORN.endswith("OR NEW.file_id IS NOT NULL OR NEW.failure_code IS NOT NULL THEN\n")
 ):
-    raise RuntimeError("0100: el cuerpo de 0026 no es el esperado")
+    raise RuntimeError("0101: el cuerpo de 0026 no es el esperado")
 NEW = BEFORE.NEW.replace(BORN, BORN_NOW).replace(END, SEALED + END)
 TABLE = "public.message_attachments"
 OPEN_MEDIA = models.Q(download_status__in=("PENDING", "DOWNLOADING"))
@@ -94,18 +94,18 @@ def refuse(apps: Any, editor: Any) -> None:
     with editor.connection.cursor() as cursor:
         cursor.execute("SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user")
         if not cursor.fetchone()[0]:
-            raise RuntimeError("conversations 0100: run as crm_migrator with BYPASSRLS")
+            raise RuntimeError("conversations 0101: run as crm_migrator with BYPASSRLS")
         cursor.execute(
             "SELECT count(*) FROM public.message_attachments WHERE external_media_id IS NULL"
         )
         count = cursor.fetchone()[0]
     if count:
-        raise RuntimeError(f"conversations 0100: {count} attachments without a Meta media id")
+        raise RuntimeError(f"conversations 0101: {count} attachments without a Meta media id")
 
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("conversations", "0099_ingress_arrival_ids"),
+        ("conversations", "0100_coexistence_sync_open"),
     ]
 
     operations = [
