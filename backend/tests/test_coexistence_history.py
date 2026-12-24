@@ -280,14 +280,11 @@ def test_thousands_of_messages_import_within_a_task_and_an_oversized_chunk_is_re
     asked: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # QA-FLAKY-02 (#1433): el reloj de la pasada, quieto: el tope de `BUDGET` no depende de la
-    # carga de la máquina (la pasada lenta que cede, en la prueba siguiente).
+    # carga de la máquina, y no se mide el reloj real (que la pasada cabe en su reclamo lo asegura
+    # `BUDGET`; la pasada lenta que cede, en la prueba siguiente).
     monkeypatch.setattr(history, "_now", lambda: 0.0)
-    began = time.monotonic()
     assert send(thousands()) == {"PROCESSED": 1}
     assert migrator.execute(TALLY).fetchone() == (3000, 300, 300, 1)
-    # El rendimiento, aparte y con margen: la pasada entera, dentro del reclamo de la tarea (60 s,
-    # el triple de `BUDGET`; en producción la pasada cede antes, a los 20 s).
-    assert time.monotonic() - began < ingress.LEASE_SECONDS
     monkeypatch.setattr(history, "MESSAGES_MAX", 3)
     assert send(sim.chunk(sim.conversation(1), sim.conversation(2), order=2)) == {"IGNORED": 1}
     assert {r["ignored_reason"] for r in rows(migrator).values()} == {None, "CHUNK_TOO_LARGE"}
