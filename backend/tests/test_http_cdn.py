@@ -29,9 +29,15 @@ REFUSED = [
     "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1", "https://graph.facebook.com/a",
     "//x.fbcdn.net/a", "https://x.fbcdn.net@evil.com/a", "https://evil.com/x.fbcdn.net",
     "https://a%25.fbcdn.net/a", "https://a%ff.fbcdn.net/a", "https://x..fbcdn.net/a",
-    "https://x_y.fbcdn.net/a",
+    "https://x_y.fbcdn.net/a", f"https://{'a' * 64}.fbcdn.net/a", "https://-a.fbcdn.net/a",
+    "https://a-.fbcdn.net/a", "https://-.fbcdn.net/a", f"https://b{'a.' * 122}fbcdn.net/a",
 ]  # fmt: skip
-ACCEPTED = ["https://fbcdn.net/a", f"https://{CDN_HOST}/a?b=1", "https://x.fbcdn.net:443/a"]
+ACCEPTED = [
+    f"https://{'a' * 63}.{'b' * 63}.{'c' * 63}.{'d' * 51}.fbcdn.net/a",
+    "https://fbcdn.net/a",
+    f"https://{CDN_HOST}/a?b=1",
+    "https://x.fbcdn.net:443/a",
+]
 
 
 @pytest.fixture(autouse=True)
@@ -157,6 +163,14 @@ def test_the_resolver_errors_name_no_host(monkeypatch: pytest.MonkeyPatch) -> No
     with pytest.raises(http.BlockedDestination) as caught:
         http.resolve_public(CDN_HOST, 443)
     assert CDN_HOST not in chain(caught.value)
+
+    def idna(*_: Any, **__: Any) -> Any:  # lo que lanza `getaddrinfo` con una etiqueta de 64
+        raise UnicodeError("encoding with 'idna' codec failed", f"{'a' * 64}.{CDN_HOST}")
+
+    monkeypatch.setattr(socket, "getaddrinfo", idna)
+    with pytest.raises(http.BlockedDestination) as bad:
+        http.resolve_public(CDN_HOST, 443)
+    assert "fbcdn" not in chain(bad.value)
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", ("10.0.0.1", 443))])
     with pytest.raises(http.NonPublicAddress) as private:
         http.resolve_public(CDN_HOST, 443)
