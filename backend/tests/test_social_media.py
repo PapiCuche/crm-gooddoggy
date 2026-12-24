@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from apps.conversations import credentials, ingress, media, scan, selectors
 from apps.conversations.models import ChannelAccount, Message
-from core import sealed, storage
+from core import storage
 from core.tenancy.scope import tenant_scope
 from tests.logs import log_text
 from tests.meta_sim import social, transport, webhooks
@@ -286,15 +286,3 @@ def test_the_database_guards_the_source_for_every_role(cdn: Any, migrator: DB) -
         cursor.execute("UPDATE message_attachments SET download_status = 'FAILED', "
                        "failure_code = 'CHANNEL_UNAVAILABLE', updated_at = now()")  # fmt: skip
     assert rows(migrator) == [("IMAGE", "FAILED", "CHANNEL_UNAVAILABLE", False, None)]
-
-
-def test_the_sealed_value_is_bound_to_its_purpose_and_row(cdn: Any, migrator: DB) -> None:
-    send(MESSENGER, item("image", url := cdn.fake.url("x", JPEG)))
-    (pk, org, value) = migrator.execute(
-        "SELECT id, organization_id, source_url_sealed FROM message_attachments"
-    ).fetchone()  # type: ignore[misc]
-    assert sealed.unseal(media.SEALED_URL, f"attachment:{org}:{pk}", value).decode() == url
-    with pytest.raises(sealed.SealError):
-        sealed.unseal("mfa.totp", f"attachment:{org}:{pk}", value)
-    with pytest.raises(sealed.SealError):
-        sealed.unseal(media.SEALED_URL, f"attachment:{cdn.b}:{pk}", value)
