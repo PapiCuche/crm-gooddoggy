@@ -29,6 +29,7 @@ FUNCTIONS = (
     "public.messages_sending_organizations(timestamptz, integer)",  # F7-05c, SECURITY DEFINER
     "public.channel_accounts_health_due(timestamptz, integer)",  # F7-06b, SECURITY DEFINER
     "public.channel_accounts_sync_due(interval, interval, integer)",  # F7-13d6, SECURITY DEFINER
+    "public.channel_accounts_sync_open(uuid, integer)",  # F7-13d23, SECURITY DEFINER
     "public.credentials_stale_organizations(integer, integer)",  # F7-02b, SECURITY DEFINER
     "public.ai_provider_keys_stale_organizations(integer, integer)",  # F8-03a, SECURITY DEFINER
     "public.webhook_ingress_insert(text, text, text, text, text, jsonb)",  # F7-03b
