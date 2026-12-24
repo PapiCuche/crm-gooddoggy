@@ -15,7 +15,7 @@ En producción picomatch solo llega por `next-intl > @parcel/watcher > picomatch
 
 ## Decision
 
-- `frontend/pnpm-workspace.yaml` ignora **solo** GHSA-fc5q-39xc-vjpf con `auditConfig.ignoreGhsas` (la clave que pnpm 12.8.1 aplica y la que escribe `pnpm audit --ignore`; `audit.ignoreGhsas` no tiene efecto y se descarta). Vale igual para el CI y para `make check`: los comandos, `--prod` y `--audit-level=high` no cambian.
+- `frontend/pnpm-workspace.yaml` ignora **solo** GHSA-fc5q-39xc-vjpf con `auditConfig.ignoreGhsas` (la clave que pnpm 12.8.1 aplica, igual que 12.10.0 según se comprobó en SEC-DEV-08, #1434, y la que escribe `pnpm audit --ignore`; `audit.ignoreGhsas` no tiene efecto y se descarta). Vale igual para el CI y para `make check`: los comandos, `--prod` y `--audit-level=high` no cambian.
 - La entrada lleva su caducidad en la misma línea (`# caduca: 2026-12-01`) y un comentario con la ruta, el motivo, este ADR y el issue de retirada.
 - `frontend/src/build/audit-exceptions.test.ts` (Vitest, en `pnpm test`, que corre antes de la auditoría en el CI y en `make check`) hace cumplir la decisión:
   - el archivo ignora exactamente un aviso, GHSA-fc5q, con su fecha al lado;

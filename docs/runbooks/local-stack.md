@@ -6,7 +6,7 @@
 ## Requisitos
 
 - Docker con Compose v2.
-- Para `make check`: uv 0.12.19, pnpm 12.8.1 (Node 24.21.0) y gitleaks 8.30.1 en el `PATH`, las mismas versiones que CI (ADR-012). Opcional: `pre-commit install`.
+- Para `make check`: uv 0.12.19, pnpm 12.10.0 (Node 24.21.0) y gitleaks 8.30.1 en el `PATH`, las mismas versiones que CI (ADR-012). Opcional: `pre-commit install`.
 
 ## 1. Configuración
 
