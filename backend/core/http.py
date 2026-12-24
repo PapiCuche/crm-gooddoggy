@@ -25,6 +25,7 @@ HTTPError = urllib3.exceptions.HTTPError  # lo que lanza una petición que no ll
 MAX_RESPONSE = 1 << 20  # una respuesta mayor no es de un servicio de la allowlist: se corta
 DOWNLOAD_SECONDS = 90.0  # plazo total de una descarga (ver `download`: qué cubre y qué no)
 CHUNK = 64 * 1024
+LABEL = re.compile(r"[a-z0-9-]+")  # una etiqueta de un host de la CDN (MEDIA-04a)
 CDN_URL_MAX = 2048  # MEDIA-04a: la URL de un adjunto de Instagram o Messenger (ADR-054 §3)
 # Cabeceras que el llamador no puede poner: las del destino (sale de la URL) y las de enmarcado.
 FORBIDDEN_HEADERS = frozenset({"host", "transfer-encoding", "content-length", "connection"})
@@ -259,8 +260,9 @@ def never_connected(error: BaseException) -> bool:
 
 def in_family(host: str, entries: Iterable[str]) -> bool:
     """D-MEDIA-10 (ADR-054 §3): una entrada `.sufijo` casa solo en límite de etiqueta (`host` es el
-    sufijo sin el punto o termina en `.sufijo`); otra, solo el host exacto. Sin IDN (`xn--`)."""
-    if "xn--" in host:
+    sufijo sin el punto o termina en `.sufijo`); otra, solo el host exacto. Cada etiqueta, no vacía
+    y solo `[a-z0-9-]` (ni `%`, ni `_`, ni `..`); sin IDN (`xn--`)."""
+    if "xn--" in host or not all(LABEL.fullmatch(label) for label in host.split(".")):
         return False
     return any(
         host == entry or (entry.startswith(".") and (host == entry[1:] or host.endswith(entry)))

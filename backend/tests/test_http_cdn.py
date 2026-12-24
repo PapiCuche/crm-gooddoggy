@@ -28,6 +28,8 @@ REFUSED = [
     "http://x.fbcdn.net/a", "https://x.fbcdn.net/a#frag", f"https://x.fbcdn.net/{'a' * 2048}",
     "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1", "https://graph.facebook.com/a",
     "//x.fbcdn.net/a", "https://x.fbcdn.net@evil.com/a", "https://evil.com/x.fbcdn.net",
+    "https://a%25.fbcdn.net/a", "https://a%ff.fbcdn.net/a", "https://x..fbcdn.net/a",
+    "https://x_y.fbcdn.net/a",
 ]  # fmt: skip
 ACCEPTED = ["https://fbcdn.net/a", f"https://{CDN_HOST}/a?b=1", "https://x.fbcdn.net:443/a"]
 

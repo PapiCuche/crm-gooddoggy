@@ -145,6 +145,14 @@ def test_stories_shares_fallbacks_and_text_create_no_attachment(
     assert rows(migrator) == [] and cdn.fake.seen == []
 
 
+def test_a_malformed_attachment_type_is_skipped_and_the_next_media_is_taken(
+    cdn: Any, migrator: DB
+) -> None:
+    bad = [{"type": t, "payload": {"url": "U"}} for t in (["story"], {"a": 1}, 7, None)]
+    send(INSTAGRAM, *bad, item("image", cdn.fake.url("x", JPEG)))
+    assert [r[:2] for r in rows(migrator)] == [("IMAGE", "PENDING")]
+
+
 def test_with_the_list_empty_nothing_is_created_as_today(
     cdn: Any, migrator: DB, settings: Any
 ) -> None:
@@ -251,13 +259,15 @@ def test_a_sealed_url_copied_to_another_row_or_org_never_opens_nor_reaches_the_n
             status="CONNECTED", credential_id=stored.pk, last_healthcheck_at=timezone.now()
         )
     send(MESSENGER, item("image", "https://evilfbcdn.net/x"), mid="m_B", to=OTHER_ACCOUNT_ID)
+    send(MESSENGER, item("image", "https://evilfbcdn.net/x"), mid="m_A2")  # otra fila de A
     sql = ("INSERT INTO message_attachments (id, organization_id, message_id, kind, "
            "source_url_sealed, download_status, attempts, created_at, updated_at) SELECT "
            "uuidv7(), organization_id, id, 'IMAGE', %s, 'PENDING', 0, now(), now() FROM messages "
-           "WHERE external_message_id = 'm_B' RETURNING id")  # fmt: skip
-    migrator.execute("DELETE FROM message_attachments WHERE organization_id = %s", [cdn.b])
-    (theirs,) = migrator.execute(sql, [stolen]).fetchone()  # type: ignore[misc]
-    assert media.fetch(cdn.b, theirs) == ("UNAVAILABLE", None) and cdn.fake.seen == []
+           "WHERE external_message_id = %s RETURNING id")  # fmt: skip
+    migrator.execute("DELETE FROM message_attachments WHERE download_status = 'FAILED'")
+    for org, mid in ((cdn.b, "m_B"), (cdn.a, "m_A2")):  # otra organización y otra fila de la misma
+        (theirs,) = migrator.execute(sql, [stolen, mid]).fetchone()  # type: ignore[misc]
+        assert media.fetch(org, theirs) == ("UNAVAILABLE", None) and cdn.fake.seen == []
 
 
 def test_the_url_never_reaches_logs_audit_outbox_or_the_api_even_when_it_fails(

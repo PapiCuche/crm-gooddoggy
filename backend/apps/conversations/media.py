@@ -156,7 +156,11 @@ def found_social(message: dict[str, Any]) -> tuple[str, str | None, int] | None:
     rows = [a for a in found if isinstance(a, dict)] if isinstance(found, list) else []
     reply = message.get("reply_to")
     story = isinstance(reply, dict) and "story" in reply
-    if not settings.META_CDN_HOSTS or story or any(a.get("type") in STORIES for a in rows):
+    if (
+        not settings.META_CDN_HOSTS
+        or story
+        or any(isinstance(a.get("type"), str) and a["type"] in STORIES for a in rows)
+    ):
         return None
     media = [a for a in rows if isinstance(a.get("type"), str) and a["type"] in SOCIAL_KINDS]
     if not media:
