@@ -150,9 +150,8 @@ def attach(ctx: TenantContext, message: Message, kind: str, media_id: str) -> No
 
 
 def found_social(message: dict[str, Any]) -> tuple[str, str | None, int] | None:
-    """MEDIA-04a: la clase y la URL del **primer** adjunto `image`, `audio`, `video` o `file` de
-    un mensaje de Instagram o Messenger (la URL, `None` si no pasa `http.check_cdn_url`) y cuántos
-    más de esos traía; `None` sin `META_CDN_HOSTS` (apagado), sin ninguno o con una historia."""
+    """MEDIA-04a: clase, URL (`None` si no pasa `http.check_cdn_url`) y cuántos más trae, del primer
+    adjunto que se baja; `None` sin `META_CDN_HOSTS` (apagado), sin ninguno o con una historia."""
     found = message.get("attachments")
     rows = [a for a in found if isinstance(a, dict)] if isinstance(found, list) else []
     reply = message.get("reply_to")
@@ -176,9 +175,8 @@ def _owner(organization_id: UUID, attachment_id: UUID) -> str:
 
 
 def attach_url(ctx: TenantContext, message: Message, kind: str, url: str | None) -> None:
-    """MEDIA-04a: el adjunto de un mensaje de Instagram o Messenger **recién creado**: `PENDING`
-    con la URL sellada y su evento, o, si la URL no valía (`None`), `FAILED` `HOST_NOT_ALLOWED`
-    sin URL ni evento. En la transacción de `commands.record_inbound`."""
+    """MEDIA-04a, en la transacción de `record_inbound`: `PENDING` con la URL sellada y su evento o,
+    sin URL válida (`None`), `FAILED` `HOST_NOT_ALLOWED` sin URL ni evento."""
     pk = new_id()
     rows = MessageAttachment.objects.using(require_scope(ctx))
     if url is None:
@@ -447,9 +445,8 @@ def _download(token: str, got: Claim, deadline: float) -> Sink:
 
 
 def _download_cdn(ctx: TenantContext, got: Claim, deadline: float) -> Sink:
-    """MEDIA-04a: la URL sellada, abierta solo para este intento y comprobada otra vez (la lista
-    pudo cambiar), bajada sin token ni cabecera alguna (`META_CDN_HOSTS`). 403, 404 o 410 de la
-    CDN: `EXPIRED` (no hay otra URL que pedir). Nunca se registra ni sale en un error."""
+    """MEDIA-04a: la URL sellada, abierta y comprobada otra vez solo aquí, bajada sin token ni
+    cabecera (`META_CDN_HOSTS`); 403, 404 o 410: `EXPIRED`. Nunca se registra ni va en un error."""
     assert got.sealed_url is not None  # noqa: S101 — solo la llama `fetch` con la URL
     try:
         url = sealed.unseal(SEALED_URL, _owner(ctx.organization_id, got.attachment_id),

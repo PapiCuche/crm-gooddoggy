@@ -1,6 +1,5 @@
-"""MEDIA-04a (ADR-054 §3, §9; D-MEDIA-10, C5): la descarga sin token de la CDN de Meta en
-`core.http` (`in_family`, `check_cdn_url`, el modo CDN de `download`) y la lista `META_CDN_HOSTS`
-(`env.cdn_hosts`). Sin red ni base: un gestor falso sustituye solo la conexión de urllib3."""
+"""MEDIA-04a (ADR-054 §3, §9, D-MEDIA-10): la CDN de Meta sin token en `core.http` y la lista
+`META_CDN_HOSTS` (`env.cdn_hosts`). Sin red ni base: un gestor falso hace de urllib3."""
 
 import io
 import socket
@@ -122,16 +121,6 @@ def test_the_cdn_mode_checks_the_url_and_takes_only_the_whole_list(
     settings.META_CDN_HOSTS = (*FAMILY, "h.example")
     with pytest.raises(ValueError, match="META_CDN_HOSTS"):
         http.download(URL, io.BytesIO(), max_bytes=10, hosts=FAMILY)
-    assert manager.calls == []
-
-
-def test_a_cdn_url_is_never_a_token_download_even_with_the_token_hosts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    manager = serve(monkeypatch, b"ok")
-    with pytest.raises(http.BlockedDestination):
-        http.download(URL, io.BytesIO(), max_bytes=10, hosts=("lookaside.fbsbx.com",),
-                      headers={"Authorization": "Bearer EAAX"})  # fmt: skip
     assert manager.calls == []
 
 

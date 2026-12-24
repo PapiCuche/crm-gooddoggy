@@ -31,9 +31,7 @@ CDN_HOST = "scontent-sim.xx.fbcdn.net"
 
 @dataclass
 class FakeCDN:
-    """La CDN de Meta para los adjuntos de Instagram y Messenger (MEDIA-04a): sirve cada binario
-    por su ruta, sin token (SIN VERIFICAR 4 de ADR-054), y una URL caducada contesta 403. Guarda
-    las cabeceras de cada petición (`seen`)."""
+    """MEDIA-04a: la CDN de Meta, sin token; una URL caducada da 403; `seen`, las cabeceras."""
 
     blobs: dict[str, bytes] = field(default_factory=dict)
     expired: set[str] = field(default_factory=set)

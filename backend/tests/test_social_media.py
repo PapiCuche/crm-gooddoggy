@@ -1,7 +1,5 @@
-"""MEDIA-04a (ADR-054 §3, §9; C5–C8): la foto, el audio, el video y el PDF que manda un cliente por
-Instagram o Messenger, del webhook firmado a un archivo `message-media` `CLEAN`, bajados de la CDN
-falsa (`tests/meta_sim/social.FakeCDN`) **sin token**, con la URL sellada solo mientras el adjunto
-está abierto. PostgreSQL real como `crm_app`; el simulador sustituye solo la red de `core.http`."""
+"""MEDIA-04a (ADR-054 §3, §9): del webhook de Instagram o Messenger a un `message-media` `CLEAN`,
+desde `FakeCDN` sin token y con la URL sellada. PostgreSQL real como `crm_app`."""
 
 import logging
 from types import SimpleNamespace
@@ -303,8 +301,7 @@ def test_the_database_guards_the_source_for_every_role(cdn: Any, migrator: DB) -
             cursor.execute("UPDATE message_attachments SET source_url_sealed = NULL")
     with pytest.raises(psycopg.errors.CheckViolation):  # ni el dueño la cambia por otra
         migrator.execute("UPDATE message_attachments SET source_url_sealed = '\\x0102'")
-    # La imagen anterior (rollback): su reclamo cierra el adjunto social sin tocar la URL; la base
-    # la borra igual y el `CHECK` se cumple.
+    # La imagen anterior (rollback) cierra sin tocar la URL: la base la borra.
     with tenant_scope(ctx(cdn.a)), connection.cursor() as cursor:
         cursor.execute("UPDATE message_attachments SET download_status = 'FAILED', "
                        "failure_code = 'CHANNEL_UNAVAILABLE', updated_at = now()")  # fmt: skip
