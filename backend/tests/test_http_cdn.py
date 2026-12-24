@@ -4,6 +4,7 @@
 import io
 import socket
 from typing import Any
+from unittest import mock
 from urllib.parse import urlsplit
 
 import pytest
@@ -70,12 +71,9 @@ def test_the_family_matches_only_at_a_label_boundary_and_both_parsers_read_the_s
     assert urllib3.util.parse_url(url).host == url.split("//")[1].split("/")[0].split(":")[0]
 
 
-def test_the_matcher_is_exact_for_hosts_and_by_label_for_suffixes() -> None:
-    assert http.in_family("a.b.fbcdn.net", FAMILY) and http.in_family("fbcdn.net", FAMILY)
-    assert not http.in_family("afbcdn.net", FAMILY) and not http.in_family("fbcdn.net.x", FAMILY)
-    assert http.in_family("h.example", ("h.example",))
+def test_an_exact_entry_matches_only_itself() -> None:
+    assert http.in_family("h.example", ("h.example",)) and not http.in_family("", FAMILY)
     assert not http.in_family("x.h.example", ("h.example",))
-    assert not http.in_family("xn--a.fbcdn.net", FAMILY) and not http.in_family("", FAMILY)
 
 
 def test_an_empty_list_turns_the_cdn_off(settings: Any) -> None:
@@ -156,21 +154,11 @@ def test_a_failed_cdn_download_carries_no_url_host_or_query_in_its_whole_chain(
 
 
 def test_the_resolver_errors_name_no_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(*_: Any, **__: Any) -> Any:
-        raise OSError(f"no {CDN_HOST}")
-
-    monkeypatch.setattr(socket, "getaddrinfo", fail)
-    with pytest.raises(http.BlockedDestination) as caught:
-        http.resolve_public(CDN_HOST, 443)
-    assert CDN_HOST not in chain(caught.value)
-
-    def idna(*_: Any, **__: Any) -> Any:  # lo que lanza `getaddrinfo` con una etiqueta de 64
-        raise UnicodeError("encoding with 'idna' codec failed", f"{'a' * 64}.{CDN_HOST}")
-
-    monkeypatch.setattr(socket, "getaddrinfo", idna)
-    with pytest.raises(http.BlockedDestination) as bad:
-        http.resolve_public(CDN_HOST, 443)
-    assert "fbcdn" not in chain(bad.value)
+    for failure in (OSError(f"no {CDN_HOST}"), UnicodeError("idna", f"{'a' * 64}.{CDN_HOST}")):
+        monkeypatch.setattr(socket, "getaddrinfo", mock.Mock(side_effect=failure))
+        with pytest.raises(http.BlockedDestination) as caught:  # `idna`: una etiqueta de 64
+            http.resolve_public(CDN_HOST, 443)
+        assert "fbcdn" not in chain(caught.value)
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", ("10.0.0.1", 443))])
     with pytest.raises(http.NonPublicAddress) as private:
         http.resolve_public(CDN_HOST, 443)
