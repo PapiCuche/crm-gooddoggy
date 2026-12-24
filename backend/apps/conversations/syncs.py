@@ -11,12 +11,15 @@ un código cerrado; nunca se repite. Pasadas 24 h desde el alta, `EXPIRED` sin l
 sin datos al cabo de `META_COEX_SYNC_WAIT_DAYS`, o una importación que Meta dejó a medias al cabo de
 `META_COEX_SYNC_RUN_DAYS` desde la petición, se cierra (`EXPIRED`, `close_stale`; F7-13d6, #1364):
 así deja de abrir la puerta de los procesadores de #746 y #747. La cierran la comprobación de salud
-y, para toda cuenta viva en coexistencia, la pasada propia (`sweep`). La base guarda las
+y, para toda cuenta viva en coexistencia, la pasada propia (`sweep`), que recorre por páginas de id
+las cuentas con algo abierto (F7-13d23, #1429: la búsqueda no mira plazos). La base guarda las
 transiciones (migraciones `0082` y `0089`); quién es Owner, los ajustes, los plazos y la llamada
 única son de la aplicación. Ni el token ni nada personal llega a registros, auditoría u outbox.
 """
 
 import datetime as dt
+import time
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
@@ -47,7 +50,10 @@ WANTED = "channel_account.sync_wanted"
 WINDOW = dt.timedelta(hours=24)  # Meta: cada una, dentro de las 24 h del alta [S1]
 # F7-13d6: por qué se cierra cada estado abierto al vencer su plazo (`deadlines`)
 REASONS = {"REQUESTED": "NO_DATA", "IN_PROGRESS": "STALLED"}
-SWEEP_LIMIT = 500  # cuentas por pasada (el tope de `channel_accounts_sync_due`)
+SWEEP_LIMIT = 500  # cuentas por página (el tope de `channel_accounts_sync_open`)
+SWEEP_PAGES = 20  # páginas por pasada, como mucho
+SWEEP_BUDGET = 600.0  # segundos por pasada, como mucho (la pasada es cada hora)
+_NEXT: dict[str, UUID | None] = {"after": None}  # dónde sigue la pasada siguiente (este proceso)
 # El código cerrado de cada fallo de la llamada, en orden (`TokenRejected` es un `GraphRejected`).
 FAILURES: tuple[tuple[type[Exception], str], ...] = (
     (graph.TokenRejected, "TOKEN_REJECTED"), (graph.GraphRejected, "REJECTED"),
@@ -194,27 +200,43 @@ def close_stale(ctx: TenantContext, account_id: UUID) -> int:
     return closed
 
 
-def due(limit: int = SWEEP_LIMIT) -> list[tuple[UUID, UUID]]:
-    """(organización, cuenta) con algo vencido, de una función `SECURITY DEFINER` (solo ids)."""
-    wait: list[Any] = [*deadlines().values(), limit]
+def due(after: UUID | None = None, limit: int = SWEEP_LIMIT) -> list[tuple[UUID, UUID]]:
+    """(organización, cuenta) con algo abierto y id mayor que `after`, en orden de id, de una
+    función `SECURITY DEFINER` sin plazos (solo ids): lo vencido lo decide `close_stale`."""
     with connection.cursor() as cursor:
-        cursor.execute("SELECT * FROM public.channel_accounts_sync_due(%s, %s, %s)", wait)
+        cursor.execute("SELECT * FROM public.channel_accounts_sync_open(%s, %s)", [after, limit])
         return [(UUID(str(org)), UUID(str(account))) for org, account in cursor.fetchall()]
 
 
-def sweep(limit: int = SWEEP_LIMIT) -> dict[str, int]:
-    """La pasada propia (F7-13d6): cada cuenta descubierta, en el scope de su organización, sin
-    pasar por la comprobación de salud ni llamar a Meta. Un fallo no detiene las demás y solo se
-    registra su tipo. Lo que no quepa en `limit` lo cierra la pasada siguiente."""
-    done = {"accounts": 0, "closed": 0, "failed": 0}
-    for organization_id, account_id in due(limit):
-        ctx = TenantContext(organization_id, "celery")
-        done["accounts"] += 1
-        try:
-            with tenant_scope(ctx):
-                done["closed"] += close_stale(ctx, account_id)
-        except Exception as error:  # noqa: BLE001 — una cuenta no detiene a las demás
-            logger.error("channel.sync_close_failed", error=type(error).__name__)
-            done["failed"] += 1
-    logger.info("channel.sync_sweep", **done)
+def sweep(
+    limit: int = SWEEP_LIMIT, *, clock: Callable[[], float] = time.monotonic
+) -> dict[str, int]:
+    """La pasada propia (F7-13d6): cada cuenta con algo abierto, en el scope de su organización, sin
+    pasar por la comprobación de salud ni llamar a Meta. Recorre páginas de `limit` por id hasta el
+    final, `SWEEP_PAGES` páginas o `SWEEP_BUDGET` segundos (F7-13d23): si para antes, la siguiente
+    pasada de este proceso sigue donde quedó; al final vuelve al principio. Así una cuenta que falla
+    siempre no deja sin turno a las demás. Un fallo no detiene las demás y solo se registra su tipo;
+    una pasada con fallos avisa con cifras (`channel.alert.sync_sweep_failed`)."""
+    done, pages, started = {"accounts": 0, "closed": 0, "failed": 0}, 0, clock()
+    limit = min(limit, SWEEP_LIMIT)  # una página llena (el tope de la función) no es el final
+    after, partial = _NEXT["after"], True
+    while partial and pages < SWEEP_PAGES:
+        page, pages = due(after, limit), pages + 1
+        for organization_id, account_id in page:
+            ctx, after = TenantContext(organization_id, "celery"), account_id
+            done["accounts"] += 1
+            try:
+                with tenant_scope(ctx):
+                    done["closed"] += close_stale(ctx, account_id)
+            except Exception as error:  # noqa: BLE001 — una cuenta no detiene a las demás
+                logger.error("channel.sync_close_failed", error=type(error).__name__)
+                done["failed"] += 1
+        partial = len(page) >= limit > 0
+        if partial and clock() - started >= SWEEP_BUDGET:
+            break
+    _NEXT["after"] = after if partial else None
+    figures = {**done, "pages": pages, "partial": partial}
+    logger.info("channel.sync_sweep", **figures)
+    if done["failed"]:
+        logger.error("channel.alert.sync_sweep_failed", **figures)
     return done
