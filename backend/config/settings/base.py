@@ -238,7 +238,7 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 300.0,  # F7-06b: cada 5 minutos revisa las cuentas a las que les toca
     },
     # F7-13d6: cada hora cierra las sincronizaciones de la coexistencia vencidas (cola por omisión,
-    # nunca la de `media`, la del historial); hasta 500 por pasada, el resto en la siguiente.
+    # nunca la de `media`, la del historial); páginas de 500 por id, con tope por pasada (F7-13d23).
     "conversations.close_stale_syncs": {
         "task": "conversations.close_stale_syncs",
         "schedule": 3600.0,

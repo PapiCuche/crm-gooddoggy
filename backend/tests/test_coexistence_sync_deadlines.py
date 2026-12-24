@@ -99,7 +99,7 @@ def test_an_account_the_health_check_skips_closes_a_stale_request_with_the_chann
     assert tasks.close_stale_syncs() == {"accounts": 1, "closed": 1, "failed": 0}
     assert states(org, mine) == ("EXPIRED", "REQUESTED")
     assert expired(migrator) == [wanted("contacts", "REQUESTED", "NO_DATA")]
-    assert tasks.close_stale_syncs() == {"accounts": 0, "closed": 0, "failed": 0}  # una vez
+    assert tasks.close_stale_syncs() == {"accounts": 1, "closed": 0, "failed": 0}  # una vez
 
 
 # --- Los dos plazos, de los ajustes, iguales en la pasada y en la comprobación de salud ---------
@@ -147,47 +147,7 @@ def test_a_request_without_its_date_falls_back_to_the_signup(
     assert tasks.close_stale_syncs()["closed"] == 1 and states(org, mine)[1] == "EXPIRED"
 
 
-# --- La función de descubrimiento: solo ids, solo coexistencia viva y vencida ------------------
-
-
-def test_discovery_returns_only_ids_of_live_coexistence_accounts_with_something_due(
-    orgs: dict[str, UUID], migrator: DB
-) -> None:
-    a, b = orgs["A"], orgs["B"]
-    first = coex(a, contacts_sync_state="REQUESTED")
-    other = coex(b, **number(1), history_sync_state="IN_PROGRESS")
-    gone = coex(a, **number(2), contacts_sync_state="REQUESTED")
-    fresh = coex(a, **number(3), history_sync_state="REQUESTED", contacts_sync_state="IN_PROGRESS")
-    done = coex(a, **number(4), history_sync_state="COMPLETE", contacts_sync_state="EXPIRED")
-    coex(a, **number(5))  # sin pedir nada
-    coex(a, **number(6), history_sync_state="REQUESTED")  # pedida ahora mismo
-    for pk in (first, gone, done):
-        age(migrator, pk, "contacts", 40 * DAY)
-    age(migrator, other, "history", 31 * DAY)
-    age(migrator, done, "history", 40 * DAY)
-    age(migrator, fresh, "history", 6 * DAY)
-    age(migrator, fresh, "contacts", 29 * DAY)
-    migrator.execute("UPDATE channel_accounts SET deleted_at = now() WHERE id = %s", [gone])
-    earlier = "coexistence_onboarded_at = coexistence_onboarded_at - interval '1 hour'"
-    migrator.execute(f"UPDATE channel_accounts SET {earlier} WHERE id = %s", [other])  # noqa: S608
-    assert syncs.due() == [(b, other), (a, first)]  # la más antigua primero; nada más
-    raw = "SELECT * FROM public.channel_accounts_sync_due(%s::interval, %s::interval, %s)"
-    with connection.cursor() as cursor:  # `crm_app` sin organización: solo la función ve
-        for limit, found in ((1, 1), (0, 0), (-5, 0), (None, 0)):
-            cursor.execute(raw, ["7 days", "30 days", limit])
-            assert len(cursor.fetchall()) == found, limit
-        for empty in ("0", None, "-3 days"):  # defensa: nunca menos de un día
-            cursor.execute(raw, [empty, empty, 10])
-            assert {r[1] for r in cursor.fetchall()} == {first, other, fresh}, empty
-        cursor.execute("SELECT count(*) FROM channel_accounts")
-        assert cursor.fetchone() == (0,)  # RLS: la tabla, sin organización, no se ve
-    meta = migrator.execute(
-        "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.provolatile,"
-        " has_function_privilege('crm_app', p.oid, 'EXECUTE'),"
-        " has_function_privilege('public', p.oid, 'EXECUTE')"
-        " FROM pg_proc p WHERE p.proname = 'channel_accounts_sync_due'"
-    ).fetchall()
-    assert meta == [(True, "crm_migrator", "s", True, False)]
+# --- Cerrar: solo la cuenta pedida, en su organización (buscar: `test_coexistence_sync_discovery`)
 
 
 def test_a_close_touches_only_the_named_account_of_its_own_organization(
