@@ -145,20 +145,14 @@ def test_stories_shares_fallbacks_and_text_create_no_attachment(
     assert rows(migrator) == [] and cdn.fake.seen == []
 
 
-def test_a_malformed_attachment_type_is_skipped_and_the_next_media_is_taken(
-    cdn: Any, migrator: DB
+def test_a_malformed_type_is_skipped_and_with_the_list_empty_nothing_is_created(
+    cdn: Any, migrator: DB, settings: Any
 ) -> None:
     bad = [{"type": t, "payload": {"url": "U"}} for t in (["story"], {"a": 1}, 7, None)]
     send(INSTAGRAM, *bad, item("image", cdn.fake.url("x", JPEG)))
+    settings.META_CDN_HOSTS = ()  # apagado (C6): nada nace, como hoy
+    send(MESSENGER, item("image", cdn.fake.url("y", JPEG)), mid="m_OFF")
     assert [r[:2] for r in rows(migrator)] == [("IMAGE", "PENDING")]
-
-
-def test_with_the_list_empty_nothing_is_created_as_today(
-    cdn: Any, migrator: DB, settings: Any
-) -> None:
-    settings.META_CDN_HOSTS = ()
-    send(MESSENGER, item("image", cdn.fake.url("x", JPEG)))
-    assert rows(migrator) == []
 
 
 @pytest.mark.parametrize(

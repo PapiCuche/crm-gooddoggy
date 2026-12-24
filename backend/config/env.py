@@ -120,9 +120,8 @@ def csv_list(name: str) -> list[str]:
 
 
 def cdn_hosts(name: str, families: tuple[str, ...], token_hosts: list[str]) -> tuple[str, ...]:
-    """MEDIA-04a (ADR-054 §3, D-MEDIA-10): las entradas de la CDN de Meta, un subconjunto exacto
-    de `families` (sin comodines ni mayúsculas) que no cubre ningún host al que va un token
-    (`token_hosts`: la allowlist y `META_MEDIA_HOSTS`). Vacía: apagado (C6)."""
+    """MEDIA-04a (D-MEDIA-10): un subconjunto exacto de `families` que no cubre ningún host al que
+    va un token (`token_hosts`). Vacía: apagado (C6)."""
     found = tuple(csv_list(name))
     if not set(found) <= set(families):
         raise ImproperlyConfigured(f"{name}: solo entradas de {', '.join(families)}")

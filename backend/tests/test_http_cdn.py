@@ -177,11 +177,8 @@ def test_the_cdn_list_is_a_subset_of_the_adr_families_and_never_covers_a_token_h
         env.cdn_hosts("META_CDN_HOSTS", FAMILY, token_hosts)
 
 
-def test_the_cdn_list_is_off_by_default_and_takes_the_family(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("META_CDN_HOSTS", raising=False)
-    assert env.cdn_hosts("META_CDN_HOSTS", FAMILY, ["lookaside.fbsbx.com"]) == ()
-    monkeypatch.setenv("META_CDN_HOSTS", " .fbcdn.net ")
+def test_the_cdn_list_is_off_by_default_and_takes_the_family(monkeypatch: Any) -> None:
     token = ["graph.facebook.com", "lookaside.fbsbx.com"]
+    assert env.cdn_hosts("NO_SUCH_VARIABLE", FAMILY, token) == ()
+    monkeypatch.setenv("META_CDN_HOSTS", " .fbcdn.net ")
     assert env.cdn_hosts("META_CDN_HOSTS", FAMILY, token) == FAMILY

@@ -101,15 +101,12 @@ def text(channel: Channel, body: str = "Hola", **kwargs: Any) -> dict[str, Any]:
     return message(channel, text=body, **kwargs)
 
 
-def attachment(
-    channel: Channel, kind: str, url: str | None = None, **kwargs: Any
-) -> dict[str, Any]:
+def attachment(channel: Channel, kind: str, **kwargs: Any) -> dict[str, Any]:
     """Un adjunto entrante: `attachments[].type` y `payload.url` del CDN de Meta [S7] [S18]. El
-    `fallback` de Messenger va sin `payload`: Meta avisa de que puede llegar así [S18]. `url`, la
-    de `FakeCDN.url` (MEDIA-04a)."""
+    `fallback` de Messenger va sin `payload`: Meta avisa de que puede llegar así [S18]."""
     if kind not in channel.attachments:
         raise ValueError(f"{channel.object} no envía adjuntos {kind!r}")
-    url = url or (STORY_URL if kind == "story_mention" else f"https://{MEDIA_HOST}/sim/{kind}")
+    url = STORY_URL if kind == "story_mention" else f"https://{MEDIA_HOST}/sim/{kind}"
     found: dict[str, Any] = (
         {"type": kind} if kind == "fallback" else {"type": kind, "payload": {"url": url}}
     )

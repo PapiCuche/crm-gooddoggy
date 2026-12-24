@@ -544,10 +544,8 @@ AI_ENABLED = env.boolean("AI_ENABLED", False)
 # omisión; encenderlo en producción es una operación del propietario, no un cambio de variable.
 AUTOMATIONS_ENABLED = env.boolean("AUTOMATIONS_ENABLED", False)
 HTTP_ALLOWED_HOSTS.extend(h for h in AI_PROVIDER_HOSTS.values() if h not in HTTP_ALLOWED_HOSTS)
-# MEDIA-04a (ADR-054 §3, D-MEDIA-10 «por familia»): de dónde se bajan, **sin token**, los adjuntos
-# de Instagram y Messenger. Fuera de `HTTP_ALLOWED_HOSTS` y de `META_MEDIA_HOSTS` (§9: nunca un
-# token a la CDN): `lookaside.fbsbx.com` no entra (lleva el de WhatsApp; decisión D-MEDIA-04a-1).
-# Vacía por omisión: no se crea ningún adjunto (C6, nada se enciende en producción).
+# MEDIA-04a (ADR-054 §3, D-MEDIA-10): la CDN de los adjuntos de Instagram y Messenger, sin token
+# (§9); sin `lookaside.fbsbx.com` (D-MEDIA-04a-1). Vacía por omisión: apagado (C6).
 META_CDN_FAMILIES = (".fbcdn.net",)
 META_CDN_HOSTS = env.cdn_hosts(
     "META_CDN_HOSTS", META_CDN_FAMILIES, [*HTTP_ALLOWED_HOSTS, *META_MEDIA_HOSTS]
