@@ -7,8 +7,6 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
-from core import sealed
-
 # Evidentemente de prueba, sin la forma de ninguna credencial real. No se usa fuera de tests.
 TEST_APP_SECRET = "meta-sim-test-app-secret-not-real"  # noqa: S105 — dato ficticio de test
 WABA_ID = "100000000000001"
@@ -22,7 +20,10 @@ UNSUPPORTED_KINDS = ("image", "audio", "video", "document", "sticker", "location
 
 
 def key(prefix: str, wamid: str, state: str | None = None) -> str:
-    """La clave de un mensaje, un eco o un estado desde F7-13d11: el HMAC del `wamid`."""
+    """La clave de un mensaje, un eco o un estado desde F7-13d11: el HMAC del `wamid`. Solo la
+    usan las pruebas: `core` se importa aquí porque el contenedor `meta-sim` no lo monta (#1416)."""
+    from core import sealed
+
     found = f"wa:{prefix}:{sealed.digest('ingress.wa_wamid', quote(wamid, safe='').encode())}"
     return found if state is None else f"{found}:{quote(state, safe='')}"
 
