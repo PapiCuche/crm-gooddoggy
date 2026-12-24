@@ -4,7 +4,7 @@ Next.js 16 (App Router) + TypeScript estricto (`strict`, `noUncheckedIndexedAcce
 
 ## Uso
 
-Requiere Node 24.21.0 (`.nvmrc`) y pnpm 12.8.1 (`packageManager`).
+Requiere Node 24.21.0 (`.nvmrc`) y pnpm 12.10.0 (`packageManager`).
 
 ```bash
 cd frontend
