@@ -218,6 +218,7 @@ def sweep(
     siempre no deja sin turno a las demás. Un fallo no detiene las demás y solo se registra su tipo;
     una pasada con fallos avisa con cifras (`channel.alert.sync_sweep_failed`)."""
     done, pages, started = {"accounts": 0, "closed": 0, "failed": 0}, 0, clock()
+    limit = min(limit, SWEEP_LIMIT)  # una página llena (el tope de la función) no es el final
     after, partial = _NEXT["after"], True
     while partial and pages < SWEEP_PAGES:
         page, pages = due(after, limit), pages + 1

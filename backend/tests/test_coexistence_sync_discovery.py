@@ -197,6 +197,35 @@ def test_the_page_cap_bounds_one_pass(
     assert syncs._NEXT == {"after": None}
 
 
+def clones(migrator: DB, source: UUID, n: int) -> None:
+    """`n` copias de la cuenta (como el dueño del esquema, sin guardias), `ERROR`, sin token."""
+    names = migrator.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public'"
+        " AND table_name = 'channel_accounts' ORDER BY ordinal_position"
+    ).fetchall()
+    cols = [name for (name,) in names]
+    pick = {"id": "uuidv7()", "credential_id": "NULL", "status": "'ERROR'",
+            "external_account_id": "'1000000009' || lpad(n::text, 5, '0')"}  # fmt: skip
+    migrator.execute("ALTER TABLE channel_accounts DISABLE TRIGGER USER")
+    try:
+        migrator.execute(
+            f"INSERT INTO channel_accounts ({', '.join(cols)}) SELECT"  # noqa: S608
+            f" {', '.join(pick.get(c, c) for c in cols)} FROM channel_accounts,"
+            " generate_series(1, %s) n WHERE id = %s", [n, source],
+        )  # fmt: skip
+    finally:
+        migrator.execute("ALTER TABLE channel_accounts ENABLE TRIGGER USER")
+
+
+def test_a_full_page_at_the_function_cap_is_not_taken_for_the_end(
+    orgs: dict[str, UUID], migrator: DB, never_meta: None
+) -> None:
+    clones(migrator, coex(orgs["A"], contacts_sync_state="REQUESTED"), 501)
+    assert len(raw(OPEN, [None, 10**6])) == len(raw(OLD, ["7 days", "30 days", 10**6])) == 500
+    assert syncs.sweep(limit=10**6) == {"accounts": 502, "closed": 0, "failed": 0}
+    assert syncs._NEXT == {"after": None}
+
+
 def test_an_account_still_within_its_deadline_is_visited_but_never_closed(
     orgs: dict[str, UUID], migrator: DB, never_meta: None
 ) -> None:
