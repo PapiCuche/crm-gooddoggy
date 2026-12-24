@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from apps.conversations import credentials, ingress, media, scan, selectors
 from apps.conversations.models import ChannelAccount, Message
-from core import storage
+from core import sealed, storage
 from core.tenancy.scope import tenant_scope
 from tests.logs import log_text
 from tests.meta_sim import social, transport, webhooks
@@ -119,6 +119,10 @@ def test_only_the_first_media_is_taken_the_rest_is_counted_and_a_repeat_changes_
     send(INSTAGRAM, shared, item("image", first), item("file", second), text="mira")
     send(INSTAGRAM, item("image", first), item("file", second))  # Meta lo repite
     assert [r[:2] for r in rows(migrator)] == [("IMAGE", "PENDING")]
+    (pk, value) = migrator.execute(
+        "SELECT id, source_url_sealed FROM message_attachments"
+    ).fetchone()  # type: ignore[misc]
+    assert sealed.unseal(media.SEALED_URL, f"attachment:{cdn.a}:{pk}", value).decode() == first
     assert "'count': 1" in log_text(caplog) and "media.extra_attachments" in log_text(caplog)
     events = "SELECT count(*) FROM outbox_events WHERE event_type = 'message_attachment.pending'"
     assert migrator.execute(events).fetchone() == (1,)
@@ -210,12 +214,31 @@ def test_a_server_error_retries_with_the_url_kept_sealed_and_a_huge_file_is_too_
     assert rows(migrator)[1][1:4] == ("PENDING", None, True)
 
 
-@pytest.mark.parametrize(("body", "end"), [(b"<html>", "TYPE_NOT_ALLOWED"), (PDF, "TYPE_MISMATCH")])
+@pytest.mark.parametrize(
+    ("body", "end"),
+    [(b"<html>", "TYPE_NOT_ALLOWED"), (PDF, "TYPE_MISMATCH"), (b"RIFF\0\1\0\0WEBPVP8 ", "DONE")],
+)
 def test_the_real_type_decides_and_a_disguised_file_is_never_stored(
     cdn: Any, migrator: DB, body: bytes, end: str
 ) -> None:
     send(INSTAGRAM, item("image", cdn.fake.url("x", body)))
-    assert media.fetch(cdn.a, only(migrator)) == (end, None) and cdn.blobs.objects == {}
+    assert media.fetch(cdn.a, only(migrator)) == (end, None)
+    assert (cdn.blobs.objects == {}) is (end != "DONE")  # el WebP del sticker es una imagen
+
+
+def test_an_attachment_on_the_wrong_kind_of_account_is_never_downloaded(
+    cdn: Any, migrator: DB
+) -> None:
+    send(MESSENGER, item("image", "https://evilfbcdn.net/x"))
+    migrator.execute("DELETE FROM message_attachments")
+    (pk,) = migrator.execute(  # el id de un medio de WhatsApp en un mensaje de Messenger
+        "INSERT INTO message_attachments (id, organization_id, message_id, kind, "
+        "external_media_id, download_status, attempts, created_at, updated_at) "
+        "SELECT uuidv7(), organization_id, id, "
+        "'IMAGE', '200000000000001', 'PENDING', 0, now(), now() FROM messages RETURNING id"
+    ).fetchone()  # type: ignore[misc]
+    assert media.fetch(cdn.a, pk) == ("SKIPPED", None) and cdn.fake.seen == []
+    assert rows(migrator)[0][1:3] == ("FAILED", "CHANNEL_UNAVAILABLE")
 
 
 def test_a_sealed_url_copied_to_another_row_or_org_never_opens_nor_reaches_the_network(
