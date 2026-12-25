@@ -227,7 +227,7 @@ cd backend && uv run python -m tests.meta_sim.send_webhook instagram "Hola" --ur
 
 Cada envío lleva un `mid` nuevo y la hora actual (abre la ventana de 24 h). En unos segundos el mensaje está en el Inbox, la cuenta pasa a **Conectada** y el contacto de Instagram se llama «Cliente Simulado» (el perfil del simulador). Sin `uv` en el equipo, el mismo comando desde el contenedor: `… exec meta-sim python -m tests.meta_sim.send_webhook instagram "Hola" --url http://backend:8000/webhooks/meta/`.
 
-Con un adjunto (MEDIA-04b, solo `page` e `instagram`, con `META_CDN_HOSTS=.fbcdn.net` en el backend): `--attach image` (o `audio`, `video`, `file`), sin texto. El mensaje llega como «Imagen recibida» con su adjunto pendiente; la descarga **no** se simula ([ADR-041](../adr/ADR-041-local-meta-graph-simulator.md)), así que en este stack no se baja y acaba en «No se pudo recibir el archivo».
+Con un adjunto (MEDIA-04b, solo `page` e `instagram`): `--attach image` (o `audio`, `video`, `file`), sin texto. En este stack no nace ningún adjunto: `META_CDN_HOSTS` llega vacía a todos los contenedores (C6: ningún Compose la pasa), así que el mensaje queda «Imagen recibida» como no soportado, igual que antes de MEDIA-04a. Aunque la lista estuviera encendida, la descarga no se simula ([ADR-041](../adr/ADR-041-local-meta-graph-simulator.md)): el atajo para verlo en el chat está en el PR de MEDIA-04b ([#1453](https://github.com/PapiCuche/crm-gooddoggy/pull/1453)).
 
 **5. Responder.** Desde el chat del Inbox. El mensaje queda **Enviado** y `/_sim/state` lo muestra en `page_sent` (`whatsapp_sent` para WhatsApp).
 
