@@ -22,7 +22,7 @@ from apps.organizations.models import Branch
 from core.tenancy.scope import tenant_scope
 from tests.ai_queries import captured, writes
 from tests.logs import log_text
-from tests.test_ai_read_tools import active, allow, run, shop, world
+from tests.test_ai_read_tools import RANDOM, active, allow, leaks, run, shop, world
 from tests.test_authorization import acting
 from tests.test_memberships import ctx
 
@@ -176,8 +176,11 @@ def test_the_exact_number_stays_in_immutable_evidence_never_in_the_envelope_or_l
     assert body["meta"] == {"evidence_id": str(evidence.evidence_id), "kind": "STOCK",
                             "as_of": evidence.as_of.isoformat()}  # fmt: skip
     assert evidence.subjects == (seller.shop.red.pk, seller.shop.big.pk)
-    for text in (done.text, log_text(caplog), repr(done), repr(evidence)):
-        assert str(SENTINEL) not in text and str(SENTINEL + 40) not in text
+    assert leaks(done.text, str(SENTINEL), str(SENTINEL + 40)) == []
+    logged = RANDOM.sub("-", log_text(caplog))  # sin los UUID del contexto
+    assert str(SENTINEL) not in logged and str(SENTINEL + 40) not in logged
+    bare = dataclasses.replace(evidence, facts={})  # el `repr` no depende del número
+    assert repr(done) == repr(dataclasses.replace(done, evidence=bare))
     with pytest.raises(TypeError):
         evidence.facts["available"] = 1
     with pytest.raises(dataclasses.FrozenInstanceError):
@@ -200,9 +203,8 @@ def test_no_output_carries_warehouses_locations_or_quantities(seller: Any) -> No
     assert set(body) == {"ok", "data", "meta"} and set(body["data"]) == {"variant_id",
                                                                         "availability"}  # fmt: skip
     assert body["data"]["availability"] == "AVAILABLE"
-    for leak in ("MAIN", "Almacen", "Lima", str(seller.main.pk), "on_hand", "reserved", "COL-",
-                 "777.77", '"available"', "5281", "1013", "4268"):  # fmt: skip
-        assert leak not in done.text
+    assert leaks(done.text, "MAIN", "Almacen", "Lima", str(seller.main.pk), "on_hand", "reserved",
+                 "COL-", "777.77", "available", "5281", "1013", "4268") == []  # fmt: skip
 
 
 def test_get_stock_is_registered_read_public_and_needs_inventory_view() -> None:
