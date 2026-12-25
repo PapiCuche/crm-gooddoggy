@@ -90,7 +90,7 @@ def _open(name: str, returns: str, body: str) -> SecurityDefinerFunction:
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("conversations", "0100_coexistence_sync_open"),
+        ("conversations", "0102_validate_social_media_source"),
     ]
 
     operations = [
