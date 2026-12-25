@@ -1,6 +1,7 @@
 """F7-13j (ADR-032 §8, E2 de D-COEX-02): el historial, solo en la cuenta que lo pidió, cerrado y
 aparte, sin duplicados ni ventanas. PostgreSQL real con `crm_app`; los trozos, del simulador."""
 
+import itertools
 import logging
 import threading
 import time
@@ -268,14 +269,21 @@ def test_two_workers_with_the_same_chunk_at_once_write_it_once(asked: SimpleName
 # --- Topes: miles de mensajes en tiempo, lo absurdo fuera, contactos acotados -------------------
 
 
+def thousands() -> dict[str, Any]:
+    """Un trozo de 300 hilos de 10 mensajes cada uno: 3000 mensajes."""
+    many = [customer(f"5191{n:07d}", n, *(sim.said(f"R{k}", wamid=f"wamid.B{n}.{k}",
+            business=True, at=sim.AT + k) for k in range(9))) for n in range(300)]  # fmt: skip
+    return sim.chunk(*many)
+
+
 def test_thousands_of_messages_import_within_a_task_and_an_oversized_chunk_is_refused(
     asked: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    many = [customer(f"5191{n:07d}", n, *(sim.said(f"R{k}", wamid=f"wamid.B{n}.{k}",
-            business=True, at=sim.AT + k) for k in range(9))) for n in range(300)]  # fmt: skip
-    began = time.monotonic()
-    assert send(sim.chunk(*many)) == {"PROCESSED": 1}
-    assert time.monotonic() - began < ingress.LEASE_SECONDS  # dentro del reclamo de la tarea
+    # QA-FLAKY-02 (#1433): el reloj de la pasada, quieto: el tope de `BUDGET` no depende de la
+    # carga de la máquina, y no se mide el reloj real (que la pasada cabe en su reclamo lo asegura
+    # `BUDGET`; la pasada lenta que cede, en la prueba siguiente).
+    monkeypatch.setattr(history, "_now", lambda: 0.0)
+    assert send(thousands()) == {"PROCESSED": 1}
     assert migrator.execute(TALLY).fetchone() == (3000, 300, 300, 1)
     monkeypatch.setattr(history, "MESSAGES_MAX", 3)
     assert send(sim.chunk(sim.conversation(1), sim.conversation(2), order=2)) == {"IGNORED": 1}
@@ -286,6 +294,27 @@ def test_thousands_of_messages_import_within_a_task_and_an_oversized_chunk_is_re
         "IGNORED": 1
     }
     assert migrator.execute(TALLY).fetchone() == (3000, 300, 300, 1)
+
+
+def test_a_slow_pass_over_thousands_of_messages_yields_past_the_budget_and_the_next_one_ends(
+    asked: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Una máquina lenta, con el reloj de la pasada adelantado 0,1 s por hilo: pasado `BUDGET`, el
+    trozo cede tras 200 hilos (`FAILED` con el motivo `RATE_LIMITED`: no gasta un intento ni deja
+    fila en `webhook_failures`) y la pasada siguiente escribe solo los 100 que faltan y termina."""
+    ticks = itertools.count()
+    monkeypatch.setattr(history, "_now", lambda: next(ticks) / 10)
+    post(sim.history(thousands()))
+    assert ingress.process() == {"FAILED": 1}
+    (row,) = rows(migrator).values()
+    assert (row["status"], row["attempts"]) == ("FAILED", 0)  # ceder no gasta un intento
+    assert migrator.execute("SELECT count(*) FROM webhook_failures").fetchone() == (0,)
+    assert migrator.execute(TALLY).fetchone() == (2000, 200, 200, 0)  # sin el trozo: no terminó
+    force(migrator, row["event_key"], "next_attempt_at = now()")
+    assert ingress.process() == {"PROCESSED": 1}
+    assert migrator.execute(TALLY).fetchone() == (3000, 300, 300, 1)
+    assert rows(migrator)[row["event_key"]]["attempts"] == 1
+    assert migrator.execute("SELECT count(*) FROM webhook_failures").fetchone() == (0,)
 
 
 def test_a_chunk_that_never_finishes_ends_dead_with_its_payload_audit_and_metric(
