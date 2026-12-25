@@ -2,6 +2,8 @@
 primero lo que se rechaza. PostgreSQL con el rol `crm_app`."""
 
 import json
+import re
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
@@ -51,6 +53,39 @@ def run(world: Any, name: str, data: Any) -> tuple[registry.Invocation, dict[str
     """Por el camino del copiloto (F8-08c): un `tenant_scope` propio de solo lectura."""
     done = invoke_read_only(ctx(world.a, world.ana), ToolCall("toolu_1", name, data))
     return done, json.loads(done.text)
+
+
+# Cada ejecución trae UUID y horas nuevos, y una cifra corta cae dentro por azar: `30.00` en
+# `…T22:37:30.002436…` (QA-FLAKY-01, #1380). En ellos solo cuenta el valor entero.
+UUID_OR_TIME = r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-][\d:]+)?"
+RANDOM = re.compile(UUID_OR_TIME)
+
+
+def _values(value: Any) -> Iterator[str]:
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            yield key
+            yield from _values(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from _values(inner)
+    else:
+        yield value if isinstance(value, str) else json.dumps(value)
+
+
+def leaks(text: str, *needles: str) -> list[str]:
+    """Los `needles` que lleva el sobre JSON `text`, no su texto crudo: dentro de una clave o un
+    valor (un número con sus cifras exactas); en un UUID o una hora, solo si son el valor entero."""
+    values = list(_values(json.loads(text, parse_float=str, parse_int=str)))
+    return [n for n in needles if any(n == v if RANDOM.fullmatch(v) else n in v for v in values)]
+
+
+def test_leaks_reads_the_json_values_not_the_raw_text() -> None:
+    pk, at = "5281aaaa-1013-4268-b30a-000000000000", "2026-12-24T22:37:30.002436+00:00"
+    assert leaks(json.dumps({"id": pk, "as_of": at}), "5281", "4268", "30.00") == []  # CI, #1380
+    for shown in ('{"n":4268}', '{"amount":30.00}', '{"t":"quedan 4268"}', f'{{"id":"x{pk}"}}',
+                  f'{{"{pk}":1}}', f'{{"id":"{pk}"}}', f'{{"as_of":"{at} 4268"}}'):  # fmt: skip
+        assert leaks(shown, "4268", "30.00", pk) != [], shown
 
 
 def allow(world: Any, *codes: str) -> None:

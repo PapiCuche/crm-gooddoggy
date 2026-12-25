@@ -23,7 +23,7 @@ from core.tenancy.scope import tenant_scope
 from tests.ai_queries import captured, writes
 from tests.conftest import migrator_conninfo
 from tests.logs import log_text
-from tests.test_ai_read_tools import COST, allow, run, shop, world
+from tests.test_ai_read_tools import COST, allow, leaks, run, shop, world
 from tests.test_authorization import acting
 from tests.test_memberships import ctx
 from tests.test_prices import seeding
@@ -245,10 +245,9 @@ def test_no_output_carries_costs_internal_lists_codes_or_the_sku(store: Any) -> 
     assert set(body) == {"ok", "data", "meta"}
     assert set(body["data"]) == {"variant_id", "prices", "promotions"}
     assert all(set(p) == set(price.PRICE) for p in body["data"]["prices"])
-    for leak in (COST, "COL-Grande", "Collar-Rojo", "Personal", "Interna", "Sin Marcar", "30.00",
-                 "31.00", "35.00", '"REG"', "MAY", "cost", "margin", "sku", "internal",
-                 *(str(pk) for pk in store.lists.values())):  # fmt: skip
-        assert leak not in done.text, leak
+    assert leaks(done.text, COST, "COL-Grande", "Collar-Rojo", "Personal", "Interna", "Sin Marcar",
+                 "30.00", "31.00", "35.00", "REG", "MAY", "cost", "margin", "sku", "internal",
+                 *(str(pk) for pk in store.lists.values())) == []  # fmt: skip
 
 
 def test_get_price_is_registered_read_public_and_needs_prices_view() -> None:
