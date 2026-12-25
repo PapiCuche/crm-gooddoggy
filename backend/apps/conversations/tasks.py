@@ -27,6 +27,7 @@ from apps.conversations import (
     accounts,
     commands,
     credentials,
+    discovery,
     expiry,
     graph,
     ingest_alerts,
@@ -335,9 +336,9 @@ def dispatch_message(task: Any, message_id: str, organization_id: str) -> None:
 
 
 def queued_organizations(before: dt.datetime, limit: int) -> list[UUID]:
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT public.messages_queued_organizations(%s, %s)", [before, limit])
-        return [UUID(str(row[0])) for row in cursor.fetchall()]
+    """Las organizaciones con un `QUEUED` de antes de `before`, la más antigua primero (F7-13d25:
+    la función solo dice quién tiene alguno; la fecha se mira en el scope de cada una)."""
+    return discovery.organizations("messages_queued_open", discovery.QUEUED_DUE, before, limit)
 
 
 @platform_task(name="conversations.sweep_queued", ignore_result=True)
@@ -380,9 +381,9 @@ def sweep_queued(batch_size: int = 100, max_orgs: int = 50) -> int:
 
 
 def sending_organizations(before: dt.datetime, limit: int) -> list[UUID]:
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT public.messages_sending_organizations(%s, %s)", [before, limit])
-        return [UUID(str(row[0])) for row in cursor.fetchall()]
+    """Las organizaciones con un `SENDING` desde `before` o antes, la más antigua primero (F7-13d25,
+    como `queued_organizations`)."""
+    return discovery.organizations("messages_sending_open", discovery.SENDING_DUE, before, limit)
 
 
 @platform_task(name="conversations.sweep_sending", ignore_result=True)
@@ -409,9 +410,7 @@ def sweep_sending(batch_size: int = 100, max_orgs: int = 50) -> int:
 
 
 def health_due(before: dt.datetime, limit: int) -> list[tuple[UUID, UUID]]:
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT * FROM public.channel_accounts_health_due(%s, %s)", [before, limit])
-        return [(UUID(str(org)), UUID(str(account))) for org, account in cursor.fetchall()]
+    return discovery.health_due(before, limit)  # F7-13d25: la fecha, en el scope de cada una
 
 
 def _reject(ctx: TenantContext, account_id: UUID, credential: Credential) -> str:

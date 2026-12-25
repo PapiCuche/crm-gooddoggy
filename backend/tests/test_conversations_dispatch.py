@@ -466,12 +466,11 @@ def test_the_sweeper_lists_organizations_through_a_function_that_only_returns_id
     for message in (queue(world), queue_in_b(world)):
         backdate(migrator, message, 30)
     before = timezone.now()
-    with tenant_scope(ctx(world.a)):
-        found = tasks.queued_organizations(before, 10)
-        assert sorted(found) == sorted([world.a, world.b])
-        assert len(tasks.queued_organizations(before, 1)) == 1  # el tope
-        for bad in (0, -1, None):
-            assert tasks.queued_organizations(before, bad) == []  # type: ignore[arg-type]
+    found = tasks.queued_organizations(before, 10)  # F7-13d25: fuera de todo scope
+    assert sorted(found) == sorted([world.a, world.b])
+    assert len(tasks.queued_organizations(before, 1)) == 1  # el tope
+    for bad in (0, -1, None):
+        assert tasks.queued_organizations(before, bad) == []  # type: ignore[arg-type]
     row = migrator.execute(
         "SELECT has_function_privilege('crm_app', 'public.messages_queued_organizations(timestamptz, integer)', 'EXECUTE'), "  # noqa: E501
         "has_function_privilege('public', 'public.messages_queued_organizations(timestamptz, integer)', 'EXECUTE')"  # noqa: E501

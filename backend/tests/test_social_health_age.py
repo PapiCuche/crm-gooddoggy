@@ -171,6 +171,10 @@ def test_the_migration_goes_back_to_the_exact_0051_body_and_forward(migrator: DB
     acl = "SELECT has_function_privilege(%s, %s, 'EXECUTE')"
     old = importlib.import_module("apps.conversations.migrations.0051_channel_health_followups")
     new = importlib.import_module("apps.conversations.migrations.0052_channel_health_future_check")
+    # F7-13d25 (`0103`): el cuerpo vigente es el de la `0052` sin la hora de quien llama
+    now = importlib.import_module(
+        "apps.conversations.migrations.0103_discovery_without_caller_time"
+    )
 
     def state() -> tuple[Any, ...]:
         found = migrator.execute(body, sig).fetchone()
@@ -184,7 +188,7 @@ def test_the_migration_goes_back_to_the_exact_0051_body_and_forward(migrator: DB
     assert "a.health_attempt_at <= now() THEN" in new.BODY  # la base lo escribe: sin margen
     md5 = "SELECT md5(%s)"
     fixed = ["search_path=pg_catalog, public, pg_temp"]
-    assert state() == (migrator.execute(md5, [f" {new.BODY} "]).fetchone()[0], True, fixed,  # type: ignore[index]
+    assert state() == (migrator.execute(md5, [f" {now.HEALTH_OLD} "]).fetchone()[0], True, fixed,  # type: ignore[index]
                        (False,), (True,))  # fmt: skip
     try:
         with as_migrator():
@@ -194,4 +198,4 @@ def test_the_migration_goes_back_to_the_exact_0051_body_and_forward(migrator: DB
     finally:
         with as_migrator():
             call_command("migrate", verbosity=0)
-    assert state()[0] == migrator.execute(md5, [f" {new.BODY} "]).fetchone()[0]  # type: ignore[index]
+    assert state()[0] == migrator.execute(md5, [f" {now.HEALTH_OLD} "]).fetchone()[0]  # type: ignore[index]
