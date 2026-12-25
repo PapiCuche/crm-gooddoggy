@@ -2426,7 +2426,11 @@
       "audioSpeed": "Velocidad {rate}",
       "audioMore": "Más opciones del audio",
       "audioFailed": "No se pudo reproducir. Descárgalo.",
-      "audioUnsupported": "Tu navegador no reproduce este audio. Descárgalo."
+      "audioUnsupported": "Tu navegador no reproduce este audio. Descárgalo.",
+      "video": "Video del cliente",
+      "videoPlay": "Reproducir el video",
+      "videoFailed": "No se pudo reproducir. Descárgalo.",
+      "videoUnsupported": "Tu navegador no reproduce este video. Descárgalo."
     },
     "filters": {
       "landmark": "Filtros de conversaciones",

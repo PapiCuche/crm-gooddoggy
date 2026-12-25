@@ -103,6 +103,20 @@ EXTENSIONS = {
     "audio/amr": "amr", "audio/aac": "aac", "audio/mpeg": "mp3", "audio/mp4": "m4a",
     "video/mp4": "mp4", "video/3gpp": "3gp", "application/pdf": "pdf",
 }  # fmt: skip
+# MEDIA-01/02: lo único que la URL firmada sirve `inline` (`<img>`, `<audio>`), dentro de
+# `storage.INLINE_TYPES` (el almacén lo vuelve a exigir); SVG, GIF, PDF, AMR, 3GP y el resto, nunca.
+INLINE = frozenset({
+    "image/jpeg", "image/png", "image/webp", "audio/ogg", "audio/mp4", "audio/mpeg", "audio/aac",
+})  # fmt: skip
+# MEDIA-09: el video MP4, solo con `MEDIA_INLINE_VIDEO` (apagado por omisión). `<video>` no tiene
+# `referrerpolicy` y C4 de ADR-054 (§6) lo exige; la excepción del propietario (#1374) es solo del
+# audio. Sin el ajuste, la URL del video sale `attachment` aunque se pida `inline`.
+VIDEO = "video/mp4"
+
+
+def inline(mime: str | None) -> bool:
+    """Si la URL firmada sirve este tipo en línea cuando se pide (la ruta y la lista, una regla)."""
+    return mime in INLINE or (mime == VIDEO and settings.MEDIA_INLINE_VIDEO is True)
 
 
 class Stop(Exception):  # noqa: N818 — el resultado cerrado de un intento, no un fallo
