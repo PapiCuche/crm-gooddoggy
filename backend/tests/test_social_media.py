@@ -105,7 +105,7 @@ def test_each_kind_ends_done_and_clean_in_its_org_and_no_header_reaches_the_cdn(
     assert scan.scan(cdn.a, file_id, 1)[0] == "CLEAN"
     with tenant_scope(ctx(cdn.a)):
         ((message_type, said),) = Message.objects.values_list("message_type", "body")
-    assert message_type == "UNSUPPORTED" and said  # el tipo y la burbuja: MEDIA-04b
+    assert message_type == media.TYPES[media.SOCIAL_KINDS[kind]] and said  # MEDIA-04b
 
 
 def test_only_the_first_media_is_taken_the_rest_is_counted_and_a_repeat_changes_nothing(
