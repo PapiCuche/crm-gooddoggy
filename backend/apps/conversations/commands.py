@@ -344,6 +344,7 @@ def record_inbound(
     attachment: tuple[str, str] | None = None,
     contact_identity_id: UUID | None = None,
     standby: bool | None = None,
+    social_media: tuple[str, str | None] | None = None,
 ) -> tuple[Message, bool]:
     """Registra un mensaje del cliente, idempotente por `(cuenta, external_message_id)`: repetirlo
     devuelve el mismo y no cambia nada. Abre o reutiliza la conversación (`PENDING` si es nueva),
@@ -361,7 +362,8 @@ def record_inbound(
     `standby` dice si otra app controla el hilo (ADR-035 §4): fija `standby_since` (`True`) o la
     limpia (`False`), solo si el mensaje es el entrante más reciente según el canal (en un empate
     la fija, nunca la limpia; sin `provider_at` cuenta la llegada); `None` (los demás canales) no
-    la toca."""
+    la toca. `social_media` (MEDIA-04a, solo con `contact_identity_id`): la clase y la URL de la
+    CDN (o `None`) del adjunto (`media.attach_url`); el tipo del mensaje no cambia (MEDIA-04b)."""
     alias = require_scope(ctx)
     allowed: tuple[str, ...] = (MessageType.TEXT, MessageType.UNSUPPORTED)
     if attachment is not None:  # un medio: su tipo y nada más, con un id de solo dígitos
@@ -370,6 +372,10 @@ def record_inbound(
         allowed = (media.TYPES[kind],) if ok else ()
     if message_type not in allowed:
         raise ValueError("tipo: TEXT o UNSUPPORTED, o el de su medio")
+    if social_media is not None and (
+        contact_identity_id is None or attachment is not None or social_media[0] not in media.TYPES
+    ):
+        raise ValueError("el medio de Instagram o Messenger: solo de una identidad")  # fmt: skip
     contact_id, account_id = _uuid(contact_id, "contacto"), _uuid(channel_account_id, "cuenta")
     external, text = _external(external_message_id), _body(body)
     same = Message.objects.using(alias).filter(
@@ -395,6 +401,8 @@ def record_inbound(
             return same.get(), False  # el mismo mensaje, a la vez
         if attachment is not None:
             media.attach(ctx, message, *attachment)
+        if social_media is not None:
+            media.attach_url(ctx, message, *social_media)
         at, before = seen or now, convo.last_inbound_at
         anchor = max(before, at) if before else at
         # Solo el entrante más reciente cambia el `standby`; en un empate (el canal da segundos)

@@ -8,8 +8,9 @@ con `sender`, `recipient` y `timestamp` [S7] [S18]; los campos del mensaje (`mid
 (el mismo app secret para los tres objetos, §2). Todos los ids son ficticios y evidentes.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 from tests.meta_sim.webhooks import MEDIA_HOST, Delivery, deliver, encode
 
@@ -24,6 +25,37 @@ STORY_ID = "100000000000401"
 STORY_URL = f"https://{MEDIA_HOST}/sim/story/{STORY_ID}"  # media que no se guarda [S13]
 STICKER_ID = 100000000000501
 AT = 1_700_000_000_000  # `timestamp` en milisegundos [S18]
+# MEDIA-04a: un host ficticio de la familia de D-MEDIA-10 (ADR-054 §3); nunca se conecta a él.
+CDN_HOST = "scontent-sim.xx.fbcdn.net"
+
+
+@dataclass
+class FakeCDN:
+    """MEDIA-04a: la CDN de Meta, sin token; una URL caducada da 403; `seen`, las cabeceras."""
+
+    blobs: dict[str, bytes] = field(default_factory=dict)
+    expired: set[str] = field(default_factory=set)
+    seen: list[dict[str, str]] = field(default_factory=list)
+
+    def url(self, name: str, body: bytes | None = None, *, expired: bool = False) -> str:
+        path = f"/sim/{name}"
+        if body is not None:
+            self.blobs[path] = body
+        if expired:
+            self.expired.add(path)
+        return f"https://{CDN_HOST}{path}?oh=SIMSIGNED0000&oe=1"
+
+    def handle(
+        self, method: str, target: str, headers: dict[str, str], body: bytes | None
+    ) -> tuple[int, dict[str, str], bytes]:
+        self.seen.append(headers)
+        path = urlsplit(target).path
+        if method != "GET" or path not in self.blobs:
+            return 404, {}, b""
+        if path in self.expired:
+            return 403, {"Content-Type": "text/plain"}, b"URL signature expired"
+        found = self.blobs[path]
+        return 200, {"Content-Length": str(len(found))}, found
 
 
 @dataclass(frozen=True)
