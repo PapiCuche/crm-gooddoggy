@@ -46,6 +46,8 @@ export interface MessageAttachment {
   scan_status: ScanStatusEnum | NullEnum | null;
   /** Si su ruta (`…/attachments/{id}/url/`, o `…/messages/{id}/file/url/` en un saliente) lo sirve ahora (solo con antivirus `CLEAN`). */
   available: boolean;
+  /** Si su URL sale en línea al pedir `?disposition=inline` (MEDIA-01/02/09): imagen JPEG, PNG o WebP, audio Ogg, M4A, MP3 o AAC y, solo si el despliegue lo permite, video MP4. Si no, «Descargar». */
+  inline: boolean;
   /**
    * Con `FAILED`, si fue por el archivo: `TOO_LARGE`, `TYPE_NOT_ALLOWED`, `TYPE_MISMATCH` o `ENCRYPTED` (un PDF cifrado: bloqueado por seguridad). Si no, `null`.
    *
