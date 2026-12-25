@@ -17,6 +17,7 @@ from urllib3.exceptions import ProtocolError, ReadTimeoutError
 from core import http
 from tests.meta_sim.graph import Cut, FakeGraph, Timeout
 from tests.meta_sim.page_graph import FakePageGraph
+from tests.meta_sim.social import FakeCDN
 from tests.meta_sim.webhooks import MEDIA_HOST
 
 GRAPH_HOST = "graph.facebook.com"
@@ -25,7 +26,7 @@ GRAPH_HOST = "graph.facebook.com"
 class _Manager:
     """El `PoolManager` falso: contesta `request` con el estado y el cuerpo de `FakeGraph`."""
 
-    def __init__(self, graph: FakeGraph | FakePageGraph, hosts: tuple[str, ...]) -> None:
+    def __init__(self, graph: FakeGraph | FakePageGraph | FakeCDN, hosts: tuple[str, ...]) -> None:
         self.graph, self.hosts = graph, hosts
 
     def request(
@@ -64,7 +65,7 @@ class _Manager:
 
 
 def install(
-    monkeypatch: pytest.MonkeyPatch, graph: FakeGraph | FakePageGraph, *hosts: str
+    monkeypatch: pytest.MonkeyPatch, graph: FakeGraph | FakePageGraph | FakeCDN, *hosts: str
 ) -> _Manager:
     manager = _Manager(graph, hosts or (GRAPH_HOST, MEDIA_HOST))
     monkeypatch.setattr(http, "_manager", manager)

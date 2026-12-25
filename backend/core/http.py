@@ -25,6 +25,9 @@ HTTPError = urllib3.exceptions.HTTPError  # lo que lanza una petición que no ll
 MAX_RESPONSE = 1 << 20  # una respuesta mayor no es de un servicio de la allowlist: se corta
 DOWNLOAD_SECONDS = 90.0  # plazo total de una descarga (ver `download`: qué cubre y qué no)
 CHUNK = 64 * 1024
+LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")  # una etiqueta de la CDN (MEDIA-04a)
+HOST_MAX = 253
+CDN_URL_MAX = 2048  # MEDIA-04a: la URL de un adjunto de Instagram o Messenger (ADR-054 §3)
 # Cabeceras que el llamador no puede poner: las del destino (sale de la URL) y las de enmarcado.
 FORBIDDEN_HEADERS = frozenset({"host", "transfer-encoding", "content-length", "connection"})
 
@@ -78,13 +81,15 @@ def resolve_public(host: str, port: int) -> str:
     inalcanzable. Todas las direcciones devueltas pasan el control de IP pública."""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, flags=socket.AI_ADDRCONFIG)
-    except OSError as exc:
-        raise BlockedDestination(f"No se pudo resolver {host}") from exc
+    except OSError, UnicodeError:  # `idna` lanza `UnicodeError` con el host entero
+        infos = None
+    if infos is None:  # fuera del `except`: el error del DNS (con el host) no va de contexto
+        raise BlockedDestination("No se pudo resolver el destino")
     ips = {str(info[4][0]) for info in infos}
     if not ips:
-        raise BlockedDestination(f"{host} no tiene direcciones")
+        raise BlockedDestination("El destino no tiene direcciones")
     if any("%" in ip for ip in ips) or not all(is_public(ip) for ip in ips):  # `%`: zona
-        raise NonPublicAddress(f"{host} resuelve a una IP no pública")
+        raise NonPublicAddress("El destino resuelve a una IP no pública")
     return str(min((ipaddress.ip_address(ip) for ip in ips), key=lambda a: (a.version, a)))
 
 
@@ -254,10 +259,35 @@ def never_connected(error: BaseException) -> bool:
     return isinstance(error, connect)
 
 
-def check_url(url: str, hosts: Iterable[str] | None = None) -> None:
-    """https, puerto 443, sin credenciales y un host de `hosts` (por omisión, la allowlist). La URL
-    se lee con dos analizadores (el de Python y el de urllib3, que es el que conecta): si discrepan
-    en el esquema, el host o el puerto, o trae controles, espacios o `\\`, se rechaza."""
+def in_family(host: str, entries: Iterable[str]) -> bool:
+    """D-MEDIA-10 (ADR-054 §3): una entrada `.sufijo` casa solo en límite de etiqueta (`host` es el
+    sufijo sin el punto o termina en `.sufijo`); otra, solo el host exacto. Cada etiqueta, no vacía
+    y de 1 a 63 de `[a-z0-9-]` sin `-` en los extremos; el host, hasta 253; sin IDN (`xn--`)."""
+    labels = host.split(".")
+    if "xn--" in host or len(host) > HOST_MAX or not all(LABEL.fullmatch(x) for x in labels):
+        return False
+    return any(
+        host == entry or (entry.startswith(".") and (host == entry[1:] or host.endswith(entry)))
+        for entry in entries
+    )
+
+
+def check_cdn_url(url: str) -> None:
+    """La URL de un adjunto de Instagram o Messenger (MEDIA-04a): lo de `check_url` con la familia
+    de `META_CDN_HOSTS`, y además acotada, sin fragmento y con el host ya en minúsculas."""
+    if len(url) > CDN_URL_MAX or "#" in url:
+        raise BlockedDestination("URL de la CDN no válida")
+    check_url(url, settings.META_CDN_HOSTS, family=True)
+    parts = urlsplit(url)
+    if parts.netloc not in (parts.hostname, f"{parts.hostname}:443"):
+        raise BlockedDestination("URL de la CDN no válida")
+
+
+def check_url(url: str, hosts: Iterable[str] | None = None, *, family: bool = False) -> None:
+    """https, puerto 443, sin credenciales y un host de `hosts` (por omisión, la allowlist; con
+    `family`, por familia: `in_family`). La URL se lee con dos analizadores (el de Python y el de
+    urllib3, que es el que conecta): si discrepan en el esquema, el host o el puerto, o trae
+    controles, espacios o `\\`, se rechaza. El error nunca lleva la URL ni el host."""
     if not url.isascii() or any(c <= " " or c in "\\\x7f" for c in url):
         raise BlockedDestination("URL con caracteres no válidos")
     try:
@@ -272,8 +302,9 @@ def check_url(url: str, hosts: Iterable[str] | None = None) -> None:
     host = (parts.hostname or "").lower()
     if parts.scheme != "https" or parts.username or parts.password:
         raise BlockedDestination("Solo https y sin credenciales en la URL")
-    if host not in {h.lower() for h in (settings.HTTP_ALLOWED_HOSTS if hosts is None else hosts)}:
-        raise BlockedDestination(f"Host fuera de la allowlist: {host or '(vacío)'}")
+    allowed = {h.lower() for h in (settings.HTTP_ALLOWED_HOSTS if hosts is None else hosts)}
+    if not (in_family(host, allowed) if family else host in allowed):
+        raise BlockedDestination("Host fuera de la allowlist")
     if port not in (None, 443):
         raise BlockedDestination("Solo el puerto 443")
     if (seen.scheme, (seen.host or "").lower(), seen.port) != ("https", host, port):
@@ -344,17 +375,24 @@ def download(
 ) -> int:  # fmt: skip
     """GET en flujo hacia `sink` (F7-09a1a): el mismo `_manager` que `request` (https, 443, IP
     pública fijada, sin redirecciones), con `hosts` en lugar de la allowlist. `hosts` tiene que ser
-    un subconjunto de `META_MEDIA_HOSTS` (se envía `headers`, el token, a todos: `ValueError`).
+    un subconjunto de `META_MEDIA_HOSTS` (se envía `headers`, el token, a todos: `ValueError`) o,
+    MEDIA-04a, exactamente `META_CDN_HOSTS` (`check_cdn_url`): entonces ninguna cabecera del
+    llamador (`ValueError`), nunca un token a la CDN (ADR-054 §9).
     Sin reintentos ni decodificación (un `Content-Encoding` es `UnsupportedEncoding`). Al `sink`
     nunca llega más de `max_bytes` (`ResponseTooLarge`). Plazo (`DownloadTooSlow`): antes de cada
     lectura (`read1`) y con un vigilante que corta el socket, también en el apretón TLS y las
     cabeceras; no cubre `getaddrinfo`. Un fallo de red es `DownloadFailed`, sin el texto original
     (la URL firmada) ni como causa ni como contexto; un fallo del `sink` es un `OSError` tal cual.
     Solo con 200 se escribe en `sink`; ante **cualquier** excepción, el llamador lo descarta."""
-    hosts, allowed = tuple(hosts), {h.lower() for h in settings.META_MEDIA_HOSTS}
-    if not {h.lower() for h in hosts} <= allowed:
-        raise ValueError("Los hosts de una descarga tienen que ser de META_MEDIA_HOSTS")
-    check_url(url, hosts)
+    wanted, cdn = {h.lower() for h in hosts}, {h.lower() for h in settings.META_CDN_HOSTS}
+    if cdn and wanted == cdn:
+        if headers:
+            raise ValueError("Una descarga de la CDN no lleva cabeceras del llamador")
+        check_cdn_url(url)
+    elif wanted and wanted <= {h.lower() for h in settings.META_MEDIA_HOSTS}:
+        check_url(url, wanted)
+    else:
+        raise ValueError("Los hosts de una descarga: META_MEDIA_HOSTS o META_CDN_HOSTS")
     sent = _check_headers(headers) | {"accept-encoding": "identity"}
     with deadline(seconds) as dog:
         return _fetch(url, sink, max_bytes, sent, seconds, dog)
