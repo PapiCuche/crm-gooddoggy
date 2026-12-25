@@ -21,6 +21,7 @@ from apps.access.selectors import can, scoped
 from apps.contacts.selectors import contacts
 from apps.conversations import commands, policy, selectors
 from apps.conversations.api import inputs
+from apps.conversations.media import inline
 from apps.conversations.models import (
     FAILURE_CODES,
     MEDIA_KINDS,
@@ -68,6 +69,11 @@ class MessageAttachmentSerializer(serializers.Serializer[Any]):
     available = serializers.BooleanField(
         help_text="Si su ruta (`…/attachments/{id}/url/`, o `…/messages/{id}/file/url/` en un "
         "saliente) lo sirve ahora (solo con antivirus `CLEAN`)."
+    )
+    inline = serializers.BooleanField(
+        help_text="Si su URL sale en línea al pedir `?disposition=inline` (MEDIA-01/02/09): imagen "
+        "JPEG, PNG o WebP, audio Ogg, M4A, MP3 o AAC y, solo si el despliegue lo permite, video "
+        "MP4. Si no, «Descargar»."
     )
     failure_code = serializers.ChoiceField(
         choices=[(c, c) for c in selectors.FILE_FAILURES], allow_null=True,
@@ -146,6 +152,7 @@ class MessageSerializer(serializers.Serializer[Any]):
         seen = bool(self.context.get("show_body", False))  # D-F6-10: como el texto
         shown = {**found, "available": found["available"] and seen}
         shown["failure_code"] = found["failure_code"] if seen else None  # MEDIA-03: igual
+        shown["inline"] = inline(found["mime_type"])  # MEDIA-09: la misma regla que la ruta
         return MessageAttachmentSerializer(shown).data  # type: ignore[no-any-return]
 
     def to_representation(self, instance: Message) -> dict[str, Any]:

@@ -277,7 +277,12 @@ def test_two_purges_at_once_claim_mark_and_count_each_file_exactly_once(
     for thread in threads:
         thread.join(30)
     assert errors == [] and len(results) == 2
-    assert sum(r[1] for r in results) == 8 and sorted(r[0] for r in results) == [3, 5]
+    # QA-FLAKY-03 (#1441): el reparto depende de cómo se intercalen los dos `SKIP LOCKED` ([3, 5]
+    # o [4, 4], ambos válidos); la invariante es que entre las dos reclaman, borran, marcan y
+    # cuentan cada archivo una sola vez, sin pasar de `limit` ni fallar ninguno.
+    assert all(claimed == purged <= 5 and failed == 0 for claimed, purged, failed in results)
+    assert sum(r[0] for r in results) == 8
+    assert len(deleted) == len(set(deleted)) == 8  # ningún blob se borra dos veces
     assert set(marks(migrator).values()) == {(True, True)} and blobs.objects == {}
     counted = [pk for row in audits(migrator) for pk in row[5]["file_ids"]]
     assert sorted(counted) == sorted(map(str, files))  # cada uno, en una sola auditoría

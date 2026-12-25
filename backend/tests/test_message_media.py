@@ -1339,3 +1339,19 @@ def test_the_sweepers_task_for_a_row_behind_the_cap_waits_its_turn_and_then_down
     clock(migrator, ELAPSE, elapse)
     tasks.fetch_media(**again["kwargs"])
     assert queued == [] and state(migrator, third) == ("DONE", None, 1)
+
+
+@pytest.mark.parametrize(("brand", "name", "mime", "inline"), [
+    (b"isom", "video.mp4", "video/mp4", True), (b"3gp5", "video.3gp", "video/3gpp", False),
+])  # fmt: skip
+def test_a_simulator_video_is_stored_by_its_real_type_and_only_mp4_can_play_inline(
+    world: Any, migrator: DB, settings: Any, brand: bytes, name: str, mime: str, inline: bool
+) -> None:
+    """MEDIA-09: el video del simulador baja con el tipo de sus magic bytes y su nombre generado;
+    con `MEDIA_INLINE_VIDEO`, solo el MP4 se sirve en línea (el 3GP, siempre descarga)."""
+    pk = one(world, migrator, content=FTYP + brand + bytes(40), kind="video")
+    assert media.fetch(world.a, pk) == ("DONE", None)
+    ((_, _, stored, found, *_),) = files(migrator)
+    assert (stored, found) == (name, mime)
+    settings.MEDIA_INLINE_VIDEO = True
+    assert media.inline(found) is inline

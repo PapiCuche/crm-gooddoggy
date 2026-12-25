@@ -218,6 +218,7 @@ def test_the_list_describes_the_outbound_file_by_its_message_and_offers_only_wha
     assert found[str(image.pk)] == {
         "id": str(image.pk), "kind": "IMAGE", "status": "DONE", "mime_type": "image/jpeg",
         "size_bytes": 1234, "scan_status": "CLEAN", "available": True, "failure_code": None,
+        "inline": True,
     }  # fmt: skip  # un envío `FAILED` también: es el archivo que subió la persona
     assert found[str(pdf.pk)]["kind"] == "DOCUMENT" and found[str(pdf.pk)]["available"] is True
     assert (found[str(dirty.pk)]["scan_status"], found[str(dirty.pk)]["available"]) == (

@@ -21,6 +21,7 @@ KEY = re.compile(rf"org/{_UUID}/(?:{'|'.join(PURPOSES)})/[0-9]{{4}}/(?:0[1-9]|1[
 INLINE_TYPES = frozenset({
     "image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf",
     "audio/ogg", "audio/mp4", "audio/mpeg", "audio/aac",  # MEDIA-02; AMR no: ningún navegador
+    "video/mp4",  # MEDIA-09 (la vista solo lo pide con `MEDIA_INLINE_VIDEO`); 3GP no
 })  # fmt: skip
 PRIVATE_CACHE = "private, no-store"  # toda descarga firmada: ni el navegador ni un proxy la guardan
 

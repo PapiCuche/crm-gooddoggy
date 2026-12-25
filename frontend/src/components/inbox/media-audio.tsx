@@ -51,7 +51,7 @@ let current: { node: HTMLAudioElement; stop: () => void } | null = null;
 const noop = () => () => {};
 // Cuánto vale una URL aquí: hasta 10 s antes de su `expires_at` (60 s en el backend), entre 5 y 50 s:
 // un reloj desajustado no la deja sin renovar ni la renueva a cada paso.
-const freshFor = (expiresAt: string) => {
+export const freshFor = (expiresAt: string) => {
   const left = Date.parse(expiresAt) - Date.now() - 10_000;
   return Number.isFinite(left) ? Math.min(Math.max(left, 5_000), 50_000) : 50_000;
 };

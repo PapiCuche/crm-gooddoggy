@@ -266,6 +266,7 @@ describe("Inbox, lista (F6-03)", () => {
       scan_status: "CLEAN",
       available: true,
       failure_code: null,
+      inline: true,
     } as const;
     serve({
       [LIST]: page([rosa]),
@@ -294,6 +295,7 @@ describe("Inbox, lista (F6-03)", () => {
       size_bytes: 9,
       scan_status: "CLEAN",
       failure_code: null,
+      inline: true,
     } as const;
     const media = (id: string, type: string, changes: Partial<Message> = {}) =>
       message(id, { message_type: type, ...changes });
