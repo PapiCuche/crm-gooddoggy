@@ -73,11 +73,11 @@ def test_the_sweeper_closes_each_organizations_messages_in_its_own_scope_in_batc
         hold(migrator, message, 60)
     hold(migrator, recent, 1)  # dentro del plazo: no se toca
     before = timezone.now() - DEADLINE
-    with tenant_scope(ctx(world.a)):  # la función solo da ids, con tope y solo a `crm_app`
-        assert sorted(tasks.sending_organizations(before, 10)) == sorted([world.a, world.b])
-        assert len(tasks.sending_organizations(before, 1)) == 1
-        for bad in (0, -1, None):
-            assert tasks.sending_organizations(before, bad) == []  # type: ignore[arg-type]
+    # la función solo da ids, con tope y solo a `crm_app` (F7-13d25: fuera de todo scope)
+    assert sorted(tasks.sending_organizations(before, 10)) == sorted([world.a, world.b])
+    assert len(tasks.sending_organizations(before, 1)) == 1
+    for bad in (0, -1, None):
+        assert tasks.sending_organizations(before, bad) == []  # type: ignore[arg-type]
     sig = "public.messages_sending_organizations(timestamptz, integer)"
     row = migrator.execute(
         f"SELECT has_function_privilege('crm_app', '{sig}', 'EXECUTE'), "  # noqa: S608

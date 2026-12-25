@@ -103,8 +103,7 @@ def test_only_live_whatsapp_accounts_due_are_checked_oldest_first_and_with_a_cap
                          ("100000000000015", {"deleted_at": timezone.now()})):  # fmt: skip
         closed.append(account(world.a, number, **over))
     before = timezone.now() - dt.timedelta(minutes=settings.CHANNEL_HEALTH_INTERVAL_MINUTES)
-    with tenant_scope(ctx(world.a)):
-        found = tasks.health_due(before, 10)
+    found = tasks.health_due(before, 10)  # F7-13d25: fuera de todo scope
     assert found == [(world.a, never), (world.a, due)]  # la que nunca se comprobó, primero
     assert fresh not in [account_id for _, account_id in found]
     with tenant_scope(ctx(world.a)) as tenant:  # y tampoco se le lee la credencial a las cerradas
