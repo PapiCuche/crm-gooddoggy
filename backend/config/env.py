@@ -119,6 +119,19 @@ def csv_list(name: str) -> list[str]:
     return [item.strip() for item in os.environ.get(name, "").split(",") if item.strip()]
 
 
+def cdn_hosts(name: str, families: tuple[str, ...], token_hosts: list[str]) -> tuple[str, ...]:
+    """MEDIA-04a (D-MEDIA-10): un subconjunto exacto de `families` que no cubre ningún host al que
+    va un token (`token_hosts`). Vacía: apagado (C6)."""
+    found = tuple(csv_list(name))
+    if not set(found) <= set(families):
+        raise ImproperlyConfigured(f"{name}: solo entradas de {', '.join(families)}")
+    for host in token_hosts:
+        host = host.lower()
+        if any(host == e[1:] or host.endswith(e) for e in found):
+            raise ImproperlyConfigured(f"{name} no puede cubrir un host con token")
+    return found
+
+
 CONNECT_TIMEOUT = 3  # segundos para abrir una conexión con PostgreSQL
 
 
