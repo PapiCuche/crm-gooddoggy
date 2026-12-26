@@ -9,7 +9,7 @@ auditoría.
 
 F7-13j2: la última palabra de baja o de alta del cliente en cada hilo (D-COEX-05,
 `consents.history_keyword`); un contacto que la tienda borró no se vuelve a crear; cada pasada
-dura como mucho `BUDGET` (la cola propia: `ingress.process(history=True)`) y la siguiente sigue
+dura `BUDGET` más un hilo (la cola propia: `ingress.process(history=True)`) y la siguiente sigue
 donde quedó, sin repasar los hilos ya escritos.
 """
 
@@ -245,8 +245,8 @@ def _consent(ctx: TenantContext, account_id: UUID, contact_id: UUID, words: dict
     en cualquier orden y en cualquier cuenta: si el cliente escribió alguna baja en lo importado de
     esta cuenta, la última revoca aunque después escribiera un alta; si no, su última alta solo
     levanta una baja por palabra anterior a la importación y nunca si hay una baja importada en
-    otra cuenta (`consents.history_keyword`). Un alta cuya hora se recortó
-    al importarla (futura, o a menos de `KEYWORD_AHEAD` de ese momento) no cuenta, como en vivo.
+    otra cuenta (`consents.history_keyword`). Un alta cuya hora se recortó al importarla (futura,
+    o a menos de `KEYWORD_AHEAD` de ese momento) no cuenta: 60 s más estricta que en vivo.
     Evidencia: el mensaje importado. Lo llegado en vivo ya lo aplicó el entrante."""
     past = Message.objects.using(require_scope(ctx)).filter(origin="HISTORY")
     mine = past.filter(channel_account_id=account_id)

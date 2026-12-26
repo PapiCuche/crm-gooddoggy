@@ -644,7 +644,7 @@ def process_webhook_ingress(batch_size: int = 50) -> dict[str, int]:
 @platform_task(name="conversations.process_history_ingress", ignore_result=True)
 def process_history_ingress(rounds: int = 1) -> dict[str, int]:
     """F7-13j2: los trozos del historial, de uno en uno y en otra cola (la lenta, de un proceso),
-    sin ocupar la del entrante en vivo; cada pasada dura como mucho `history.BUDGET`."""
+    sin ocupar la del entrante en vivo; cada pasada dura `history.BUDGET` más un hilo."""
     return ingress.process(1, rounds, history=True)
 
 
