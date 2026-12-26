@@ -224,6 +224,13 @@ def listing(status: str | None = None, limit: int = 50) -> list[tuple[Any, ...]]
     return _call("SELECT * FROM public.webhook_ingress_list(%s, %s)", [status, limit])
 
 
+def resume_history(item_id: UUID) -> int | None:
+    """F7-13j3: un trozo del historial `DEAD` (con su payload) vuelve a la cola con 0 intentos;
+    devuelve los que tenía, o `None` si el ítem no es eso (y nada cambia). No toca la llegada."""
+    found = _call("SELECT public.webhook_ingress_resume_history(%s)", [item_id])
+    return found[0][0]  # type: ignore[no-any-return]
+
+
 def purge(days: int = 90, limit: int = 1000) -> int:
     """Borra lo que lleva más de `days` días (90 es el tope, no el plazo normal)."""
     return int(_call("SELECT public.webhook_ingress_purge(%s, %s)", [days, limit])[0][0])
