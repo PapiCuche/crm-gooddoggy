@@ -7,8 +7,9 @@ estándar.
     python -m tests.meta_sim.send_webhook instagram "Hola" --url http://localhost:8080/webhooks/meta/
 
 MEDIA-04b: `--attach image|audio|video|file` (Instagram y Messenger) añade un adjunto con una URL
-ficticia de la CDN (`social.CDN_HOST`, que no existe). En el stack local `META_CDN_HOSTS` está vacía
-(C6), así que no nace ningún adjunto; aunque estuviera encendida, la descarga no se simula (ADR-041).
+ficticia de la CDN (`social.CDN_HOST`, que no existe). En el stack local `META_CDN_HOSTS` está
+vacía (C6), así que no nace ningún adjunto; aunque estuviera encendida, la descarga no se simula
+(ADR-041).
 """
 
 import argparse
