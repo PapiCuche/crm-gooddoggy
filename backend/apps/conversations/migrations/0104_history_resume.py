@@ -17,20 +17,28 @@ from django.db import migrations
 from core.db.operations import SecurityDefinerFunction
 
 PG = "pg_catalog, public, pg_temp"
-BODY = """DECLARE v_attempts integer;
+RESUMABLE = (
+    "w.id = p_id AND w.provider = 'meta' AND w.platform = 'WHATSAPP' AND w.kind = 'history'\n"
+    "    AND w.status = 'DEAD' AND w.payload IS NOT NULL"
+)
+# El `UPDATE` repite el filtro (defensa en profundidad): aunque faltara el bloqueo, una segunda
+# llamada a la vez esperaría a la primera y, al releer la fila ya `FAILED`, no cambiaría nada.
+BODY = f"""DECLARE v_attempts integer;
 BEGIN
   SELECT w.attempts INTO v_attempts FROM public.webhook_ingress w
-  WHERE w.id = p_id AND w.provider = 'meta' AND w.platform = 'WHATSAPP' AND w.kind = 'history'
-    AND w.status = 'DEAD' AND w.payload IS NOT NULL
+  WHERE {RESUMABLE}
   FOR UPDATE;
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
   UPDATE public.webhook_ingress w
   SET status = 'FAILED', attempts = 0, next_attempt_at = now(), claimed_until = NULL
-  WHERE w.id = p_id;
+  WHERE {RESUMABLE};
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
   RETURN v_attempts;
-END"""
+END"""  # noqa: S608 — texto fijo, sin datos
 
 RESUME = SecurityDefinerFunction(
     "webhook_ingress_resume_history",

@@ -29,6 +29,10 @@ logger = get_logger(__name__)
 ACTION = "conversations.history_chunk.resumed"
 REFUSED = "No hay un trozo del historial DEAD con su payload con ese id: nada cambió."
 REASON_MAX, OPERATOR_MAX = 200, 64
+HELP_REASON = (
+    "Motivo (se registra en la auditoría). Sin datos de clientes: ni teléfonos, ni nombres,"
+    " ni mensajes"
+)
 
 
 def _id(raw: str) -> UUID | None:
@@ -42,13 +46,16 @@ class Command(PlatformCommand):
     help = "Retoma un trozo del historial DEAD (lo devuelve a la cola con 0 intentos)."
 
     def add_arguments(self, parser: ArgumentParser) -> None:
-        super().add_arguments(parser)
+        # El `--reason` de `PlatformCommand`, con su aviso: queda en la auditoría de plataforma.
+        parser.add_argument("--reason", required=True, help=HELP_REASON)
         parser.add_argument("ingress_id", help="Id del ítem de la ingesta (webhook_ingress)")
 
     def handle_platform(self, **options: Any) -> None:
         reason = str(options["reason"]).strip()
         if not reason or len(reason) > REASON_MAX or not reason.isprintable():
-            raise CommandError(f"--reason: una línea de texto de 1 a {REASON_MAX} caracteres")
+            raise CommandError(
+                f"--reason: una línea de 1 a {REASON_MAX} caracteres, sin datos de clientes"
+            )
         item_id = _id(str(options["ingress_id"]))
         trail = {"operator": mask_emails(getpass.getuser())[:OPERATOR_MAX], "reason": reason}
         with transaction.atomic():

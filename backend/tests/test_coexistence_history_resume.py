@@ -87,14 +87,19 @@ def test_a_resumed_dead_chunk_is_imported_by_the_next_history_pass_once_and_audi
     post(sim.history(sim.chunk(first, customer("51900000002", 1))))
     dead = die(migrator)
     assert migrator.execute(TALLY).fetchone() == (0, 0, 0, 0)
-    old_claim = "UPDATE webhook_ingress SET claimed_until = now() + interval '1 hour' WHERE id = %s"
-    migrator.execute(old_claim, [dead])  # un reclamo viejo: se suelta
+    old_claim = (  # un reclamo viejo (se suelta) y un plazo conocido del pasado (se renueva)
+        "UPDATE webhook_ingress SET claimed_until = now() + interval '1 hour',"
+        " next_attempt_at = '2001-01-01T00:00:00Z' WHERE id = %s"
+    )
+    migrator.execute(old_claim, [dead])
     before = item(migrator, dead)
     assert run(str(dead)) == (0, f"Trozo {dead} retomado: 8 intentos a 0.\n", "")
     after = item(migrator, dead)
     assert (after["status"], after["attempts"], after["claimed_until"]) == ("FAILED", 0, None)
     assert after["received_at"] == before["received_at"]  # la purga de 90 días no se alarga
-    assert after["payload"] == before["payload"] and after["next_attempt_at"] is not None
+    assert after["payload"] == before["payload"]
+    (now,) = migrator.execute("SELECT now()").fetchone() or (None,)
+    assert before["next_attempt_at"] < after["next_attempt_at"] <= now  # vence ya, no en 2001
     audit = migrator.execute(AUDIT).fetchall()
     assert [row[:3] for row in audit] == [("SUCCESS", dead, "8")]
     assert audit[0][3] and audit[0][4] == REASON and SAID not in audit[0][5]
