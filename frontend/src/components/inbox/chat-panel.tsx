@@ -580,6 +580,9 @@ function Bubble({
   const revoked = Boolean(message.revoked_at);
   const media = !note && !revoked && Object.hasOwn(MEDIA, type) ? type : null;
   const unsupported = !note && !media && !revoked && type !== "TEXT";
+  // MEDIA-04b: en Instagram y Messenger el texto del cliente manda y su adjunto queda unido al
+  // mensaje: se ve debajo del texto, con las mismas reglas que el de un medio recibido.
+  const joined = type === "TEXT" && message.direction === "INBOUND" && !revoked;
   const outbound = message.direction === "OUTBOUND";
   // MEDIA-05: lo enviado desde el CRM lleva su archivo (ruta del mensaje); un eco del teléfono, su
   // adjunto (ruta de los adjuntos), como todo lo recibido.
@@ -673,7 +676,7 @@ function Bubble({
       {/* Sin `contacts.view` (cuerpo `null`) el contenido no se ve: tampoco el estado del archivo.
           MEDIA-05: lo enviado, solo si se sirve (sus textos de espera hablan de lo recibido) o si
           se eliminó por antigüedad (MEDIA-10). */}
-      {media &&
+      {(media || joined) &&
       message.attachment &&
       message.body !== null &&
       (!sent || message.attachment.available || message.attachment.status === "PURGED") ? (

@@ -363,19 +363,26 @@ def record_inbound(
     limpia (`False`), solo si el mensaje es el entrante más reciente según el canal (en un empate
     la fija, nunca la limpia; sin `provider_at` cuenta la llegada); `None` (los demás canales) no
     la toca. `social_media` (MEDIA-04a, solo con `contact_identity_id`): la clase y la URL de la
-    CDN (o `None`) del adjunto (`media.attach_url`); el tipo del mensaje no cambia (MEDIA-04b)."""
+    CDN (o `None`) del adjunto (`media.attach_url`); el tipo es `TEXT` o, MEDIA-04b, el de su
+    clase (`media.TYPES`) con URL y `UNSUPPORTED` sin ella."""
     alias = require_scope(ctx)
     allowed: tuple[str, ...] = (MessageType.TEXT, MessageType.UNSUPPORTED)
     if attachment is not None:  # un medio: su tipo y nada más, con un id de solo dígitos
         kind, media_id = attachment
         ok = kind in media.TYPES and re.fullmatch(META_ID, str(media_id))
         allowed = (media.TYPES[kind],) if ok else ()
+    if social_media is not None:
+        if (
+            contact_identity_id is None
+            or attachment is not None
+            or social_media[0] not in media.TYPES
+        ):
+            raise ValueError("el medio de Instagram o Messenger: solo de una identidad")
+        # MEDIA-04b: con URL, el tipo de su clase; sin ella (`HOST_NOT_ALLOWED`), la etiqueta.
+        shown = media.TYPES[social_media[0]] if social_media[1] is not None else "UNSUPPORTED"
+        allowed = (MessageType.TEXT, shown)
     if message_type not in allowed:
         raise ValueError("tipo: TEXT o UNSUPPORTED, o el de su medio")
-    if social_media is not None and (
-        contact_identity_id is None or attachment is not None or social_media[0] not in media.TYPES
-    ):
-        raise ValueError("el medio de Instagram o Messenger: solo de una identidad")  # fmt: skip
     contact_id, account_id = _uuid(contact_id, "contacto"), _uuid(channel_account_id, "cuenta")
     external, text = _external(external_message_id), _body(body)
     same = Message.objects.using(alias).filter(
