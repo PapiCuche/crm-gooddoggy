@@ -724,8 +724,9 @@ def test_going_back_to_the_tables_only_removes_the_processing_functions(migrator
     with as_migrator():
         call_command("migrate", "conversations", verbosity=0)
     assert migrator.execute(names, ["resolve_channel_account"]).fetchone() == (
-        11,
-    )  # y los rechazos (F7-11b), las sociales (F7b-04a), la cola (F7-13j2) y el id (F7-13d20)
+        12,
+    )  # y los rechazos (F7-11b), las sociales (F7b-04a), la cola (F7-13j2), el id (F7-13d20) y
+    # retomar un trozo del historial (F7-13j3)
 
 
 def test_the_purge_never_deletes_a_pending_item_before_the_cap_whatever_the_days_asked(
