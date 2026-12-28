@@ -794,18 +794,31 @@ def test_past_the_new_contacts_per_minute_cap_the_message_waits_and_is_never_los
     sent = [
         webhooks.text_message("Hola", wamid=f"wamid.{n}", sender=s) for n, s in enumerate(senders)
     ]
+    held, clock = webhooks.key("msg", "wamid.2"), "SELECT clock_timestamp()"
+    [(before,)] = migrator.execute(clock).fetchall()
     assert run(*sent) == {"PROCESSED": 2, "FAILED": 1}
+    [(after,)] = migrator.execute(clock).fetchall()
     assert len(snap(crm.a).contacts) == 2 and "meta.webhook.contact_cap" in caplog.text
-    waiting = rows(migrator)[webhooks.key("msg", "wamid.2")]
+    waiting = rows(migrator)[held]
     assert waiting["status"] == "FAILED" and waiting["payload"] is not None  # sigue entero
     assert waiting["attempts"] == 0  # un frenado no gasta un intento
+    # QA-FLAKY-04: espera al inicio del minuto siguiente al frenado, que cae entre el reloj de la
+    # base antes y después del `run`; no con `now()`, que ya puede ser el minuto siguiente
     wait = migrator.execute(
-        "SELECT next_attempt_at > now(), next_attempt_at <= now() + interval '61 seconds'"
+        "SELECT next_attempt_at = date_trunc('minute', next_attempt_at),"
+        " next_attempt_at BETWEEN date_trunc('minute', %s::timestamptz) + interval '1 minute'"
+        " AND date_trunc('minute', %s::timestamptz) + interval '1 minute'"
         " FROM webhook_ingress WHERE event_key = %s",
-        [webhooks.key("msg", "wamid.2")],
+        [before, after, held],
     )
-    assert wait.fetchone() == (True, True)  # espera al siguiente minuto
+    assert wait.fetchone() == (True, True)
     assert migrator.execute("SELECT count(*) FROM webhook_failures").fetchone() == (0,)
+    # aún dentro del minuto del tope, fijado: el reloj real puede cruzar aquí el cambio de minuto
+    migrator.execute(
+        "UPDATE webhook_ingress SET next_attempt_at = now() + interval '1 hour'"
+        " WHERE event_key = %s",
+        [held],
+    )
     # un cliente que ya existe no cuenta contra el tope
     assert run(webhooks.text_message("Otra vez", wamid="wamid.9", sender=senders[0])) == {
         "PROCESSED": 1
@@ -814,7 +827,7 @@ def test_past_the_new_contacts_per_minute_cap_the_message_waits_and_is_never_los
     migrator.execute(
         "UPDATE webhook_ingress SET next_attempt_at = now() - interval '1 second',"
         " claimed_until = NULL WHERE event_key = %s",
-        [webhooks.key("msg", "wamid.2")],
+        [held],
     )
     migrator.execute("UPDATE contacts SET created_at = created_at - interval '2 minutes'")
     assert ingress.process() == {"PROCESSED": 1}
