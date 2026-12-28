@@ -136,8 +136,9 @@ def test_a_chunk_partly_written_before_it_died_resumes_without_duplicates(
 
 
 def test_a_resumed_chunk_of_an_account_that_closed_its_history_imports_nothing(
-    asked: SimpleNamespace, migrator: DB
+    asked: SimpleNamespace, migrator: DB, caplog: pytest.LogCaptureFixture
 ) -> None:
+    caplog.set_level(logging.INFO)
     post(sim.history(sim.chunk(sim.conversation(1))))
     dead = die(migrator)
     migrator.execute("UPDATE channel_accounts SET history_sync_state = 'EXPIRED'")
@@ -146,6 +147,9 @@ def test_a_resumed_chunk_of_an_account_that_closed_its_history_imports_nothing(
     found = item(migrator, dead)
     assert (found["ignored_reason"], found["payload"]) == ("NOT_AUTHORIZED", None)
     assert migrator.execute(TALLY).fetchone() == (0, 0, 0, 0)
+    # La puerta se mira antes del primer hilo: ni siquiera llega a intentar uno (la base, con
+    # `messages_history_guard`, lo rechazaría igual: esa es la segunda línea).
+    assert "meta.webhook.history_chunk_closed" not in caplog.text
 
 
 def test_a_resumed_stop_never_overwrites_a_consent_the_store_recorded_after_it_died(
