@@ -270,6 +270,7 @@ def test_a_forged_disconnect_degrades_and_the_graph_check_restores_the_account(
     assert state(world.a, mine) == ("CONNECTED", None)
     found = migrator.execute(
         "SELECT action, metadata::text FROM audit_logs WHERE entity_type = 'channel_account'"
+        " ORDER BY occurred_at, id"  # QA-FLAKY-04: sin `ORDER BY` no hay orden fijo
     ).fetchall()
     assert [a for a, _ in found] == ["channel_account.app_disconnected", "channel_account.health"]
     for _, metadata in found:  # ids y códigos, nunca el WABA, el número ni el evento
