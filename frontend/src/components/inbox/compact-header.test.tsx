@@ -190,7 +190,7 @@ describe("cabecera compacta mientras se escribe (UX-INBOX-03b)", () => {
     show();
     const panel = await openChat();
     fireEvent.click(button("Acciones"));
-    expect(button("Acciones")).toHaveClass("h-11", "lg:h-8");
+    expect(button("Acciones")).toHaveClass("h-11", "lg:h-9");
     for (const name of ["Resumir", "Sugerir respuesta"]) {
       expect(button(name)).toHaveClass("h-9", "max-lg:h-11", "max-sm:w-11");
     }
@@ -207,6 +207,50 @@ describe("cabecera compacta mientras se escribe (UX-INBOX-03b)", () => {
         expect(each.className, name).toMatch(/(^| )([a-z:-]*max-lg:)?(min-h|h|size)-11( |$)/);
       }
     }
+  });
+});
+
+// El `order` de cada pieza de la fila de la cabecera en un ancho (`""`, el móvil; `"lg:"`, el
+// escritorio); `null` si en ese ancho no se ve.
+const orderAt = (element: Element, at: "" | "lg:") => {
+  const names = element.className.split(/\s+/);
+  const shown = at
+    ? !names.includes("lg:hidden") &&
+      (!names.includes("hidden") ||
+        names.some((name) => /^lg:(block|flex|inline-flex)$/.test(name)))
+    : !names.includes("hidden");
+  if (!shown) return null;
+  const pick = (prefix: string) =>
+    names.find((name) => new RegExp(`^${prefix}order-\\d+$`).test(name));
+  const order = (at && pick(at)) || pick("");
+  return order ? Number(order.split("-").at(-1)) : 0;
+};
+
+describe("orden del foco en la cabecera (UX-INBOX-07)", () => {
+  it("el DOM sigue el orden que se ve en 390 px y en escritorio, también con la confirmación de la IA abierta", async () => {
+    serve();
+    show();
+    await openChat();
+    fireEvent.click(button("Excluir de la IA"));
+    await waitFor(() => expect(document.activeElement).toBe(button("Cancelar")));
+    const row = button("Actualizar mensajes").parentElement!;
+    const cancel = button("Cancelar");
+    const actions = button("Acciones");
+    // «Acciones» va antes que la confirmación en el DOM: Mayús+Tab desde «Cancelar» no sube a ella
+    expect(actions.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    for (const at of ["", "lg:"] as const) {
+      const orders = [...row.children].map((child) => orderAt(child, at));
+      const seen = orders.filter((order) => order !== null);
+      expect(seen, at || "móvil").toEqual(seen.toSorted((x, y) => x! - y!)); // sin saltos atrás
+    }
+    const own = [...row.children].find((child) => child.contains(actions))!;
+    expect(orderAt(own, "")).toBe(5);
+    expect(
+      orderAt(
+        [...row.children].find((child) => child.contains(cancel))!,
+        "",
+      ),
+    ).toBe(5);
   });
 });
 

@@ -152,7 +152,9 @@ describe("el chat primero (UX-INBOX-07)", () => {
     expect(meta).toHaveTextContent("CONV-00001WhatsApp·, Tienda LimaAbierta");
     expect(meta.previousElementSibling).toHaveClass("order-5", "basis-full", "lg:block", "h-0");
     const assignee = header.getByText("Sin asignar");
-    expect(assignee.closest(".lg\\:order-5")?.parentElement).toBe(row);
+    const wrapper = [...row.children].find((child) => child.contains(assignee))!;
+    expect(wrapper).toHaveClass("order-5", "lg:flex-1", "lg:basis-auto"); // tras el número, en su línea
+    expect(meta.nextElementSibling).toBe(wrapper);
     expect(header.getAllByText("WhatsApp")).toHaveLength(1);
   });
 

@@ -150,7 +150,7 @@ describe("asignación en la pantalla (F6-05b)", () => {
     expect(panel()).not.toHaveClass("hidden");
     expect(panel()).toHaveClass("absolute"); // se abre sobre los mensajes, sin empujarlos
     expect(toggle).not.toHaveClass("lg:hidden"); // la cabecera de escritorio queda en dos líneas
-    expect(toggle).toHaveClass("h-11", "lg:h-8"); // 44 px en móvil (UX-INBOX-03b)
+    expect(toggle).toHaveClass("h-11", "lg:h-9"); // 44 px en móvil (UX-INBOX-03b)
     header().getByRole("button", { name: "Tomar" }).focus();
     fireEvent.keyDown(panel(), { key: "Escape" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");

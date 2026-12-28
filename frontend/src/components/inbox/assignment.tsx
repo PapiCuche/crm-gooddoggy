@@ -112,8 +112,8 @@ export function AssignmentActions({ detail }: { detail: ConversationDetail }) {
   const acts = can && !closed;
   return (
     <div
-      // En escritorio va en la segunda línea de la cabecera y sus acciones se abren bajo ella.
-      className="flex flex-col gap-1 max-lg:relative"
+      // Va tras el número de la cabecera; sus acciones se abren bajo la cabecera (sobre los mensajes).
+      className="flex flex-col gap-1"
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !open) return;
         setOpen(false);
@@ -132,7 +132,7 @@ export function AssignmentActions({ detail }: { detail: ConversationDetail }) {
           <Button
             ref={toggle}
             variant="ghost"
-            className="border-border h-11 border lg:h-8 lg:px-2 lg:text-xs"
+            className="border-border h-11 border lg:h-9 lg:px-2 lg:text-xs"
             aria-expanded={open}
             aria-controls={panel}
             onClick={() => setOpen(!open)}
@@ -161,7 +161,7 @@ export function AssignmentActions({ detail }: { detail: ConversationDetail }) {
             // Las acciones se abren sobre los mensajes, sin empujar el diseño (UX-INBOX-07: también
             // en escritorio, para que la cabecera quede en dos líneas).
             open
-              ? "bg-surface border-border absolute inset-x-0 top-full z-10 max-h-56 overflow-y-auto rounded-lg border p-3 shadow-md lg:inset-x-4"
+              ? "bg-surface border-border absolute inset-x-2 top-full z-10 max-h-56 overflow-y-auto rounded-lg border p-3 shadow-md lg:inset-x-4"
               : "hidden",
           )}
         >

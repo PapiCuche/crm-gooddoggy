@@ -423,8 +423,9 @@ export function ChatPanel({
             />
             <span>{t(`status.${conversation.status}`)}</span>
           </p>
-          {/* La asignación: en 390 px su propia fila al final; en escritorio, junto al número. */}
-          <div className="order-6 min-w-0 basis-full lg:order-5 lg:flex-1 lg:basis-auto">
+          {/* La asignación, tras el número: en 390 px su propia fila; en escritorio, en la misma. El
+              DOM sigue el orden que se ve (el foco no salta hacia atrás desde los avisos de abajo). */}
+          <div className="order-5 min-w-0 basis-full lg:flex-1 lg:basis-auto">
             {detail.data ? (
               <AssignmentActions detail={detail.data} />
             ) : (
