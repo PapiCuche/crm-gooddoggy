@@ -16,7 +16,7 @@ import { ChannelAlert, NotifyToggle } from "./attention";
 import { ChatPanel } from "./chat-panel";
 import { ConversationList, type Filters } from "./conversation-list";
 import { CustomerPanel } from "./customer-panel";
-import { setUrlConversation, validId } from "./mobile";
+import { setUrlConversation, useSide, validId } from "./mobile";
 import { type LiveStatus, useInboxRealtime } from "./use-inbox-realtime";
 
 // En pantalla ancha lista y chat conviven; en 390 px se ve uno u otro (lista y, al abrirla, el chat).
@@ -68,6 +68,7 @@ export function Inbox() {
   // `null`: se ve el chat.
   const [customer, setCustomer] = useState<ConversationContact | null>(null);
   const view = customer ? "customer" : "chat";
+  const side = useSide(); // UX-INBOX-07: en ≥1536 px el cliente se abre junto al chat, sin ocultarlo
   const customerHeading = useRef<HTMLHeadingElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const wasCustomer = useRef(false);
@@ -94,41 +95,55 @@ export function Inbox() {
   }, [view]);
 
   return (
-    <section className="flex min-w-0 flex-col gap-6">
-      {/* Con una conversación abierta en 390 px solo queda el título, oculto a la vista pero no a
-          los lectores de pantalla: la página no se queda sin h1. */}
-      <div className={cn("flex flex-col gap-2", chatShown && "max-lg:contents")}>
-        <p className={cn("text-[13px] tracking-wide uppercase", chatShown && "max-lg:hidden")}>
-          {t("eyebrow")}
-        </p>
-        <h1
-          className={cn(
-            "text-[28px] leading-tight font-bold tracking-[0.02em]",
-            chatShown && "max-lg:sr-only",
-          )}
-        >
-          {t("title")}
-        </h1>
-        <Live status={live} />
-        <p className={cn("text-muted", chatShown && "max-lg:hidden")}>
-          {t("intro", { organization: organization.name })}
-        </p>
-        <div className={cn(chatShown && "max-lg:hidden")}>
-          <NotifyToggle />
+    // UX-INBOX-07, escritorio: dos paneles a toda la altura bajo la barra del AppShell (sin
+    // desplazamiento de la página), la lista con su barra compacta encima y el chat a la derecha,
+    // en las dos filas. Bajo 1024 px, como siempre: uno u otro.
+    <section className="flex min-w-0 flex-col gap-6 lg:grid lg:h-[calc(100dvh-var(--shell-bar)-2*var(--shell-pad))] lg:min-h-[28rem] lg:grid-cols-[minmax(17rem,20rem)_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)] lg:gap-x-4 lg:gap-y-3">
+      {/* La barra compacta de la lista. Con una conversación abierta el título queda solo para los
+          lectores de pantalla (la página no se queda sin h1); en 390 px también lo demás se oculta. */}
+      <div className="flex flex-col gap-6 max-lg:contents lg:min-w-0 lg:gap-2">
+        <div className={cn("flex flex-col gap-2", chatShown && "max-lg:contents")}>
+          <p
+            className={cn(
+              "text-[13px] tracking-wide uppercase lg:hidden",
+              chatShown && "max-lg:hidden",
+            )}
+          >
+            {t("eyebrow")}
+          </p>
+          <h1
+            className={cn(
+              "text-[28px] leading-tight font-bold tracking-[0.02em] lg:text-xl",
+              chatShown && "sr-only",
+            )}
+          >
+            {t("title")}
+          </h1>
+          <Live status={live} />
+          <p className={cn("text-muted lg:text-xs", chatShown && "max-lg:hidden")}>
+            {t("intro", { organization: organization.name })}
+          </p>
+          <div className={cn(chatShown && "max-lg:hidden")}>
+            <NotifyToggle />
+          </div>
+        </div>
+        {gone && (
+          <p role="alert" className="text-danger">
+            {gone}
+          </p>
+        )}
+        <div className={cn("empty:hidden", chatShown && "max-lg:hidden")}>
+          <ChannelAlert />
         </div>
       </div>
-      {gone && (
-        <p role="alert" className="text-danger">
-          {gone}
-        </p>
-      )}
-      <div className={cn("empty:hidden", chatShown && "max-lg:hidden")}>
-        <ChannelAlert />
-      </div>
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)] lg:items-start">
+      <div className="grid gap-4 lg:contents">
+        {/* En escritorio la lista se desplaza sola (`p-1`: el contorno del foco no se recorta). */}
         <section
           aria-label={t("list.landmark")}
-          className={cn("min-w-0", chatShown && "max-lg:hidden")}
+          className={cn(
+            "min-w-0 lg:relative lg:col-start-1 lg:row-start-2 lg:-m-1 lg:min-h-0 lg:overflow-y-auto lg:p-1",
+            chatShown && "max-lg:hidden",
+          )}
         >
           <ConversationList
             filters={filters}
@@ -148,16 +163,23 @@ export function Inbox() {
             }
           />
         </section>
-        <section aria-label={t("chat.landmark")} className="min-w-0">
+        <section
+          aria-label={t("chat.landmark")}
+          className={cn(
+            "min-w-0 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:min-h-0",
+            selected && customer && side && "grid grid-cols-[minmax(0,1fr)_22rem] gap-4",
+          )}
+        >
           {selected ? (
             <>
               {/* El chat no se desmonta al ver al cliente: conserva su borrador y su posición. */}
-              <div hidden={view === "customer"}>
+              <div hidden={view === "customer" && !side} className="lg:h-full lg:min-h-0">
                 <ChatPanel
                   key={selected.id}
                   conversation={selected}
                   headingRef={heading}
-                  visible={view === "chat"}
+                  visible={view === "chat" || side}
+                  customerOpen={view === "customer"}
                   onBack={() => {
                     setCustomer(null);
                     // Se deshace solo la entrada propia: un enlace directo no saca del Inbox.
@@ -177,7 +199,12 @@ export function Inbox() {
               ) : null}
             </>
           ) : (
-            <p className={cn("text-muted", !wanted && "max-lg:hidden")}>
+            <p
+              className={cn(
+                "text-muted lg:border-border lg:bg-surface lg:flex lg:h-full lg:items-center lg:justify-center lg:rounded-lg lg:border lg:p-6 lg:text-center",
+                !wanted && "max-lg:hidden",
+              )}
+            >
               {t(wanted ? "chat.opening" : "chat.choose")}
             </p>
           )}

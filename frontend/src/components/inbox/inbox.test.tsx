@@ -873,7 +873,7 @@ describe("Inbox, chat (F6-03)", () => {
     const heading = await open(/Rosa Díaz/);
     await waitFor(() => expect(heading).toHaveFocus()); // en 390 px la lista se oculta: el foco va al chat
     // el título de la página sigue en el árbol de accesibilidad aunque se vea solo el chat
-    expect(screen.getByRole("heading", { level: 1, name: "Inbox" })).toHaveClass("max-lg:sr-only");
+    expect(screen.getByRole("heading", { level: 1, name: "Inbox" })).toHaveClass("sr-only");
     const log = await screen.findByRole("list", { name: "Mensajes" });
     // 390 y 320 px: los controles se reparten en líneas en vez de salirse del recuadro (jsdom no
     // mide; la medición real es en el navegador)
@@ -886,19 +886,20 @@ describe("Inbox, chat (F6-03)", () => {
     const card = screen.getByRole("button", { name: "Cliente y oportunidades" });
     expect(card.parentElement).toBe(refresh.parentElement);
     // Tab sigue el orden visual: el DOM es [volver, actualizar, ficha] y `order` coloca cada pieza
-    // (en escritorio actualizar sube a la derecha y la ficha baja al final de la fila)
+    // (en escritorio, UX-INBOX-07, nombre, actualizar y ficha en una línea)
     const back = screen.getByRole("button", { name: "Volver a las conversaciones" });
     expect(back).toHaveClass("order-1", "lg:hidden"); // en escritorio no hay «Volver»
     expect(back.compareDocumentPosition(refresh) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(refresh.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(refresh).toHaveClass("order-3", "lg:order-2", "lg:ml-auto");
+    expect(refresh).toHaveClass("order-3", "lg:order-2", "lg:size-9");
+    expect(refresh).toHaveAttribute("title", "Actualizar mensajes"); // solo icono: su rótulo al pasar
     // 40 px de lado en móvil (el tamaño táctil que paga el alto mínimo del panel)
     expect(back).toHaveClass("size-11");
     expect(refresh).toHaveClass("max-lg:size-11");
     expect(card).toHaveClass("max-sm:size-11");
-    expect(card).toHaveClass("order-4", "lg:order-6"); // icono en 320 px, al final en escritorio
-    // los botones de icono solo lo son en pantallas estrechas; en escritorio dicen su texto
-    expect(within(refresh).getByText("Actualizar mensajes")).toHaveClass("max-lg:sr-only");
+    expect(card).toHaveClass("order-4", "lg:order-2"); // icono en 320 px, en la línea en escritorio
+    // actualizar es solo icono; la ficha dice su texto desde 640 px
+    expect(within(refresh).getByText("Actualizar mensajes")).toHaveClass("sr-only");
     expect(within(card).getByText("Cliente y oportunidades")).toHaveClass("max-sm:sr-only");
     expect(within(card.closest("header")!).getByText("CONV-00001").parentElement).toHaveClass(
       "order-5",

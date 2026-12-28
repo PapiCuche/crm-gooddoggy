@@ -190,7 +190,7 @@ describe("cabecera compacta mientras se escribe (UX-INBOX-03b)", () => {
     show();
     const panel = await openChat();
     fireEvent.click(button("Acciones"));
-    expect(button("Acciones")).toHaveClass("h-11", "lg:hidden");
+    expect(button("Acciones")).toHaveClass("h-11", "lg:h-8");
     for (const name of ["Resumir", "Sugerir respuesta"]) {
       expect(button(name)).toHaveClass("h-9", "max-lg:h-11", "max-sm:w-11");
     }

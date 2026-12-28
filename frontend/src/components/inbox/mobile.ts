@@ -9,13 +9,24 @@ const never = () => () => {};
 export const useCoarse = () => useSyncExternalStore(never, coarse, () => false);
 // Por debajo de 640 px (`max-sm`), y al cruzarlo (girar el teléfono) se vuelve a pintar.
 const COMPACT = "(max-width: 639px)";
-const narrow = () => typeof matchMedia === "function" && matchMedia(COMPACT).matches;
-const resized = (change: () => void) => {
-  const query = typeof matchMedia === "function" ? matchMedia(COMPACT) : undefined;
+const matches = (media: string) => typeof matchMedia === "function" && matchMedia(media).matches;
+const narrow = () => matches(COMPACT);
+const listen = (media: string) => (change: () => void) => {
+  const query = typeof matchMedia === "function" ? matchMedia(media) : undefined;
   query?.addEventListener?.("change", change);
   return () => query?.removeEventListener?.("change", change);
 };
+const resized = listen(COMPACT);
 export const useCompact = () => useSyncExternalStore(resized, narrow, () => false);
+// UX-INBOX-07: desde 1536 px (`2xl`) el panel del cliente cabe junto al chat sin aplastarlo.
+const SIDE = "(min-width: 1536px)";
+const widened = listen(SIDE);
+export const useSide = () =>
+  useSyncExternalStore(
+    widened,
+    () => matches(SIDE),
+    () => false,
+  );
 // Táctil y estrecho: donde hay vista compacta (una tableta táctil, ≥640 px, no la tiene).
 export const phone = () => coarse() && narrow();
 

@@ -215,7 +215,8 @@ describe("notas internas en el cuadro de redacción (F6-05c)", () => {
     await openChat();
     const box = await reply();
     expect(box).toHaveAttribute("rows", "1");
-    expect(box).toHaveClass("field-sizing-content", "lg:field-sizing-fixed", "max-h-24"); // crece hasta un máximo
+    expect(box).toHaveClass("field-sizing-content", "max-h-24", "lg:max-h-42"); // crece hasta un máximo (~6 líneas en escritorio)
+    expect(box).not.toHaveClass("lg:field-sizing-fixed");
     expect(screen.getByText("Responder al cliente", { selector: "label" })).toHaveClass(
       "max-lg:sr-only",
     );
@@ -281,7 +282,7 @@ describe("notas internas en el cuadro de redacción (F6-05c)", () => {
       "h-[calc(var(--keyboard-vh,100dvh)-8rem)]",
       "min-h-min",
       "flex-col",
-      "lg:h-[calc(100dvh-18rem)]",
+      "lg:h-full", // UX-INBOX-07: todo el alto del panel derecho
     );
     const scroller = screen.getByRole("region", { name: "Mensajes de la conversación" });
     expect(scroller).toHaveAttribute("tabindex", "0"); // sigue enfocable con el teclado

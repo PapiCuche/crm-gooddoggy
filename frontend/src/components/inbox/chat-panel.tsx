@@ -24,8 +24,13 @@ import { useFormatter, useTranslations } from "next-intl";
 import { type ReactNode, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { useTenant } from "@/components/app-shell/tenant-context";
-import { ChannelSource, channelOf, useChannelName } from "@/components/channels/channel-identity";
-import { ChannelMark } from "@/components/channels/channel-identity";
+import {
+  ChannelDot,
+  ChannelMark,
+  ChannelSource,
+  channelOf,
+  useChannelName,
+} from "@/components/channels/channel-identity";
 import { useReads } from "@/components/inventory/cell-picker";
 import { Button } from "@/components/ui/button";
 import {
@@ -63,6 +68,11 @@ import { useComposing, useKeyboardHeight } from "./mobile";
 import { Plain } from "./plain";
 
 const WHEN = { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" } as const;
+const HOUR = { hour: "2-digit", minute: "2-digit" } as const;
+// El día de un mensaje en la zona horaria de la aplicación (la de sus horas), no la del navegador.
+const DAY = { year: "numeric", month: "2-digit", day: "2-digit" } as const;
+const sideOf = (message: Message) =>
+  message.message_type === "NOTE" || message.direction === "INTERNAL" ? "NOTE" : message.direction;
 const MARKS: Record<string, ReactNode> = {
   QUEUED: <Clock aria-hidden />,
   SENDING: <Clock aria-hidden />,
@@ -124,15 +134,18 @@ const place = (box: HTMLElement, follow: boolean, anchor: ReturnType<typeof last
 // items. Se monta con `key` = la conversación.
 export function ChatPanel({
   conversation: row,
+  customerOpen = false,
   headingRef,
   onBack,
   onCustomer,
   visible,
 }: {
   conversation: Conversation;
+  customerOpen?: boolean; // el panel del cliente está abierto (en ≥1536 px, junto al chat)
   headingRef: Ref<HTMLHeadingElement>;
   onBack: () => void;
-  onCustomer: (contact: Conversation["contact"]) => void; // abre el panel del cliente (el chat sigue montado)
+  // abre el panel del cliente (el chat sigue montado); `null` lo cierra
+  onCustomer: (contact: Conversation["contact"] | null) => void;
   visible: boolean; // el chat se oculta (no se desmonta) mientras se ve al cliente
 }) {
   const t = useTranslations("inbox");
@@ -266,18 +279,33 @@ export function ChatPanel({
     return () => observer.disconnect();
   }, []);
   const name = conversation.contact.display_name;
+  const days = useDays();
+  // UX-INBOX-07: separados por día (sobre el primero de cada uno, sin filas que no son mensajes) y
+  // agrupados por remitente (los seguidos van juntos, sin repetir a la vista quién los envía).
   const log = rows.length ? (
-    <ol aria-label={t("chat.label")} className="flex flex-col gap-3">
-      {rows.map((message) => (
-        <Bubble
-          key={message.id}
-          message={message}
-          paused={message.id.startsWith("pending-") && paused.includes(message.client_message_id)}
-          retried={retried.includes(message.client_message_id)}
-          conversationId={conversation.id}
-          platform={conversation.channel.platform}
-        />
-      ))}
+    <ol aria-label={t("chat.label")} className="relative flex flex-col">
+      {rows.map((message, i) => {
+        const before = rows[i - 1];
+        const day = !before || days.key(before.created_at) !== days.key(message.created_at);
+        const grouped =
+          !day &&
+          !!before &&
+          sideOf(before) === sideOf(message) &&
+          sideOf(message) !== "NOTE" &&
+          before.sender_type === message.sender_type;
+        return (
+          <Bubble
+            key={message.id}
+            message={message}
+            day={day ? days.label(message.created_at) : undefined}
+            grouped={grouped}
+            paused={message.id.startsWith("pending-") && paused.includes(message.client_message_id)}
+            retried={retried.includes(message.client_message_id)}
+            conversationId={conversation.id}
+            platform={conversation.channel.platform}
+          />
+        );
+      })}
     </ol>
   ) : null;
   let body;
@@ -304,17 +332,18 @@ export function ChatPanel({
     // Alto: en 390 px la pantalla pierde el título de la página (queda solo para lectores) y el panel
     // ocupa lo visible (`--keyboard-vh` en iOS) menos barra y relleno (8rem), con mínimo que deja
     // sitio a las tres zonas; el encabezado y el cuadro no se comprimen y los mensajes (`min-h-0`)
-    // absorben el sobrante y se desplazan. En escritorio, el alto de siempre.
+    // absorben el sobrante y se desplazan. En escritorio, todo el alto del panel derecho (UX-INBOX-07).
     <div
       ref={panel}
       data-composing={composing || undefined}
-      className="group border-border bg-surface flex h-[calc(var(--keyboard-vh,100dvh)-8rem)] min-h-min flex-col rounded-lg border max-sm:data-composing:relative max-sm:data-composing:z-10 max-sm:data-composing:-mx-(--shell-gutter) max-sm:data-composing:-mt-[calc(var(--shell-bar)+var(--shell-pad))] max-sm:data-composing:-mb-(--shell-pad) max-sm:data-composing:h-[var(--keyboard-vh,100dvh)] max-sm:data-composing:rounded-none max-sm:data-composing:border-0 lg:h-[calc(100dvh-18rem)] lg:min-h-[26rem]"
+      className="group border-border bg-surface flex h-[calc(var(--keyboard-vh,100dvh)-8rem)] min-h-min flex-col rounded-lg border max-sm:data-composing:relative max-sm:data-composing:z-10 max-sm:data-composing:-mx-(--shell-gutter) max-sm:data-composing:-mt-[calc(var(--shell-bar)+var(--shell-pad))] max-sm:data-composing:-mb-(--shell-pad) max-sm:data-composing:h-[var(--keyboard-vh,100dvh)] max-sm:data-composing:rounded-none max-sm:data-composing:border-0 lg:h-full"
     >
-      <header className="border-border relative flex shrink-0 flex-col gap-1 border-b p-2 lg:gap-2 lg:p-3">
-        {/* Una sola fila que se parte en líneas. El DOM va en el orden de tabulación que se ve en
-            escritorio (volver, nombre, actualizar, ficha) y `order` coloca cada pieza: en 320 px
-            volver, nombre, actualizar y ficha (iconos) y debajo número, canal y estado; en escritorio
-            actualizar a la derecha, el nombre, el número, el canal y el estado, y la ficha al final. */}
+      <header className="border-border relative flex shrink-0 flex-col gap-1 border-b p-2 lg:px-4 lg:py-2">
+        {/* Una sola fila que se parte en líneas. El DOM va en el orden de tabulación que se ve
+            (volver, nombre, actualizar, ficha) y `order` coloca cada pieza: en 320 px volver, nombre,
+            actualizar y ficha (iconos) y debajo número, canal, estado y asignación; en escritorio
+            (UX-INBOX-07) iniciales, nombre y acciones en una línea, y debajo, discretos, número,
+            canal, estado y asignación con sus «Acciones». */}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <Button
             variant="ghost"
@@ -324,11 +353,12 @@ export function ChatPanel({
             <ArrowLeft aria-hidden />
             <span className="sr-only">{t("back")}</span>
           </Button>
-          <div className="order-2 min-w-0 flex-1 max-sm:min-w-14 lg:order-3 lg:basis-full">
+          <Initials name={name} platform={conversation.channel.platform} />
+          <div className="order-2 min-w-0 flex-1 max-sm:min-w-14">
             <h2
               ref={headingRef}
               tabIndex={-1}
-              className="line-clamp-1 text-base font-semibold focus-visible:outline-none max-sm:group-data-composing:leading-tight lg:line-clamp-none lg:text-lg"
+              className="line-clamp-1 text-base font-semibold wrap-anywhere focus-visible:outline-none max-sm:group-data-composing:leading-tight lg:line-clamp-2"
             >
               {name === null ? t("contactUnavailable") : <Plain>{name}</Plain>}
             </h2>
@@ -349,7 +379,8 @@ export function ChatPanel({
           <Button
             ref={refresh}
             variant="ghost"
-            className="border-border order-3 border max-lg:size-11 max-lg:px-0 max-sm:group-data-composing:hidden lg:order-2 lg:ml-auto"
+            className="border-border order-3 border max-lg:size-11 max-lg:px-0 max-sm:group-data-composing:hidden lg:order-2 lg:size-9 lg:px-0"
+            title={t("chat.refresh")}
             aria-disabled={list.isFetching}
             onClick={() => {
               if (list.isFetching) return;
@@ -358,7 +389,7 @@ export function ChatPanel({
             }}
           >
             <RefreshCw aria-hidden />
-            <span className="max-lg:sr-only">{t("chat.refresh")}</span>
+            <span className="sr-only">{t("chat.refresh")}</span>
           </Button>
           {human.button}
           {exclusion.button}
@@ -366,21 +397,25 @@ export function ChatPanel({
             <Button
               id="customer-toggle"
               variant="ghost"
-              className="text-foreground border-border order-4 text-xs font-medium max-sm:size-11 max-sm:border max-sm:px-0 max-sm:group-data-composing:hidden sm:h-auto sm:px-0 sm:text-sm sm:underline sm:underline-offset-4 sm:max-lg:min-h-11 lg:order-6 lg:self-start"
-              aria-expanded="false" // al abrirse el panel, este botón se oculta con el chat
+              className="text-foreground border-border order-4 text-xs font-medium max-sm:size-11 max-sm:border max-sm:px-0 max-sm:group-data-composing:hidden sm:h-auto sm:px-0 sm:text-sm sm:max-lg:min-h-11 sm:max-lg:underline sm:max-lg:underline-offset-4 lg:order-2 lg:h-9 lg:border lg:px-3"
+              // Bajo 1536 px, al abrirse el panel este botón se oculta con el chat; junto al chat, lo cierra.
+              aria-expanded={customerOpen}
               aria-controls="customer-panel"
               onClick={() => {
+                if (customerOpen) return onCustomer(null);
                 const box = scroller.current;
                 // Oculto (`display: none`) el chat puede perder su posición: si se leía lo último, se vuelve a ello.
                 atBottom.current = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 8;
                 onCustomer(conversation.contact);
               }}
             >
-              <UserRound aria-hidden className="size-4 sm:hidden" />
+              <UserRound aria-hidden className="size-4 sm:max-lg:hidden" />
               <span className="max-sm:sr-only">{t("customer.open")}</span>
             </Button>
           )}
-          <p className="text-muted order-5 flex basis-full flex-wrap items-center gap-x-2 text-xs max-sm:group-data-composing:hidden lg:text-sm">
+          {/* En escritorio la segunda línea empieza aquí (el nombre crece y no la empuja). */}
+          <span aria-hidden className="order-5 hidden h-0 basis-full lg:block" />
+          <p className="text-muted order-5 flex basis-full flex-wrap items-center gap-x-2 text-xs max-sm:group-data-composing:hidden lg:basis-auto">
             <span className="font-mono">{conversation.number}</span>
             <ChannelSource
               platform={conversation.channel.platform}
@@ -388,9 +423,19 @@ export function ChatPanel({
             />
             <span>{t(`status.${conversation.status}`)}</span>
           </p>
+          {/* La asignación: en 390 px su propia fila al final; en escritorio, junto al número. */}
+          <div className="order-6 min-w-0 basis-full lg:order-5 lg:flex-1 lg:basis-auto">
+            {detail.data ? (
+              <AssignmentActions detail={detail.data} />
+            ) : (
+              <p className="text-sm font-medium max-sm:group-data-composing:hidden lg:text-xs">
+                <Assignee who={conversation} />
+              </p>
+            )}
+          </div>
           {/* F7-13j2: la conversación del historial (coexistencia), si quien consulta también la ve. */}
           {detail.data?.history_conversation_id ? (
-            <p className="order-5 basis-full text-xs max-sm:group-data-composing:hidden lg:text-sm">
+            <p className="order-5 basis-full text-xs max-sm:group-data-composing:hidden">
               <Link
                 href={`/o/${slug}/inbox?c=${detail.data.history_conversation_id}`}
                 prefetch={false}
@@ -401,7 +446,7 @@ export function ChatPanel({
             </p>
           ) : null}
           {name === null ? (
-            <p className="text-muted order-5 basis-full text-xs max-sm:group-data-composing:hidden lg:text-sm">
+            <p className="text-muted order-5 basis-full text-xs max-sm:group-data-composing:hidden">
               {t("noAccessContact")}
             </p>
           ) : null}
@@ -409,13 +454,6 @@ export function ChatPanel({
           {exclusion.state}
         </div>
         {exclusion.dialog}
-        {detail.data ? (
-          <AssignmentActions detail={detail.data} />
-        ) : (
-          <p className="text-sm font-medium max-sm:group-data-composing:hidden">
-            <Assignee who={conversation} />
-          </p>
-        )}
         {stale ? (
           <p role="alert" className="text-danger text-sm">
             {stale}
@@ -457,7 +495,7 @@ export function ChatPanel({
           tabIndex={0}
           aria-label={t("chat.scroll")}
           className={cn(
-            "flex min-h-0 flex-1 flex-col overflow-y-auto p-3 contain-size [overflow-anchor:none]",
+            "bg-background flex min-h-0 flex-1 flex-col overflow-y-auto p-3 contain-size [overflow-anchor:none] lg:px-6",
             unseen > 0 && "scroll-pb-16",
           )}
           onWheel={() => void (chase.current.on = false)} // quien lee toma el control: no se persigue
@@ -553,14 +591,63 @@ const MEDIA: Record<string, ReactNode> = {
   DOCUMENT: <FileText aria-hidden className="size-3.5" />,
 };
 
+// Las iniciales del cliente (sin nombre, su icono) con el punto de su red (UX-INBOX-01): decorativo,
+// el nombre y la red ya se dicen en texto. Desde 640 px: en 320 px la fila no tiene sitio.
+function Initials({ name, platform }: { name: string | null; platform: string }) {
+  const letters = (name ?? "")
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((word) => Array.from(word)[0] ?? "")
+    .join("")
+    .toLocaleUpperCase();
+  return (
+    <span
+      aria-hidden
+      className="bg-background border-border relative order-2 grid size-10 shrink-0 place-items-center rounded-full border text-sm font-semibold max-sm:hidden"
+    >
+      {letters || <UserRound className="text-muted size-5" />}
+      <ChannelDot
+        platform={platform}
+        className="ring-surface absolute -right-0.5 -bottom-0.5 size-3 ring-2"
+      />
+    </span>
+  );
+}
+
+// El día de cada mensaje (separa el chat y corta los grupos) y su rótulo: «Hoy», «Ayer» o la
+// fecha, con el año si no es el actual.
+function useDays() {
+  const t = useTranslations("inbox.chat");
+  const format = useFormatter();
+  const key = (at: string | number) => format.dateTime(new Date(at), DAY);
+  const label = (at: string) => {
+    const [day, now] = [key(at), Date.now()];
+    if (day === key(now)) return t("today");
+    if (day === key(now - 86_400_000)) return t("yesterday");
+    const year = (when: string | number) => format.dateTime(new Date(when), { year: "numeric" });
+    const other = year(at) !== year(now);
+    return format.dateTime(new Date(at), {
+      day: "numeric",
+      month: "long",
+      ...(other ? { year: "numeric" } : {}),
+    });
+  };
+  return { key, label };
+}
+
 function Bubble({
   message,
+  day,
+  grouped,
   paused,
   retried,
   conversationId,
   platform,
 }: {
   message: Message;
+  day?: string; // el primero de su día: el día va encima (`chat-day`, globals.css)
+  grouped: boolean; // sigue a otro del mismo remitente: va pegado y sin repetir quién lo envía
   paused: boolean; // un envío propio sin conexión: sale al volver la red
   retried: boolean; // y repite un intento que ya salió: el anterior pudo llegar (#1204)
   conversationId: string;
@@ -635,13 +722,19 @@ function Bubble({
   return (
     <li
       data-id={message.id}
+      data-day={day}
       className={cn(
-        "flex max-w-[85%] flex-col gap-1 rounded-[10px] border p-3 leading-snug",
+        // UX-INBOX-07: a lo sumo ~¾ del panel, los del cliente a la izquierda y los propios a la
+        // derecha; el primero de cada grupo, con la esquina hacia quien lo envía.
+        "flex max-w-[85%] flex-col gap-1 rounded-[10px] border px-3 py-2 leading-snug sm:max-w-[75%] xl:max-w-[65%]",
+        day ? "chat-day" : grouped ? "mt-0.5" : "mt-3",
         outbound && "bg-accent text-accent-foreground border-foreground/10 self-end",
-        message.direction === "INBOUND" && "bg-background border-border self-start",
+        outbound && !grouped && !note && "rounded-tr-[3px]",
+        message.direction === "INBOUND" && "bg-surface border-border self-start",
+        message.direction === "INBOUND" && !grouped && "rounded-tl-[3px]",
         fixed && "bg-surface-raised",
         note &&
-          "bg-surface-raised border-foreground/40 w-full max-w-full self-stretch border-dashed",
+          "bg-surface-raised border-foreground/40 w-full max-w-full self-stretch border-dashed sm:max-w-full xl:max-w-full",
       )}
     >
       {note ? (
@@ -682,12 +775,14 @@ function Bubble({
       (!sent || message.attachment.available || message.attachment.status === "PURGED") ? (
         <MediaFile conversationId={conversationId} attachment={message.attachment} sent={sent} />
       ) : null}
-      <p className="flex flex-wrap items-center gap-x-2 text-xs opacity-80">
-        <span>
+      <p className="flex flex-wrap items-center justify-end gap-x-2 text-xs opacity-80">
+        <span className={grouped ? "sr-only" : "mr-auto"}>
           {t.has(`sender.${message.sender_type}`) ? t(`sender.${message.sender_type}`) : null}
         </span>
+        {/* La hora a la vista (el día va en su separador); el lector oye el día y la hora. */}
         <time dateTime={message.created_at}>
-          {format.dateTime(new Date(message.created_at), WHEN)}
+          <span aria-hidden>{format.dateTime(new Date(message.created_at), HOUR)}</span>
+          <span className="sr-only">{format.dateTime(new Date(message.created_at), WHEN)}</span>
         </time>
         {message.edited_at && !revoked ? <span>{t("edited")}</span> : null}
         {paused ? (

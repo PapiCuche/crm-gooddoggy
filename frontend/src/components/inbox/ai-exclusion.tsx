@@ -123,7 +123,8 @@ export function useAiExclusion(conversation: Conversation) {
     <Button
       ref={opener}
       variant="ghost"
-      className="border-border order-3 border max-lg:size-11 max-lg:px-0 max-sm:group-data-composing:hidden lg:order-2"
+      // UX-INBOX-07: en la línea de la cabecera de escritorio también solo icono (y `title`).
+      className="border-border order-3 border max-lg:size-11 max-lg:px-0 max-sm:group-data-composing:hidden lg:order-2 lg:size-9 lg:px-0"
       title={label}
       aria-expanded={open}
       onClick={() => {
@@ -133,7 +134,7 @@ export function useAiExclusion(conversation: Conversation) {
       }}
     >
       {excluded ? <Bot aria-hidden /> : <BotOff aria-hidden />}
-      <span className="max-lg:sr-only">{label}</span>
+      <span className="sr-only">{label}</span>
     </Button>
   ) : null;
   const shown = said && (said.error || said.at === at) ? said : null;
