@@ -48,10 +48,10 @@ const outbound = (id: string, type: string, body: string, changes: Partial<Messa
   }) as Message;
 
 type Reply = { status: number; body?: unknown };
-function server(media: () => Reply, stored: Message[] = []) {
+function server(media: () => Reply, stored: Message[] = [], chat: Conversation = rosa) {
   const api = mockApi({
-    [`GET ${BASE}/`]: { status: 200, body: { results: [rosa], next: null } },
-    [`GET ${BASE}/1/`]: { status: 200, body: rosa },
+    [`GET ${BASE}/`]: { status: 200, body: { results: [chat], next: null } },
+    [`GET ${BASE}/1/`]: { status: 200, body: chat },
     [`GET ${BASE}/1/messages/`]: () => ({
       status: 200,
       body: { results: [...stored].reverse(), next: null },
@@ -531,5 +531,66 @@ describe("adjuntar desde el cuadro de redacción (F7-09b3)", () => {
     expect(failed).toHaveTextContent("No se pudo enviar");
     expect(failed).toHaveTextContent("El archivo no se envió: aún no pasó el antivirus.");
     expect(log.querySelector("img, a, iframe, object, embed")).toBeNull();
+  });
+});
+
+// MEDIA-07: Instagram y Messenger envían imagen y PDF por la Attachment Upload API, sin pie de foto.
+const social = (platform: string, changes: object = {}) =>
+  ({
+    ...rosa,
+    channel: {
+      ...{ id: "ch2", platform, name: "Cuenta", text_max: 1000, text_unit: "BYTES" },
+      ...{ accepts_media: true, accepts_caption: false },
+      ...changes,
+    },
+  }) as unknown as Conversation;
+
+describe("Instagram y Messenger (MEDIA-07)", () => {
+  it.each(["INSTAGRAM", "MESSENGER"])(
+    "en %s el clip aparece y el archivo sale solo; lo escrito queda para después",
+    async (platform) => {
+      const reply = () => ({ status: 202, body: outbound("s1", "IMAGE", "Imagen") });
+      const s = server(reply, [], social(platform));
+      show();
+      await openChat();
+      fireEvent.change(await screen.findByRole("textbox", { name: "Responder al cliente" }), {
+        target: { value: "Aquí va la foto" },
+      });
+      await attach(new File(["\xff\xd8\xff"], "foto.jpg", { type: "image/jpeg" }));
+      expect(await screen.findByText(/no admite pie de foto: el archivo sale solo/)).toBeVisible();
+      expect(screen.queryByRole("textbox")).toBeNull(); // sin pie de foto que escribir
+      send();
+      await waitFor(() => expect(s.forms()).toHaveLength(1));
+      expect(s.forms()[0]!.has("caption")).toBe(false);
+      expect((s.forms()[0]!.get("file") as File).name).toBe("foto.jpg");
+      expect(await screen.findByRole("textbox", { name: "Responder al cliente" })).toHaveValue(
+        "Aquí va la foto",
+      );
+      expect(screen.queryByText("foto.jpg")).toBeNull();
+    },
+  );
+
+  it("sin medios en el canal no hay clip", async () => {
+    server(() => ({ status: 500 }), [], social("MESSENGER", { accepts_media: false }));
+    show();
+    await openChat();
+    await screen.findByRole("textbox", { name: "Responder al cliente" });
+    expect(screen.queryByRole("button", { name: "Adjuntar imagen o PDF" })).toBeNull();
+  });
+
+  it("un 400 sin pie de foto quita el archivo y se explica", async () => {
+    const s = server(
+      () => ({ status: 400, body: { code: "CAPTION_NOT_SUPPORTED_BY_CHANNEL" } }),
+      [],
+      social("INSTAGRAM", { accepts_caption: true }), // la cuenta cambió tras abrir el chat
+    );
+    show();
+    await openChat();
+    await attach(pdf());
+    fireEvent.change(await caption(), { target: { value: "Su cotización" } });
+    send();
+    expect(await screen.findByRole("alert")).toHaveTextContent("no admite pie de foto");
+    expect(screen.queryByText("cotizacion.pdf")).toBeNull();
+    expect(s.forms()).toHaveLength(1);
   });
 });

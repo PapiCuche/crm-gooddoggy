@@ -88,6 +88,7 @@ const DROP_FILE_ON: ApiErrorKey[] = [
   "MEDIA_INFECTED",
   "MEDIA_TOO_COMPLEX",
   "MEDIA_NOT_SUPPORTED_BY_CHANNEL",
+  "CAPTION_NOT_SUPPORTED_BY_CHANNEL",
 ];
 // `draft`: la clave del borrador al enviar; los callbacks corren aunque el cuadro ya no esté montado.
 // `press`: el id del toque (UX-INBOX-06f); `retry`: repite un intento que ya salió (#1204). Ni la
@@ -407,7 +408,11 @@ function ComposeBox({
   // UX-INBOX-04c: el primer «Enviar» tras un archivo dudoso; vale solo para ese texto y ese archivo.
   // Atado a su intento: armado para otro dudoso anterior no confirma el de ahora.
   const [armed, setArmed] = useState<{ id: string; text: string; file: File | null } | null>(null);
-  const confirmed = armed?.id === attemptId && armed.text === text && armed.file === file;
+  // MEDIA-07: Messenger e Instagram no llevan pie de foto (`channel.accepts_caption`). Con un
+  // archivo, el cuadro se oculta y el archivo sale solo; lo escrito sigue ahí para después.
+  const silent = file !== null && conversation.channel.accepts_caption === false;
+  const body = silent ? "" : text;
+  const confirmed = armed?.id === attemptId && armed.text === body && armed.file === file;
   const picker = useRef<HTMLInputElement>(null);
   const settleUntil = useRef(0); // hasta cuándo un Enter no envía lo recién insertado
   const tap = useCoarse() ? "Touch" : ""; // la ayuda de teclas y la tecla del teléfono
@@ -424,11 +429,13 @@ function ComposeBox({
   const bytes = !note && !file && text_unit === "BYTES";
   const max = file ? CAPTION_MAX : note ? BODY_MAX : (text_max ?? BODY_MAX);
   // El navegador manda cada salto de línea del formulario como `\r\n`: cuenta dos.
-  const count = file
-    ? text.length + (text.match(/\n/g)?.length ?? 0)
-    : bytes
-      ? new TextEncoder().encode(text).length
-      : Array.from(text).length;
+  const count = silent
+    ? 0
+    : file
+      ? text.length + (text.match(/\n/g)?.length ?? 0)
+      : bytes
+        ? new TextEncoder().encode(text).length
+        : Array.from(text).length;
   // Una nota se admite también en una conversación cerrada; una respuesta no.
   const closed = !note && conversation.status === "CLOSED";
   const over = count > max;
@@ -563,9 +570,10 @@ function ComposeBox({
       forget(request); // un id por acción: el siguiente texto lleva otro
       // Quita solo lo enviado: lo insertado mientras salía se queda y no se vuelve a enviar.
       drafts.update(request.draft, ({ text: current }) => ({
-        text: current.startsWith(request.body)
-          ? current.slice(request.body.length).replace(/^\n\n/, "")
-          : current,
+        text:
+          request.body && current.startsWith(request.body)
+            ? current.slice(request.body.length).replace(/^\n\n/, "")
+            : current,
       }));
       setFile((current) => (current === request.file ? null : current)); // solo el que salió
       const mine = `pending-${request.client_message_id}`;
@@ -644,19 +652,19 @@ function ComposeBox({
     // duplicaría. Un texto dudoso que solo creció conserva su id (F8-09b): si el primero llegó, el
     // servidor responde que el id está ocupado y no sale dos veces; otro texto pide confirmar.
     const same =
-      tried?.unsure && tried.media ? text === tried.first : text.startsWith(tried?.first ?? "");
+      tried?.unsure && tried.media ? body === tried.first : body.startsWith(tried?.first ?? "");
     if (!tried || !same || !sameFile) {
       // Su archivo pudo llegar: el primer toque solo avisa (y un doble toque no confirma: `SETTLE`).
       if (tried?.unsure && !confirmed) {
         settleUntil.current = performance.now() + SETTLE;
-        return setArmed({ id: tried.id, text, file });
+        return setArmed({ id: tried.id, text: body, file });
       }
-      tried = { id: uuid(), first: text, media: file !== null };
+      tried = { id: uuid(), first: body, media: file !== null };
     }
     sentFile.current = file;
     const pressed = { id: uuid(), since: Date.now(), retry: !!tried.sent };
     drafts.update(draft, () => ({ attempt: tried, sending: true, press: pressed, notice: null }));
-    const request = { client_message_id: tried.id, body: text, draft, press: pressed.id };
+    const request = { client_message_id: tried.id, body, draft, press: pressed.id };
     send.mutate({ ...request, retry: pressed.retry, file: file ?? undefined });
   };
   // Solo JPEG, PNG o PDF dentro de su tope; si no, se explica y el archivo no queda adjunto.
@@ -733,6 +741,7 @@ function ComposeBox({
     >
       <label
         htmlFor={field}
+        hidden={silent}
         className={cn(
           "text-sm font-medium max-sm:col-span-2 max-sm:row-start-1 max-sm:group-data-composing:sr-only",
           tabbed && "max-lg:sr-only",
@@ -746,6 +755,7 @@ function ComposeBox({
         id={field}
         ref={box}
         rows={1}
+        hidden={silent}
         value={text}
         disabled={closed}
         readOnly={busy}
@@ -783,7 +793,7 @@ function ComposeBox({
               <bdi>{file.name}</bdi>
             </span>
             <span aria-hidden className="text-muted text-xs">
-              {fileSize(format, file.size)} · {t("captionHint")}
+              {fileSize(format, file.size)} · {t(silent ? "noCaptionHint" : "captionHint")}
             </span>
           </p>
           <Button
@@ -857,7 +867,7 @@ function ComposeBox({
           <div
             className={cn("flex items-center gap-2 max-sm:col-start-2 max-sm:self-center", first)}
           >
-            {/* Messenger e Instagram aún no envían adjuntos (`channel.accepts_media`): sin clip. */}
+            {/* Sin `channel.accepts_media` (un canal sin medios en su tabla, F7b-16), sin clip. */}
             <input
               ref={picker}
               type="file"

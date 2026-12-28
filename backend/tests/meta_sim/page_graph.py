@@ -1,7 +1,10 @@
 """La Graph API falsa de una página de Facebook: Messenger e Instagram con Facebook Login (ADR-035
 §2, §3, §6 y §9). Sirve `GET /<PAGE_ID>`, `GET`, `POST` y `DELETE /<PAGE_ID>/subscribed_apps` y
-`POST /<PAGE_ID>/messages` [S17] [S20], y el perfil `GET /<IGSID>?fields=name,username` de la User
-Profile API [S9] (F7b-04c), con la misma `GRAPH_VERSION` que WhatsApp (§6, D-F7-08).
+`POST /<PAGE_ID>/messages` [S17] [S20], la subida de un adjunto
+`POST /<PAGE_ID>/message_attachments` (MEDIA-07, [M5] [M8] de ADR-054: multipart `message` y
+`filedata`; el envío lo usa por su `attachment_id`, nunca por una URL), y el perfil
+`GET /<IGSID>?fields=name,username` de la User Profile API [S9] (F7b-04c), con la misma
+`GRAPH_VERSION` que WhatsApp (§6, D-F7-08).
 
 Los códigos y subcódigos son los de ADR-035 §6 [S26] y se reconfirman en F7b-05. Las fuentes no
 dan el estado HTTP de cada uno: el token sale con 401 y con 400 (la API de páginas suele mandar
@@ -14,6 +17,8 @@ import json
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from email.parser import BytesParser
+from email.policy import HTTP
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -80,6 +85,7 @@ class FakePageGraph:
     profiles: dict[str, dict[str, Any]] = field(
         default_factory=lambda: {IGSID: {"name": "Cliente Simulado", "username": "cliente.sim"}}
     )
+    uploads: list[dict[str, Any]] = field(default_factory=list)  # MEDIA-07: lo subido a Meta
 
     def then(self, *outcomes: str) -> FakePageGraph:
         unknown = set(outcomes) - set(OUTCOMES)
@@ -128,6 +134,8 @@ class FakePageGraph:
                 return self._ok({"success": True})
             case ("POST", [page, "messages"]) if page in self.pages:
                 return self._send(page, body)
+            case ("POST", [page, "message_attachments"]) if page in self.pages:
+                return self._attach(page, headers, body)  # sigue el mismo `script` que el envío
             case ("GET", [user]) if user in self.profiles:
                 return self._profile(user, ",".join(query.get("fields", [])).split(","))
         return self._error("invalid", "Unsupported request. Object does not exist")
@@ -146,7 +154,7 @@ class FakePageGraph:
             sent = json.loads(body or b"")
             kind, tag = sent["messaging_type"], sent.get("tag")
             valid = isinstance(sent["recipient"]["id"], str) and bool(sent["recipient"]["id"])
-            valid = valid and isinstance(sent["message"]["text"], str) and kind in MESSAGING_TYPES
+            valid = valid and self._content(sent["message"]) and kind in MESSAGING_TYPES
             valid = valid and (kind != "MESSAGE_TAG" or tag in TAGS)
             meta = sent["message"].get("metadata")  # hasta 1000 caracteres [S19]
             valid = valid and (meta is None or isinstance(meta, str) and 1 <= len(meta) <= 1000)
@@ -162,6 +170,51 @@ class FakePageGraph:
             reply = {"recipient_id": sent["recipient"]["id"], "message_id": NO_MID[outcome]}
             return self._ok({k: v for k, v in reply.items() if v is not None})
         return self._ok({"recipient_id": sent["recipient"]["id"], "message_id": mid})
+
+    def _content(self, message: dict[str, Any]) -> bool:
+        """Un texto, o un adjunto con el `attachment_id` de una subida de la prueba (sin `url`)."""
+        if "attachment" not in message:
+            return isinstance(message["text"], str)
+        attachment, ids = message["attachment"], {u["attachment_id"] for u in self.uploads}
+        return "text" not in message and attachment["type"] in ("image", "file") and (
+            set(attachment["payload"]) == {"attachment_id"}
+            and attachment["payload"]["attachment_id"] in ids
+        )  # fmt: skip
+
+    def _attach(self, page: str, headers: dict[str, str], body: bytes | None) -> Response:
+        outcome = self.script.popleft() if self.script else "ok"
+        if outcome in ("cut", "timeout"):
+            raise Cut if outcome == "cut" else Timeout
+        if outcome in ERRORS:
+            return self._error(outcome)
+        kind = {k.lower(): v for k, v in headers.items()}.get("content-type", "")
+        form = BytesParser(policy=HTTP).parsebytes(
+            f"Content-Type: {kind}\r\n\r\n".encode() + (body or b"")
+        )
+        parts = {
+            part.get_param("name", header="content-disposition"): part
+            for part in form.iter_parts()
+        }  # fmt: skip
+        try:
+            wanted = json.loads(parts["message"].get_content())["attachment"]
+            filedata = parts["filedata"]
+            valid = wanted["type"] in ("image", "file") and wanted["payload"] == {
+                "is_reusable": False
+            }
+        except KeyError, ValueError, TypeError:
+            valid = False
+        if not valid:
+            return self._error("invalid")
+        platform = parts["platform"].get_content() if "platform" in parts else None
+        attachment_id = f"{880000 + len(self.uploads) + 1}"
+        self.uploads.append({
+            "page_id": page, "platform": platform, "type": wanted["type"],
+            "mime": filedata.get_content_type(), "data": filedata.get_payload(decode=True),
+            "attachment_id": attachment_id,
+        })  # fmt: skip
+        if outcome in LOST:
+            raise LOST[outcome]
+        return self._ok({"attachment_id": attachment_id})
 
     def echo(
         self, channel: social.Channel, n: int = 1, app_id: str | None = APP_ID

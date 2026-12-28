@@ -677,7 +677,8 @@ describe("Inbox, motivo de un fallo: el conjunto cerrado", () => {
         name: "Cuenta",
         text_max: 2000,
         text_unit: "CHARACTERS",
-        accepts_media: false,
+        accepts_media: true,
+        accepts_caption: false,
       },
     });
     serve({
