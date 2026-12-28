@@ -47,6 +47,7 @@ FUNCTIONS = (
     "public.resolve_channel_account(text, text)",
     "public.resolve_channel_accounts_by_parent(text, text)",  # F7-13f, SECURITY DEFINER
     "public.webhook_ingress_insert_social(text, text, text, text, text, jsonb)",  # F7b-04a
+    "public.webhook_ingress_insert_social_with_id(text, text, text, text, text, jsonb, uuid)",
     "public.webhook_ingress_refuse_social(text, text, text, text, text, jsonb, text)",
     "public.resolve_social_account(text, text)",
     "public.conversations_identity_required()",  # INVOKER

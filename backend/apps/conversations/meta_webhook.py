@@ -547,6 +547,7 @@ def _receive(request: HttpRequest) -> HttpResponse:
     except DatabaseError as error:  # sin guardar no hay nada que procesar: 503 y Meta reintenta
         state = getattr(error.__cause__, "sqlstate", None)  # solo el código, nunca el mensaje
         logger.error("meta.webhook.store_failed", items=len(parsed.items), sqlstate=state)
+        ingest_alerts.store_failed(state, len(parsed.items))  # F7b-04f: un id rechazado avisa
         return HttpResponse(status=503)
     if new:
         ingress.wake()

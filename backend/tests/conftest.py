@@ -18,6 +18,7 @@ from django.contrib.auth.hashers import Argon2PasswordHasher
 from django.core.management import call_command
 from django.db import connection
 from psycopg.conninfo import make_conninfo
+from psycopg.types.json import Jsonb
 from pytest_django import DjangoDbBlocker
 
 from config.env import database
@@ -220,13 +221,21 @@ def any_kek(request: pytest.FixtureRequest, settings: Any) -> str:
 
 @pytest.fixture
 def old_image(monkeypatch: pytest.MonkeyPatch) -> None:
-    """La ingesta guarda como la imagen anterior a la `0099` (F7-13d20): con la función sin id, en
-    el orden dado. Para los tests que vuelven a un esquema anterior y guardan con él."""
+    """La ingesta guarda como la imagen anterior a la `0099` (F7-13d20) y a la `0105` (F7b-04f):
+    con las funciones sin id, en el orden dado. Para los tests que vuelven a un esquema anterior y
+    guardan con él."""
     from apps.conversations import ingress
 
+    social = "SELECT public.webhook_ingress_insert_social(%s, %s, %s, %s, %s, %s)"
+
+    def one(i: Any) -> bool:
+        if getattr(i, "platform", "WHATSAPP") == "WHATSAPP":
+            return ingress.insert(i.kind, i.key, i.waba_id, i.phone_number_id, i.payload)
+        args = [ingress.PROVIDER, i.key, i.kind, i.platform, i.routing_id]
+        return ingress._bound(social, [*args, Jsonb(ingress.clean(i.payload))])[0][0] is not None
+
     def insert_all(pairs: list[Any]) -> int:
-        return sum(ingress.insert(i.kind, i.key, i.waba_id, i.phone_number_id, i.payload)
-                   for _, i in pairs)  # fmt: skip
+        return sum(one(i) for _, i in pairs)
 
     monkeypatch.setattr(ingress, "_insert_all", insert_all)
 

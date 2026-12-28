@@ -120,13 +120,14 @@ def refuse(item: Any, sqlstate: str) -> bool:
 
 
 def _insert_all(pairs: list[tuple[UUID, Any]]) -> int:
-    """Todos los ítems en una sola sentencia, en el orden dado; devuelve cuántos eran nuevos. En
-    WhatsApp cada uno lleva su id (F7-13d20, `0099`); Instagram y Messenger, el de la base."""
+    """Todos los ítems en una sola sentencia, en el orden dado; devuelve cuántos eran nuevos. Cada
+    uno lleva su id: WhatsApp desde F7-13d20 (`0099`); Instagram y Messenger, desde F7b-04f
+    (`0105`)."""
     social = getattr(pairs[0][1], "platform", "WHATSAPP") != "WHATSAPP"  # un solo `object`
     rows = [
-        {"k": i.key, "t": i.kind, "p": clean(i.payload)}
+        {"k": i.key, "t": i.kind, "p": clean(i.payload), "i": str(id_)}
         | ({"w": i.platform, "n": i.routing_id} if social else
-           {"w": i.waba_id, "n": i.phone_number_id, "i": str(id_)})
+           {"w": i.waba_id, "n": i.phone_number_id})
         for id_, i in pairs
     ]  # fmt: skip
     sql = (  # la función, volátil, se evalúa después del `ORDER BY`: en el orden dado
@@ -135,7 +136,7 @@ def _insert_all(pairs: list[tuple[UUID, Any]]) -> int:
         " FROM jsonb_array_elements(%s) WITH ORDINALITY AS a(e, n) ORDER BY a.n) AS s"
     )
     if social:  # la versión con plataforma y `entry.id` (0040): mismo orden de argumentos
-        sql = sql.replace("insert_with_id(", "insert_social(").replace(", (e->>'i')::uuid", "")
+        sql = sql.replace("insert_with_id(", "insert_social_with_id(")
     return int(_bound(sql, [PROVIDER, Jsonb(rows)])[0][0])
 
 
