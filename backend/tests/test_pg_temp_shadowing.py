@@ -42,6 +42,7 @@ FUNCTIONS = (
     "public.webhook_ingress_mark(uuid, integer, text, uuid, uuid, text)",
     "public.webhook_ingress_list(text, integer)",
     "public.webhook_ingress_purge(integer, integer)",
+    "public.webhook_ingress_resume_history(uuid)",  # F7-13j3, SECURITY DEFINER
     "public.webhook_ingress_refuse(text, text, text, text, text, jsonb, text)",  # F7-11b
     "public.resolve_channel_account(text, text)",
     "public.resolve_channel_accounts_by_parent(text, text)",  # F7-13f, SECURITY DEFINER
