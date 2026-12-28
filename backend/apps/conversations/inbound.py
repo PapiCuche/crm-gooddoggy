@@ -23,7 +23,9 @@ Instagram y Messenger (F7b-04b, ADR-035 §5): sin teléfono. El cliente es su id
 (PSID o IGSID): la primera vez nace un contacto con un nombre fijo y su `contact_identities`, bajo
 `pg_advisory_xact_lock` de (cuenta, id) y con `ON CONFLICT DO NOTHING` y relectura; **nunca** se
 fusiona con otro contacto (D-F7b-05). El texto se sanea igual; un adjunto, una mención o un mensaje
-no soportado es `UNSUPPORTED` con una frase fija; la respuesta a una historia lleva la suya. Los
+no soportado es `UNSUPPORTED` con una frase fija; la respuesta a una historia lleva la suya.
+MEDIA-04b: una imagen, un audio, un video o un archivo que se baja (`media.found_social`, con URL
+válida) es un mensaje del tipo de su clase con su frase fija, como en WhatsApp. Los
 ecos, los leídos y las entregas esperan a F7b-05; reacciones, borrados y lo demás se cuentan.
 
 El contacto nuevo de Instagram emite `contact_identity.created`: su nombre llega después
@@ -400,7 +402,16 @@ def instant_ms(raw: Any) -> dt.datetime | None:
     return instant(str(seconds))
 
 
-def _social_body(message: dict[str, Any]) -> tuple[str, str]:
+# MEDIA-04b: la frase fija de cada clase de adjunto (la de su `attachments[].type`).
+SOCIAL_PHRASES = {kind: SOCIAL_LABELS[name] for name, kind in media.SOCIAL_KINDS.items()}
+
+
+def _social_body(
+    message: dict[str, Any], found: tuple[str, str | None, int] | None = None
+) -> tuple[str, str]:
+    """El cuerpo y el tipo. El texto visible manda; si no, con un adjunto de `media.found_social`
+    con URL válida, el tipo de **su clase** (`media.TYPES`, nunca el texto del payload) y su frase
+    (MEDIA-04b); si no, `UNSUPPORTED` con la etiqueta del primer adjunto, como antes."""
     text = message.get("text")
     body = clean_text(text) if isinstance(text, str) else ""
     reply = message.get("reply_to")
@@ -409,8 +420,10 @@ def _social_body(message: dict[str, Any]) -> tuple[str, str]:
         said = unhide(_cut(f"{STORY_REPLY}: {body}" if story else body, BODY_MAX))
         if visible(said) and shows_all(said):  # el corte no deja nada suelto; si no, un texto fijo
             return said, MessageType.TEXT
-    found = message.get("attachments")
-    first = found[0] if isinstance(found, list) and found and isinstance(found[0], dict) else {}
+    if found is not None and found[1] is not None:
+        return SOCIAL_PHRASES[found[0]], MessageType(media.TYPES[found[0]])
+    listed = message.get("attachments")
+    first = listed[0] if isinstance(listed, list) and listed and isinstance(listed[0], dict) else {}
     return SOCIAL_LABELS.get(str(first.get("type")), GENERIC), MessageType.UNSUPPORTED
 
 
@@ -461,8 +474,8 @@ def receive_social(
     if message.get("is_deleted") is True:  # lo ya registrado no se borra: se cuenta
         logger.info("meta.webhook.deleted", channel_account_id=str(account.pk))
         return "DELETED"
-    body, message_type = _social_body(message)
-    found = media.found_social(message)  # MEDIA-04a: el primer medio; el tipo sigue (MEDIA-04b)
+    found = media.found_social(message)  # MEDIA-04a: el primer medio que se baja
+    body, message_type = _social_body(message, found)
     identity = _identity(ctx, account, event["sender"]["id"])
     standby = event.get("standby") is True  # otra app controla el hilo: nunca se responde
     at = instant_ms(event.get("timestamp"))  # en segundos: dos del mismo segundo empatan
