@@ -205,6 +205,35 @@ describe("el chat primero (UX-INBOX-07)", () => {
     );
   });
 
+  it("no agrupa remitentes distintos del mismo lado ni dos notas; «Ayer» para el día anterior", async () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString();
+    const note = { direction: "INTERNAL", message_type: "NOTE", sender_type: "USER" } as const;
+    serve(
+      [
+        message("m1", { ...ours, body: "Desde el CRM" }),
+        message("m2", {
+          ...ours,
+          sender_type: "BUSINESS_APP",
+          origin: "PHONE_APP",
+          body: "Desde el teléfono",
+        }),
+        message("m3", { ...note, body: "Nota uno" }),
+        message("m4", { ...note, body: "Nota dos" }),
+        message("m5", { body: "Ayer escribió", created_at: yesterday }),
+      ].toReversed(),
+    );
+    show();
+    await open();
+    expect(await screen.findByText("Ayer escribió")).toBeInTheDocument();
+    expect(bubble("Desde el teléfono")).toHaveClass("mt-3", "rounded-tr-[3px]");
+    expect(within(bubble("Desde el teléfono")).getByText(/app del teléfono/)).not.toHaveClass(
+      "sr-only",
+    );
+    expect(bubble("Nota dos")).toHaveClass("mt-3");
+    expect(within(bubble("Nota dos")).getByText("Equipo")).not.toHaveClass("sr-only");
+    expect(bubble("Ayer escribió")).toHaveAttribute("data-day", "Ayer");
+  });
+
   it("el día lleva el año si no es el actual, y la regla que lo pinta no lo hace oír dos veces", async () => {
     serve([message("m1", { body: "Viejo", created_at: "2024-03-02T12:00:00Z" })]);
     show();
