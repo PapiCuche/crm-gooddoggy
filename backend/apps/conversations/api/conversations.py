@@ -56,7 +56,12 @@ class ChannelRefSerializer(serializers.Serializer[Any]):
         help_text="`CHARACTERS` (puntos de código) o `BYTES` (UTF-8, Instagram)."
     )
     accepts_media = serializers.SerializerMethodField(
-        help_text="Si una respuesta puede llevar un adjunto (no en Messenger ni en Instagram)."
+        help_text="Si una respuesta puede llevar un adjunto (imagen JPEG o PNG, o PDF). En "
+        "Instagram y Messenger, solo con `META_MEDIA_SEND_ENABLED` en el servidor (ADR-054 C6)."
+    )
+    accepts_caption = serializers.SerializerMethodField(
+        help_text="Si un adjunto puede llevar pie de foto (no en Messenger ni en Instagram, "
+        "MEDIA-07): sin él, el archivo sale solo."
     )
 
     def get_text_max(self, account: ChannelAccount) -> int:
@@ -68,6 +73,9 @@ class ChannelRefSerializer(serializers.Serializer[Any]):
 
     def get_accepts_media(self, account: ChannelAccount) -> bool:
         return limits.takes_media(account.platform)
+
+    def get_accepts_caption(self, account: ChannelAccount) -> bool:
+        return limits.takes_caption(account.platform)
 
 
 class ConversationSerializer(serializers.Serializer[Any]):

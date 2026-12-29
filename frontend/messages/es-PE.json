@@ -246,6 +246,7 @@
       "MEDIA_SCAN_UNAVAILABLE": "No se pudo revisar el archivo con el antivirus, así que no se envió. Vuelve a intentarlo en unos minutos.",
       "UNVERIFIED_CONTENT": "El texto lleva la marca [verificar] del copiloto. Escribe tú el dato confirmado en su lugar, o quítalo, antes de enviar.",
       "TEXT_TOO_LONG_FOR_CHANNEL": "El texto es demasiado largo para este canal. Acórtalo antes de enviarlo.",
+      "CAPTION_NOT_SUPPORTED_BY_CHANNEL": "Este canal no admite pie de foto: envía el archivo solo y el texto después.",
       "MEDIA_NOT_SUPPORTED_BY_CHANNEL": "Este canal todavía no admite adjuntos: envía solo texto."
     }
   },
@@ -2586,6 +2587,7 @@
       "attached": "Adjunto: {name}, {detail}",
       "remove": "Quitar el archivo",
       "captionHint": "Puedes escribir un texto que lo acompañe (opcional).",
+      "noCaptionHint": "Este canal no admite pie de foto: el archivo sale solo. Escribe tu texto después.",
       "idTakenMedia": "Ese id de mensaje ya se usó para otro envío. Vuelve a enviar el archivo.",
       "unknown": "El servidor no confirmó si {note, select, true {se guardó la nota} other {se envió}}. Si reintentas sin cambiar nada, el servidor lo reconoce y no lo guarda dos veces.",
       "idTakenGrown": "Puede que la primera parte ya se haya enviado. Revisa el chat y quita del cuadro lo que ya salió antes de volver a enviar.",

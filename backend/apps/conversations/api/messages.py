@@ -187,6 +187,7 @@ REASONS = {
     "MEDIA_NOT_SUPPORTED_BY_CHANNEL": "Este canal todavía no admite adjuntos: envía solo texto.",
 }
 TOO_LONG = "El texto es demasiado largo para este canal: acórtalo antes de enviarlo."
+NO_CAPTION = "Este canal no admite pie de foto: envía el archivo solo y el texto después."
 UNVERIFIED = (
     "El mensaje lleva la marca [verificar] (la palabra entre corchetes o paréntesis): escribe tú "
     "el dato correcto antes de enviarlo."
@@ -195,8 +196,8 @@ UNVERIFIED = (
 
 def queue(found: Conversation, **wanted: Any) -> tuple[Message, bool]:
     """`record_outbound` de quien llama, con sus 409 (política, `CLIENT_MESSAGE_ID_TAKEN` o
-    `MEDIA_NOT_SUPPORTED_BY_CHANNEL`) y sus 400 `UNVERIFIED_CONTENT` y `TEXT_TOO_LONG_FOR_CHANNEL`
-    (mensajes fijos: nunca repiten el texto)."""
+    `MEDIA_NOT_SUPPORTED_BY_CHANNEL`) y sus 400 `UNVERIFIED_CONTENT`, `TEXT_TOO_LONG_FOR_CHANNEL`
+    y `CAPTION_NOT_SUPPORTED_BY_CHANNEL` (mensajes fijos: nunca repiten el texto)."""
     tenant = context.current()
     assert tenant is not None  # noqa: S101 — la ruta es de un tenant
     try:
@@ -213,6 +214,8 @@ def queue(found: Conversation, **wanted: Any) -> tuple[Message, bool]:
         raise ApiError("UNVERIFIED_CONTENT", 400, UNVERIFIED) from None
     except commands.TooLongForChannel:  # F7b-16: un mensaje fijo, nunca el texto ni su largo
         raise ApiError("TEXT_TOO_LONG_FOR_CHANNEL", 400, TOO_LONG) from None
+    except commands.CaptionNotSupported:  # MEDIA-07: Messenger e Instagram
+        raise ApiError("CAPTION_NOT_SUPPORTED_BY_CHANNEL", 400, NO_CAPTION) from None
     except commands.MediaNotSupported:
         code = "MEDIA_NOT_SUPPORTED_BY_CHANNEL"
         raise ApiError(code, 409, REASONS[code]) from None

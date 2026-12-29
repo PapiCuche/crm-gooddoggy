@@ -125,22 +125,26 @@ def filename(name: str | None, kind: str, mime: str) -> str:
     return (stem[: NAME_MAX - 4].strip() or "documento") + ".pdf"
 
 
-def prepare(ctx: TenantContext, sink: media.Sink, name: str | None) -> Prepared:
-    """El tipo real y el tope de lo leído, el antivirus y el blob en el almacén. `Refused`: tipo no
-    permitido o mayor que su tope; `Infected`; `antivirus.Unavailable` sin veredicto. Solo un
+def prepare(
+    ctx: TenantContext, sink: media.Sink, name: str | None, caps: dict[str, int] | None = None
+) -> Prepared:
+    """El tipo real y el tope de lo leído, el antivirus y el blob en el almacén. `caps`: los tipos
+    y topes del canal (`limits.media_caps`, MEDIA-07), o `CAPS`. `Refused`: tipo no permitido (en
+    el canal) o mayor que su tope; `Infected`; `antivirus.Unavailable` sin veredicto. Solo un
     archivo limpio se guarda; si guardarlo falla, nada queda."""
+    caps = CAPS if caps is None else caps
     sink.file.seek(0)
     mime = sniff(sink.file.read(8))
-    if mime is None:
+    if mime is None or TYPES[mime] not in caps:
         raise Refused("MEDIA_TYPE_NOT_ALLOWED")
     kind = TYPES[mime]
-    if sink.size > CAPS[kind]:
+    if sink.size > caps[kind]:
         raise Refused("MEDIA_TOO_LARGE")
     sink.file.seek(0)
     if not _slots.acquire(timeout=SLOT_WAIT):
         raise antivirus.Unavailable("ocupado")
     try:
-        verdict = antivirus.scan(sink.file, max_bytes=CAPS[kind], seconds=SCAN_SECONDS)
+        verdict = antivirus.scan(sink.file, max_bytes=caps[kind], seconds=SCAN_SECONDS)
     finally:
         _slots.release()
     if verdict.status != antivirus.CLEAN:
