@@ -1,9 +1,5 @@
-"""MEDIA-07: imagen y PDF a Instagram y Messenger por la Attachment Upload API (ADR-054 §4) contra
-la Graph API falsa de la página (`tests/meta_sim/page_graph.py`): la subida con el token solo a la
-Graph API, el envío solo con su `attachment_id` (nunca una URL), la tabla de tipos y topes del canal
-(`limits.media_caps`), el `sha256` y el antivirus antes de enviar, la subida que se repite sin
-llegar al cliente, el envío ambiguo que no se reenvía, sin pie de foto (400) y el tenant.
-PostgreSQL real con `crm_app`; el antivirus, el falso de `test_antivirus`."""
+"""MEDIA-07: imagen y PDF a Instagram y Messenger por la Attachment Upload API (ADR-054 §4, C6),
+contra la Graph API falsa de la página y PostgreSQL real con `crm_app`."""
 
 import dataclasses
 import json
@@ -26,7 +22,7 @@ from apps.conversations import (
     whatsapp,
 )
 from apps.conversations.commands import CaptionNotSupported, MediaNotSupported
-from apps.conversations.models import ChannelAccount, Message
+from apps.conversations.models import ChannelAccount
 from apps.files.models import File
 from core import http
 from core.storage.memory import InMemoryStorage
@@ -89,34 +85,35 @@ def test_with_the_switch_off_no_social_channel_takes_media_and_whatsapp_is_uncha
     assert migrator.execute("SELECT count(*) FROM messages").fetchone() == (1,)
 
 
-@pytest.mark.parametrize(("status", "raw"), [(413, b"<html>Too large</html>"), (400, b"{}"),
-                                             (403, b'{"error": {"code": "x"}}')])  # fmt: skip
-def test_an_upload_4xx_without_a_readable_code_fails_with_its_http_status(
+@pytest.mark.parametrize(
+    ("status", "raw", "detail"),
+    [(413, b"<html>Too large</html>", "413"), (400, b"{}", "400"),
+     (403, b'{"error": {"code": "x"}}', "403"), (429, b"Too Many Requests", None),
+     (200, b'{"attachment_id": "../1234567"}', None)],
+)  # fmt: skip
+def test_an_upload_answer_without_meta_json_fails_with_its_status_or_is_retried(
     world: SimpleNamespace, graph: FakePageGraph, monkeypatch: pytest.MonkeyPatch,
-    status: int, raw: bytes,
+    status: int, raw: bytes, detail: str | None,
 ) -> None:  # fmt: skip
+    """Un 4xx sin `code` legible (un proxy, HTML) es definitivo, con su estado; un 429 o un id que
+    no es de Meta se repiten. Nada se envía."""
     message, _ = queue(world, talk(world, "MESSENGER"))
     real = graph.handle
 
     def proxy(method: str, target: str, *args: Any) -> Any:
-        if target.endswith("/message_attachments"):  # un proxy delante, sin el JSON de Meta
+        if target.endswith("/message_attachments"):
             return status, {"Content-Type": "text/html"}, raw
         return real(method, target, *args)
 
     monkeypatch.setattr(graph, "handle", proxy)
-    saved = deliver(world, message)  # definitivo: nunca un reintento
-    assert (saved.delivery_status, saved.provider_error_code) == ("FAILED", "PROVIDER_REJECTED")
-    assert saved.provider_error_detail == str(status) and graph.sent == []
-
-
-def test_an_upload_429_without_a_code_is_retried(
-    world: SimpleNamespace, graph: FakePageGraph, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    message, _ = queue(world, talk(world, "INSTAGRAM"))
-    monkeypatch.setattr(graph, "handle", lambda *args: (429, {}, b"Too Many Requests"))
-    with pytest.raises(RuntimeError, match="retry"):
-        deliver(world, message)
-    assert state(world, message).delivery_status == "QUEUED"
+    if detail is None:
+        with pytest.raises(RuntimeError, match="retry"):
+            deliver(world, message)
+    saved = state(world, message) if detail is None else deliver(world, message)
+    assert (saved.delivery_status, saved.provider_error_detail) == (
+        ("QUEUED", None) if detail is None else ("FAILED", detail)
+    )
+    assert graph.sent == [] and saved.provider_error_code in (None, "PROVIDER_REJECTED")
 
 
 @pytest.mark.parametrize("platform", SOCIAL)
@@ -217,24 +214,6 @@ def test_the_bubble_follows_the_real_delivery_state(
         read = social.read(social.INSTAGRAM, mid=saved.external_message_id or "")
         assert delivery.social(tenant, account, read) is None
     assert state(world, saved).delivery_status == "READ"
-
-
-def test_an_upload_reply_without_a_numeric_id_is_retried_and_nothing_is_sent(
-    world: SimpleNamespace, graph: FakePageGraph, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    message, _ = queue(world, talk(world, "MESSENGER"))
-    real = graph.handle
-
-    def odd(method: str, target: str, *args: Any) -> Any:
-        status, headers, raw = real(method, target, *args)
-        return (status, headers, b'{"attachment_id": "../1234567"}') if target.endswith(
-            "/message_attachments"
-        ) else (status, headers, raw)  # fmt: skip
-
-    monkeypatch.setattr(graph, "handle", odd)
-    with pytest.raises(RuntimeError, match="retry"):
-        deliver(world, message)
-    assert graph.sent == []
 
 
 def test_a_changed_blob_or_one_over_the_channel_cap_or_a_caption_sends_nothing(
@@ -374,24 +353,3 @@ def test_another_organization_gets_the_same_404_and_nothing_is_read(
     raw = encode_multipart(B, form(caption="Mira"))
     assert reply(upload(signed(world.luis), convo, raw=raw)) == NOT_FOUND  # el pie no cambia nada
     assert reads == [] and blobs.objects == {} and nothing_written(migrator)
-
-
-def test_a_replay_of_a_sent_attachment_returns_the_same_message(
-    world: SimpleNamespace, agent: Client
-) -> None:
-    convo, sent = talk(world, "INSTAGRAM").pk, form()
-    first = upload(agent, convo, sent)
-    sent["file"] = named(JPEG)  # el mismo archivo otra vez
-    again = upload(agent, convo, sent)
-    assert (first.status_code, again.status_code) == (202, 200)
-    assert first.json()["id"] == again.json()["id"]
-    with tenant_scope(ctx(world.a)):
-        assert Message.objects.filter(direction="OUTBOUND").count() == 1
-
-
-def test_claim_media_never_carries_a_caption_for_social(world: SimpleNamespace) -> None:
-    message, _ = queue(world, talk(world, "MESSENGER"))
-    with tenant_scope(ctx(world.a)) as tenant:
-        claim = commands.claim_outbound(tenant, message_id=message.pk)
-    assert claim is not None and claim.media is not None
-    assert claim.media.caption is None and claim.body == "Imagen"

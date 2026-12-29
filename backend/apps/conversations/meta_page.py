@@ -6,14 +6,10 @@ El destinatario es el PSID o el IGSID de la identidad de la conversación (`Clai
 ventana de 24 h cerrada, solo sale lo que la política marcó `HUMAN_AGENT_TAG` (`messaging_type =
 MESSAGE_TAG`, `tag = HUMAN_AGENT`); lo demás va como `RESPONSE`.
 
-Un medio (MEDIA-07, ADR-054 §4) se sube antes por la Attachment Upload API (`POST
-/<PAGE_ID>/message_attachments`, multipart `filedata`, `is_reusable=false`; Instagram con
-`platform=instagram`) con el token de la página, nunca por una URL nuestra; el envío lleva solo su
-`attachment_id`, que no se guarda ni se registra. Como en WhatsApp: un blob que no es el guardado
-(otro `sha256`) o fuera de la tabla del canal no sale, y subir no llega al cliente, así que un fallo
-de red, un 5xx, un 429 o un código de límite de la subida es `TemporaryChannelError` (se repite
-con otro id); cualquier otro 4xx es `FAILED`: por su `code`, o `PROVIDER_REJECTED` con el estado
-HTTP si no trae uno legible. Sin pie de foto (Meta no lo admite en el adjunto).
+Un medio (MEDIA-07, ADR-054 §4) se sube antes (`POST /<PAGE_ID>/message_attachments`) con el token
+de la página; el envío lleva solo su `attachment_id` (ni guardado ni registrado), nunca una URL. Un
+blob con otro `sha256` o fuera de la tabla del canal no sale. Subir no llega al cliente: la red, un
+5xx, un 429 o un límite se repiten; otro 4xx es `FAILED` (sin `code`, con el estado HTTP).
 
 Meta no deduplica: como en WhatsApp, un fallo antes de enviar es `TemporaryChannelError` y un tiempo
 agotado o un corte es `AmbiguousChannelError`. El POST no repite una lectura ni espera un

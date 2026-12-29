@@ -1,9 +1,8 @@
 """F7b-16: lo que Instagram o Messenger nunca aceptarían se rechaza al encolar, no al despachar.
 El texto por encima del tope del canal (`limits`, ADR-035 §7: Instagram 1000 bytes UTF-8,
-Messenger 2000 caracteres) y, desde MEDIA-07, solo el adjunto de un canal sin medios en su tabla
-(`limits.media_caps`): sin fila, sin auditoría, sin evento y con el mismo 404 de siempre fuera del
-alcance. WhatsApp y Sandbox, sin cambios. PostgreSQL real con
-`crm_app`; el conteo, con el rol dueño."""
+Messenger 2000 caracteres) y el adjunto de un canal sin medios (`limits.media_caps`): sin fila,
+sin auditoría, sin evento y con el mismo 404 de siempre fuera del alcance. WhatsApp y Sandbox, sin
+cambios. PostgreSQL real con `crm_app`; el conteo, con el rol dueño."""
 
 from types import SimpleNamespace
 from typing import Any

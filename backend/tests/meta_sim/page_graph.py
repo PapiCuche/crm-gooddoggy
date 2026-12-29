@@ -135,7 +135,9 @@ class FakePageGraph:
             case ("POST", [page, "messages"]) if page in self.pages:
                 return self._send(page, body)
             case ("POST", [page, "message_attachments"]) if page in self.pages:
-                return self._attach(page, headers, body)  # sigue el mismo `script` que el envío
+                return self._attach(
+                    page, headers, body or b""
+                )  # sigue el mismo `script` que el envío
             case ("GET", [user]) if user in self.profiles:
                 return self._profile(user, ",".join(query.get("fields", [])).split(","))
         return self._error("invalid", "Unsupported request. Object does not exist")
@@ -175,35 +177,31 @@ class FakePageGraph:
         """Un texto, o un adjunto con el `attachment_id` de una subida de la prueba (sin `url`)."""
         if "attachment" not in message:
             return isinstance(message["text"], str)
-        attachment, ids = message["attachment"], {u["attachment_id"] for u in self.uploads}
-        return "text" not in message and attachment["type"] in ("image", "file") and (
-            set(attachment["payload"]) == {"attachment_id"}
-            and attachment["payload"]["attachment_id"] in ids
-        )  # fmt: skip
+        found, ids = (
+            message["attachment"],
+            [{"attachment_id": u["attachment_id"]} for u in self.uploads],
+        )
+        return (
+            "text" not in message and found["type"] in ("image", "file") and found["payload"] in ids
+        )
 
-    def _attach(self, page: str, headers: dict[str, str], body: bytes | None) -> Response:
+    def _attach(self, page: str, headers: dict[str, str], body: bytes) -> Response:
         outcome = self.script.popleft() if self.script else "ok"
         if outcome in ("cut", "timeout"):
             raise Cut if outcome == "cut" else Timeout
         if outcome in ERRORS:
             return self._error(outcome)
         kind = {k.lower(): v for k, v in headers.items()}.get("content-type", "")
-        form = BytesParser(policy=HTTP).parsebytes(
-            f"Content-Type: {kind}\r\n\r\n".encode() + (body or b"")
-        )
-        parts = {
-            part.get_param("name", header="content-disposition"): part
-            for part in form.iter_parts()
-        }  # fmt: skip
+        form = BytesParser(policy=HTTP).parsebytes(f"Content-Type: {kind}\r\n\r\n".encode() + body)
+        parts = {p.get_param("name", header="content-disposition"): p for p in form.iter_parts()}
         try:
-            wanted = json.loads(parts["message"].get_content())["attachment"]
-            filedata = parts["filedata"]
-            valid = wanted["type"] in ("image", "file") and wanted["payload"] == {
-                "is_reusable": False
-            }
-        except KeyError, ValueError, TypeError:
-            valid = False
-        if not valid:
+            wanted, filedata = (
+                json.loads(parts["message"].get_content())["attachment"],
+                parts["filedata"],
+            )
+        except KeyError, ValueError:
+            return self._error("invalid")
+        if wanted["type"] not in ("image", "file") or wanted["payload"] != {"is_reusable": False}:
             return self._error("invalid")
         platform = parts["platform"].get_content() if "platform" in parts else None
         attachment_id = f"{880000 + len(self.uploads) + 1}"

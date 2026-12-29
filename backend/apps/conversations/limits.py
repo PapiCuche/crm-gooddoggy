@@ -1,21 +1,12 @@
-"""Lo que cada canal acepta en una respuesta (ADR-035 §7; F7b-16; ADR-054 §4): una sola tabla para
-el adaptador (al despachar), el comando que encola (`record_outbound`, antes de crear la fila), la
-ruta de medios y el compositor (`ChannelRefSerializer`). Pura.
+"""Lo que cada canal acepta en una respuesta (ADR-035 §7; F7b-16): una sola tabla para el
+adaptador de Meta (`meta_page`, al despachar), el comando que encola (`record_outbound`, antes de
+crear la fila), la ruta de medios y el compositor (`ChannelRefSerializer`).
 
 Instagram: «Message text must be UTF-8 and be a 1000 bytes or less» (Messaging API, [S8] de
-ADR-035); Messenger: 2000 caracteres (SIN VERIFICAR 6 de ADR-035). El resto de canales, el tope de
-la API (`BODY_MAX`).
-
-Medios salientes (MEDIA-07): por tipo, el tope del canal **y** el común de `outbound_media.CAPS`
-(el menor; el propietario aún no decidió otro). Instagram: imagen png/jpeg 8 MB y archivo pdf
-25 MB ([M7] de ADR-054); Messenger, por la Attachment Upload API: «8 MB for images and 25 MB for
-all other file types» ([M5]), y como archivo solo PDF. Un canal sin fila acepta lo de `CAPS`
-(WhatsApp, Sandbox); uno con la fila vacía, ningún medio (409). Meta no admite pie de foto en un
-adjunto de Messenger ni de Instagram: ahí un medio con texto se rechaza (400) antes de guardar.
-
-C6 de ADR-054: los medios de Instagram y Messenger solo salen con `META_MEDIA_SEND_ENABLED` (solo
-`True` cuenta). Apagado, su tabla está vacía: la ruta da su 409 antes de leer el cuerpo, el
-comando y el adaptador lo rechazan y el compositor no muestra el clip (`accepts_media`).
+ADR-035); Messenger: 2000 caracteres (SIN VERIFICAR 6 de ADR-035). Medios (MEDIA-07): por tipo, el
+menor entre el tope de Meta ([M5] [M7] de ADR-054) y el común `outbound_media.CAPS`; sin pie de
+foto en Instagram ni Messenger (400). C6: ahí, solo con `META_MEDIA_SEND_ENABLED` (solo `True`
+cuenta); apagado, la tabla está vacía (409, sin clip). El resto de canales: `BODY_MAX` y `CAPS`.
 """
 
 from django.conf import settings

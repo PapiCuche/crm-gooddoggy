@@ -454,6 +454,7 @@ describe("adjuntar desde el cuadro de redacción (F7-09b3)", () => {
     [422, { code: "MEDIA_TOO_COMPLEX" }, "demasiado complejo para que el antivirus lo revise"],
     // F7b-16: el canal dejó de admitir adjuntos después de abrir el chat
     [409, { code: "MEDIA_NOT_SUPPORTED_BY_CHANNEL" }, "Este canal todavía no admite adjuntos"],
+    [400, { code: "CAPTION_NOT_SUPPORTED_BY_CHANNEL" }, "no admite pie de foto"], // MEDIA-07
   ])("un %i quita el archivo y se explica, sin «Reintentar»", async (status, body, text) => {
     const s = server(() => ({ status, body }));
     show();
@@ -576,21 +577,5 @@ describe("Instagram y Messenger (MEDIA-07)", () => {
     await openChat();
     await screen.findByRole("textbox", { name: "Responder al cliente" });
     expect(screen.queryByRole("button", { name: "Adjuntar imagen o PDF" })).toBeNull();
-  });
-
-  it("un 400 sin pie de foto quita el archivo y se explica", async () => {
-    const s = server(
-      () => ({ status: 400, body: { code: "CAPTION_NOT_SUPPORTED_BY_CHANNEL" } }),
-      [],
-      social("INSTAGRAM", { accepts_caption: true }), // la cuenta cambió tras abrir el chat
-    );
-    show();
-    await openChat();
-    await attach(pdf());
-    fireEvent.change(await caption(), { target: { value: "Su cotización" } });
-    send();
-    expect(await screen.findByRole("alert")).toHaveTextContent("no admite pie de foto");
-    expect(screen.queryByText("cotizacion.pdf")).toBeNull();
-    expect(s.forms()).toHaveLength(1);
   });
 });
