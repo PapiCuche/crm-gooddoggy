@@ -503,6 +503,10 @@ GMAIL_SIMULATOR_URL = ""
 # persona responde por Instagram o Messenger con la ventana de 24 h cerrada, hasta 168 h después.
 # Apagado por omisión: el propietario lo enciende **después** de la aprobación, nunca antes.
 META_HUMAN_AGENT_APPROVED = env.boolean("META_HUMAN_AGENT_APPROVED", False)
+# MEDIA-07 (ADR-054 C6): enviar imagen y PDF por Instagram y Messenger. Apagado por omisión y en
+# ningún Compose: el propietario lo enciende con el release autorizado (MEDIA-ON, #1374). Apagado,
+# esos canales no ofrecen el clip (409 antes de leer el cuerpo); WhatsApp no cambia.
+META_MEDIA_SEND_ENABLED = env.boolean("META_MEDIA_SEND_ENABLED", False)
 # F7b-05c (ADR-035 §6): el id de la app de Meta del despliegue, para reconocer nuestros ecos de
 # Instagram y Messenger. Vacío por omisión: entonces un eco con `app_id` nunca se toma por nuestro.
 META_APP_ID = env.optional("META_APP_ID", "")

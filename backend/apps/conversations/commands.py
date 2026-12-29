@@ -42,7 +42,7 @@ from apps.audit.services import Entity, record
 from apps.contacts.models import Contact
 from apps.conversations import attention, media, outbound_media
 from apps.conversations.channels import REASONS, Claim, Media, SendResult
-from apps.conversations.limits import fits, takes_media
+from apps.conversations.limits import fits, media_caps, takes_caption
 from apps.conversations.models import (
     EDITS_MAX,
     HIST,
@@ -140,7 +140,13 @@ class TooLongForChannel(Exception):
 
 
 class MediaNotSupported(Exception):
-    """El canal de la conversación aún no envía medios (Messenger e Instagram, F7b-16)."""
+    """El canal de la conversación no envía ese medio: su tipo o su tamaño no están en su tabla
+    (`limits.media_caps`, F7b-16, MEDIA-07)."""
+
+
+class CaptionNotSupported(Exception):
+    """Un medio con pie de foto a un canal cuyo adjunto no lo lleva (Messenger e Instagram,
+    MEDIA-07: `limits.takes_caption`)."""
 
 
 def _uuid(value: Any, what: str) -> UUID:
@@ -730,8 +736,9 @@ def record_outbound(
     la respuesta (`CUSTOMER_REPLY`) no. `UnverifiedContent` si el texto (o el pie de foto) lleva la
     marca `[verificar]` (F8-08a). Plantillas: F7-10. Con `media` (F7-09b, el blob limpio ya
     guardado por `outbound_media.prepare`) el mensaje es de su tipo y crea su archivo `CLEAN`; un
-    reintento es el mismo solo con el mismo archivo (`sha256`). `TooLongForChannel` o
-    `MediaNotSupported` si el canal no lo aceptaría (`limits`, F7b-16), sin crear nada."""
+    reintento es el mismo solo con el mismo archivo (`sha256`). `TooLongForChannel`,
+    `MediaNotSupported` o `CaptionNotSupported` si el canal no lo aceptaría (`limits`, F7b-16,
+    MEDIA-07), sin crear nada."""
     alias = require_scope(ctx)
     if purpose not in PURPOSES:
         raise ValueError("propósito no admitido")
@@ -805,16 +812,24 @@ def record_outbound(
 def _channel_takes(
     alias: str, convo: Conversation, text: str, media: outbound_media.Prepared | None
 ) -> None:
-    """`MediaNotSupported` o `TooLongForChannel` antes de crear nada (F7b-16), con la plataforma de
-    la cuenta de la conversación ya bloqueada y en el alcance."""
+    """`MediaNotSupported`, `CaptionNotSupported` o `TooLongForChannel` antes de crear nada
+    (F7b-16, MEDIA-07), con la plataforma de la cuenta de la conversación ya bloqueada y en el
+    alcance."""
     platform = (
         ChannelAccount.objects.using(alias)
         .filter(pk=convo.channel_account_id)
         .values_list("platform", flat=True)
         .first()
     ) or ""
-    if media is not None and not takes_media(platform):
+    caps = media_caps(platform)
+    if media is not None and not 0 < media.size <= caps.get(media.kind, 0):
         raise MediaNotSupported
+    if (
+        media is not None
+        and text != outbound_media.LABELS[media.kind]
+        and not takes_caption(platform)
+    ):
+        raise CaptionNotSupported
     if not fits(platform, text):
         raise TooLongForChannel
 

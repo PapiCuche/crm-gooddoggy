@@ -1,8 +1,8 @@
 """F7b-16: lo que Instagram o Messenger nunca aceptarían se rechaza al encolar, no al despachar.
 El texto por encima del tope del canal (`limits`, ADR-035 §7: Instagram 1000 bytes UTF-8,
-Messenger 2000 caracteres) y cualquier adjunto: sin fila, sin auditoría, sin evento y con el
-mismo 404 de siempre fuera del alcance. WhatsApp y Sandbox, sin cambios. PostgreSQL real con
-`crm_app`; el conteo, con el rol dueño."""
+Messenger 2000 caracteres) y el adjunto de un canal sin medios (`limits.media_caps`): sin fila,
+sin auditoría, sin evento y con el mismo 404 de siempre fuera del alcance. WhatsApp y Sandbox, sin
+cambios. PostgreSQL real con `crm_app`; el conteo, con el rol dueño."""
 
 from types import SimpleNamespace
 from typing import Any
@@ -87,10 +87,11 @@ def test_whatsapp_and_sandbox_keep_the_api_limit_and_their_media(
 
 
 @pytest.mark.parametrize("platform", SOCIAL)
-def test_a_reply_with_media_to_instagram_or_messenger_is_refused_without_a_file_row(
-    world: SimpleNamespace, migrator: DB, platform: str
+def test_a_reply_with_media_to_a_channel_without_media_is_refused_without_a_file_row(
+    world: SimpleNamespace, migrator: DB, platform: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     convo = talk(world, platform)
+    monkeypatch.setitem(limits.MEDIA_CAPS, platform, {})  # MEDIA-07: el 409, solo sin medios
     with pytest.raises(MediaNotSupported):
         outbound(world, convo, body="Mira", media=jpeg(world.a))
     with pytest.raises(MediaNotSupported):  # el adjunto se dice antes que un pie demasiado largo
@@ -141,8 +142,9 @@ def test_a_replay_of_a_message_already_stored_is_returned_even_if_the_limit_shra
 
 def test_the_adapter_and_the_command_share_one_table() -> None:
     assert vars(meta_page)["fits"] is limits.fits  # el adaptador no tiene otra
+    assert vars(meta_page)["media_caps"] is limits.media_caps
     assert limits.TEXT_LIMITS == {"MESSENGER": ("CHARACTERS", 2000), "INSTAGRAM": ("BYTES", 1000)}
-    assert limits.NO_MEDIA == {"MESSENGER", "INSTAGRAM"}
+    assert limits.NO_CAPTION == {"MESSENGER", "INSTAGRAM"}
 
 
 @pytest.fixture
@@ -169,8 +171,9 @@ def test_the_api_answers_400_with_a_fixed_message_and_keeps_nothing(
 @pytest.mark.parametrize("platform", SOCIAL)
 def test_the_media_route_answers_409_before_reading_or_storing_the_file(
     world: SimpleNamespace, agent: Client, migrator: DB, reads: list[int], blobs: Any,
-    platform: str,
+    platform: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # fmt: skip
+    monkeypatch.setitem(limits.MEDIA_CAPS, platform, {})  # un canal sin medios en su tabla
     refused = upload(agent, talk(world, platform).pk)
     assert (refused.status_code, refused.json()["code"]) == (409, "MEDIA_NOT_SUPPORTED_BY_CHANNEL")
     assert reads == [] and blobs.objects == {} and nothing_written(migrator)
@@ -185,14 +188,14 @@ def test_the_scope_and_the_policy_answer_before_the_channel_on_both_routes(
     reader = make_user(email="lee@example.com")  # ve toda la organización, envía solo lo suyo
     wide: dict[str, str | None] = {"conversations.view": "ORGANIZATION", "messages.send": "OWN"}
     give(world.a, join(world.a, reader).pk, wide)
-    assert reply(upload(signed(reader), convo)) == NOT_FOUND  # no `MEDIA_NOT_SUPPORTED_…`
+    assert reply(upload(signed(reader), convo)) == NOT_FOUND  # antes de leer el cuerpo
     assert reads == []
     assert reply(post(signed(reader), convo, body="a" * 1001)) == NOT_FOUND
     set_state(world.a, convo, status="CLOSED", closed_at=timezone.now())
     closed = post(agent, convo, body="a" * 1001)  # cerrada y demasiado largo: dice lo primero
     assert (closed.status_code, closed.json()["code"]) == (409, "CONVERSATION_CLOSED")
     reads.clear()  # la ruta de texto sí lee su cuerpo JSON
-    shut = upload(agent, convo)  # cerrada y con adjunto
+    shut = upload(agent, convo)  # cerrada y con adjunto (sin `META_MEDIA_SEND_ENABLED`, C6)
     assert (shut.status_code, shut.json()["code"]) == (409, "CONVERSATION_CLOSED")
     assert reads == [] and blobs.objects == {} and nothing_written(migrator)
 
@@ -200,9 +203,9 @@ def test_the_scope_and_the_policy_answer_before_the_channel_on_both_routes(
 @pytest.mark.parametrize(
     ("platform", "shown"),
     [
-        ("INSTAGRAM", (1000, "BYTES", False)),
-        ("MESSENGER", (2000, "CHARACTERS", False)),
-        ("SANDBOX", (4096, "CHARACTERS", True)),
+        ("INSTAGRAM", (1000, "BYTES", False, False)),  # sin `META_MEDIA_SEND_ENABLED` (C6)
+        ("MESSENGER", (2000, "CHARACTERS", False, False)),
+        ("SANDBOX", (4096, "CHARACTERS", True, True)),
     ],
 )
 def test_the_conversation_tells_the_composer_its_channel_limits(
@@ -214,6 +217,7 @@ def test_the_conversation_tells_the_composer_its_channel_limits(
         else talk(world, platform)
     )
     channel = agent.get(f"{BASE}{convo.pk}/").json()["channel"]
-    assert (channel["text_max"], channel["text_unit"], channel["accepts_media"]) == shown
+    fields = ("text_max", "text_unit", "accepts_media", "accepts_caption")
+    assert tuple(channel[name] for name in fields) == shown
     listed = {row["id"]: row for row in agent.get(BASE).json()["results"]}
     assert listed[str(convo.pk)]["channel"] == channel
