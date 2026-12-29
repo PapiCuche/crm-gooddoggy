@@ -10,23 +10,26 @@ este proceso sigue donde quedó. Una pasada que empieza a mitad y llega al final
 desde el principio hasta donde empezó (incluido), así que ve cada fila como mucho una vez y nadie se
 queda sin turno (F7-13d28). El orden («la más atrasada primero») vale sobre todo lo que la pasada
 ve. Cada organización se lee en su propia transacción: un fallo de la base en una (también un
-tiempo agotado) se registra y la pasada sigue con las demás. Nunca dentro de un `tenant_scope`: el
-de cada organización no se anida con otro (`TenantContextError`)."""
+tiempo agotado) se registra y la pasada sigue con las demás; uno de la conexión para la pasada.
+Nunca dentro de un `tenant_scope`: el de cada organización no se anida con otro
+(`TenantContextError`)."""
 
 import datetime as dt
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
-from django.db import Error, connection
+from django.db import Error, InterfaceError, OperationalError, connection
 
+from core.observability import reporting
 from core.observability.logging import get_logger
 from core.tenancy.context import TenantContext, require_no_tenant
 from core.tenancy.scope import tenant_scope
 
 logger = get_logger(__name__)
 Row = tuple[UUID, ...]
+INCOMPLETE = "discovery.pass_incomplete"
 
 PAGE = 500  # filas por página (el tope de las funciones `*_open`)
 PAGES = 20  # páginas por pasada, como mucho
@@ -94,15 +97,29 @@ def candidates(function: str) -> list[Row]:
     return rows
 
 
+def broken(error: Error) -> bool:
+    """¿Falló la conexión y no la organización? `InterfaceError`, un `OperationalError` sin
+    `SQLSTATE` (p. ej., no se pudo conectar), la clase `08` o `57P0x` (el servidor cortó). Un
+    `57014` (`statement_timeout`) es de esa organización."""
+    code = getattr(error.__cause__, "sqlstate", None)
+    if isinstance(error, InterfaceError) or (code is None and isinstance(error, OperationalError)):
+        return True
+    return code is not None and (code.startswith("08") or code.startswith("57P0"))
+
+
 def _each(
-    function: str, organization_ids: Iterable[UUID], read: Callable[[UUID, Any], list[Any]]
-) -> list[tuple[UUID, list[Any]]]:
+    function: str, organization_ids: list[UUID], read: Callable[[UUID, Any], list[Any]],
+    start: UUID | None,
+) -> list[tuple[UUID, list[Any]]]:  # fmt: skip
     """`read` en el scope de cada organización, cada una en su transacción. Un fallo de la base
-    (también un tiempo agotado o una conexión rota) deja fuera solo a esa organización: se
-    registra su id, el tipo del error y su código de PostgreSQL, nunca su texto, y una sola alerta
-    por pasada. Un fallo que no es de la base (del código) no se esconde: para la pasada."""
+    de una organización (también un tiempo agotado) la deja fuera solo a ella; uno de la conexión
+    (`broken`) para la pasada enseguida, sin probar las demás contra una base que no contesta, y
+    la siguiente vuelve a empezar desde `start`. Se registra el id, el tipo del error y su código,
+    nunca su texto, y una sola alerta por pasada (registro y Sentry, sin ids ni texto). Un fallo
+    que no es de la base (del código) no se esconde: para la pasada."""
     done: list[tuple[UUID, list[Any]]] = []
     failed: Counter[str] = Counter()
+    aborted = False
     for organization_id in organization_ids:
         try:
             with (
@@ -115,9 +132,19 @@ def _each(
             logger.warning("discovery.organization_failed", function=function,
                            organization_id=str(organization_id), error=type(error).__name__,
                            sqlstate=getattr(error.__cause__, "sqlstate", None))  # fmt: skip
+            if aborted := broken(error):
+                _NEXT[function] = start  # lo que quedó sin probar, en la pasada siguiente
+                break
     if failed:
-        logger.error("discovery.pass_incomplete", function=function, failed=failed.total(),
-                     errors=sorted(failed))  # fmt: skip
+        context = {"function": function, "failed": failed.total(), "errors": sorted(failed),
+                   "aborted": aborted}  # fmt: skip
+        logger.error(INCOMPLETE, **context)
+        try:  # `ERROR` en el registro no llega a Sentry (`event_level=None`)
+            reporting.reporter().capture_message(
+                INCOMPLETE, context, fingerprint=[INCOMPLETE, function]
+            )
+        except Exception:  # noqa: BLE001 — un reporte roto no frena la pasada
+            logger.warning("discovery.report_failed", function=function)
     return done
 
 
@@ -132,6 +159,7 @@ def health_due(before: dt.datetime, limit: int) -> list[tuple[UUID, UUID]]:
     if not (cap := _cap(limit, 500)):
         return []
     accounts: dict[UUID, list[UUID]] = {}
+    start = _NEXT.get("channel_accounts_health_open")
     for organization_id, account_id in candidates("channel_accounts_health_open"):
         accounts.setdefault(organization_id, []).append(account_id)
 
@@ -140,7 +168,7 @@ def health_due(before: dt.datetime, limit: int) -> list[tuple[UUID, UUID]]:
         return list(cursor.fetchall())
 
     due: list[tuple[dt.datetime | None, UUID, UUID]] = []
-    for organization_id, rows in _each("channel_accounts_health_open", accounts, read):
+    for organization_id, rows in _each("channel_accounts_health_open", [*accounts], read, start):
         due += [(at, pk, organization_id) for pk, at in rows]
     due.sort(key=lambda row: (row[0] is not None, row[0] or before, row[1]))
     return [(organization_id, pk) for _, pk, organization_id in due[:cap]]
@@ -157,8 +185,9 @@ def organizations(function: str, sql: str, before: dt.datetime, limit: int) -> l
         return list(cursor.fetchall())
 
     oldest: list[tuple[dt.datetime, UUID]] = []
-    found = (organization_id for (organization_id,) in candidates(function))
-    for organization_id, [(at,)] in _each(function, found, read):
+    start = _NEXT.get(function)
+    found = [organization_id for (organization_id,) in candidates(function)]
+    for organization_id, [(at,)] in _each(function, found, read, start):
         if at is not None:
             oldest.append((at, organization_id))
     return [organization_id for _, organization_id in sorted(oldest)[:cap]]

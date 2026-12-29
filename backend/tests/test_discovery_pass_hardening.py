@@ -1,7 +1,8 @@
 """F7-13d28 (#1452; ADR-002 §3.3, ADR-029 §6 y §12): la pasada del descubrimiento da la vuelta una
 vez, cada lectura filtra también por la organización del scope y un fallo de la base en una
-organización (un error, un tiempo agotado, la conexión cortada) no deja sin turno a las demás. Las
-horas son fijas (ningún reloj real); PostgreSQL real con `crm_app`; sin Meta."""
+organización (un error, un tiempo agotado) no deja sin turno a las demás; uno de la conexión para
+la pasada y la siguiente vuelve a probar. Las horas son fijas (ningún reloj real); PostgreSQL real
+con `crm_app`; sin Meta."""
 
 import datetime as dt
 from collections.abc import Callable, Iterator
@@ -12,9 +13,10 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from django.db import connection
+from django.db import DataError, InterfaceError, OperationalError, connection
 
 from apps.conversations import discovery, tasks
+from core.observability import reporting
 from core.tenancy.context import current
 from tests.test_channel_health import THEIRS, account
 from tests.test_conversation_commands import world, writer
@@ -36,10 +38,14 @@ def fresh_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class Log:
-    """Lo que el descubrimiento registra, con sus campos exactos."""
+    """Lo que el descubrimiento registra y reporta a Sentry, con sus campos exactos."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.reports: list[tuple[str, dict[str, Any], list[str]]] = []
+
+    def capture_message(self, message: str, context: Any = None, fingerprint: Any = None) -> None:
+        self.reports.append((message, dict(context), list(fingerprint)))
 
     def warning(self, event: str, **fields: Any) -> None:
         self.calls.append(("warning", event, fields))
@@ -52,7 +58,17 @@ class Log:
 def log(monkeypatch: pytest.MonkeyPatch) -> Log:
     recorder = Log()
     monkeypatch.setattr(discovery, "logger", recorder)
+    monkeypatch.setattr(reporting, "reporter", lambda: recorder)
     return recorder
+
+
+def alert(failed: int, errors: list[str], aborted: bool) -> dict[str, Any]:
+    """La alerta de la pasada de la cola: solo cifras y tipos, sin ids ni texto."""
+    return {"function": "messages_queued_open", "failed": failed, "errors": errors,
+            "aborted": aborted}  # fmt: skip
+
+
+FINGERPRINT = ["discovery.pass_incomplete", "messages_queued_open"]
 
 
 # --- La vuelta: filas en orden de id, sin base -------------------------------------------------
@@ -197,16 +213,18 @@ def due_in_both(world: SimpleNamespace, migrator: DB) -> None:
         migrator.execute("UPDATE messages SET created_at = %s WHERE id = %s", [at, message.pk])
 
 
-@pytest.mark.parametrize(("kind", "code"), [("error", "22012"), ("timeout", "57014"),
-                                            ("cut", "57P01")])  # fmt: skip
+@pytest.mark.parametrize(
+    ("kind", "code", "error"),
+    [("error", "22012", "DataError"), ("timeout", "57014", "OperationalError")],
+)
 @pytest.mark.parametrize("broken", ["a", "b"])
 def test_a_database_failure_in_one_organization_leaves_the_others_their_turn(
     world: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch, log: Log,
-    kind: str, code: str, broken: str,
+    kind: str, code: str, error: str, broken: str,
 ) -> None:  # fmt: skip
-    """Antes o después de la buena en el orden de id; con la conexión cortada, la siguiente
-    organización abre otra. Se registra el id de la que falló y el tipo y el código del error,
-    nada de la otra ni del texto del error; una sola alerta por pasada."""
+    """Antes o después de la buena en el orden de id. Se registra el id de la que falló y el tipo
+    y el código del error, nada de la otra ni del texto del error; una sola alerta por pasada, en
+    el registro y en Sentry, sin ids."""
     due_in_both(world, migrator)
     bad, good = (world.a, world.b) if broken == "a" else (world.b, world.a)
     monkeypatch.setattr(discovery, "QUEUED_DUE", failing(kind, bad))
@@ -214,15 +232,79 @@ def test_a_database_failure_in_one_organization_leaves_the_others_their_turn(
         assert tasks.queued_organizations(T + HOUR, 10) == [good]
     assert log.calls == [
         ("warning", "discovery.organization_failed",
-         {"function": "messages_queued_open", "organization_id": str(bad),
-          "error": "OperationalError" if kind != "error" else "DataError", "sqlstate": code}),
-        ("error", "discovery.pass_incomplete",
-         {"function": "messages_queued_open", "failed": 1,
-          "errors": ["OperationalError" if kind != "error" else "DataError"]}),
+         {"function": "messages_queued_open", "organization_id": str(bad), "error": error,
+          "sqlstate": code}),
+        ("error", "discovery.pass_incomplete", alert(1, [error], False)),
     ]  # fmt: skip
+    assert log.reports == [("discovery.pass_incomplete", alert(1, [error], False), FINGERPRINT)]
     assert str(good) not in repr(log.calls)
     monkeypatch.setattr(discovery, "QUEUED_DUE", failing("error", UUID(int=0)))  # nadie falla
-    assert tasks.queued_organizations(T + HOUR, 10) == [world.b, world.a]  # la conexión, sana
+    assert tasks.queued_organizations(T + HOUR, 10) == [world.b, world.a]
+    assert len(log.reports) == 1  # una pasada sin fallos no avisa
+
+
+@pytest.mark.parametrize("broken", ["first", "second"])
+def test_a_cut_connection_stops_the_pass_and_the_next_pass_tries_the_rest(
+    world: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch, log: Log, broken: str
+) -> None:
+    """Con la conexión caída, cada organización que queda esperaría su `connect_timeout`: la pasada
+    para enseguida y no prueba las que quedan. El cursor vuelve a donde empezó la pasada, así que
+    la siguiente (con la conexión de vuelta) prueba también las que no se probaron."""
+    due_in_both(world, migrator)
+    first, second = sorted((world.a, world.b))
+    bad = first if broken == "first" else second
+    monkeypatch.setattr(discovery, "PAGE", 1)
+    monkeypatch.setattr(discovery, "PAGES", 2)  # las dos en una pasada; el cursor, tras la segunda
+    tried: list[UUID] = []
+
+    def seen(execute: Any, sql: str, params: Any, many: bool, context: dict[str, Any]) -> Any:
+        if sql.startswith(QUEUED_DUE) and (ctx := current()) is not None:
+            tried.append(ctx.organization_id)
+        return execute(sql, params, many, context)
+
+    monkeypatch.setattr(discovery, "QUEUED_DUE", failing("cut", bad))
+    with connection.execute_wrapper(seen):
+        got = tasks.queued_organizations(T + HOUR, 10)
+    assert (got, tried) == (([], [first]) if bad == first else ([first], [first, second]))
+    assert discovery._NEXT == {"messages_queued_open": None}  # donde empezó
+    assert log.calls[-1] == ("error", "discovery.pass_incomplete",
+                             alert(1, ["OperationalError"], True))  # fmt: skip
+    assert log.calls[0][2]["sqlstate"] == "57P01" and len(log.calls) == 2
+    assert log.reports == [
+        ("discovery.pass_incomplete", alert(1, ["OperationalError"], True), FINGERPRINT)
+    ]
+    monkeypatch.setattr(discovery, "QUEUED_DUE", QUEUED_DUE)  # la conexión, de vuelta
+    tried.clear()
+    with connection.execute_wrapper(seen):
+        assert tasks.queued_organizations(T + HOUR, 10) == [world.b, world.a]
+    assert tried == [first, second]
+
+
+def cause(code: str | None) -> BaseException | None:
+    return None if code is None else psycopg.errors.lookup(code)()
+
+
+@pytest.mark.parametrize(
+    ("kind", "code", "stops"),
+    [
+        (InterfaceError, None, True),  # la conexión ya cerrada
+        (OperationalError, None, True),  # no se pudo conectar: sin `SQLSTATE`
+        (OperationalError, "08006", True),  # la conexión se perdió
+        (OperationalError, "08001", True),
+        (OperationalError, "57P01", True),  # el servidor la cortó
+        (OperationalError, "57P03", True),  # no acepta conexiones aún
+        (OperationalError, "57014", False),  # `statement_timeout`: de esa organización
+        (OperationalError, "40001", False),  # serialización: de esa transacción
+        (DataError, "22012", False),
+        (DataError, None, False),
+    ],
+)
+def test_only_connection_failures_stop_the_pass(
+    kind: type[Exception], code: str | None, stops: bool
+) -> None:
+    error = kind()
+    error.__cause__ = cause(code)
+    assert discovery.broken(error) is stops  # type: ignore[arg-type]
 
 
 def test_every_organization_failing_raises_one_alert_and_returns_nothing(
@@ -232,8 +314,9 @@ def test_every_organization_failing_raises_one_alert_and_returns_nothing(
     monkeypatch.setattr(discovery, "QUEUED_DUE", f"{discovery.QUEUED_DUE} AND 1 / 0 = 1")
     assert tasks.queued_organizations(T + HOUR, 10) == []
     assert [level for level, _, _ in log.calls] == ["warning", "warning", "error"]
-    assert log.calls[-1][2] == {"function": "messages_queued_open", "failed": 2,
-                                "errors": ["DataError"]}  # fmt: skip
+    assert log.calls[-1][2] == alert(2, ["DataError"], False)
+    assert log.reports == [("discovery.pass_incomplete", alert(2, ["DataError"], False),
+                            FINGERPRINT)]  # fmt: skip
 
 
 def test_an_organization_that_always_fails_never_moves_the_turns_of_the_others(
@@ -275,6 +358,9 @@ def test_a_health_read_that_fails_in_one_organization_keeps_the_other_accounts(
     assert [(level, fields.get("organization_id")) for level, _, fields in log.calls] == [
         ("warning", str(world.b)), ("error", None)
     ]  # fmt: skip
+    [(_, context, fingerprint)] = log.reports
+    assert fingerprint == ["discovery.pass_incomplete", "channel_accounts_health_open"]
+    assert str(world.a) not in repr(context) and str(world.b) not in repr(context)
 
 
 def test_a_failure_that_is_not_from_the_database_still_stops_the_pass(
@@ -290,4 +376,21 @@ def test_a_failure_that_is_not_from_the_database_still_stops_the_pass(
 
     with connection.execute_wrapper(wrapper), pytest.raises(RuntimeError):
         tasks.queued_organizations(T + HOUR, 10)
-    assert log.calls == []
+    assert log.calls == [] and log.reports == []
+
+
+def test_a_broken_reporter_does_not_stop_the_pass(
+    world: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch, log: Log
+) -> None:
+    due_in_both(world, migrator)
+    first, second = sorted((world.a, world.b))
+
+    class Down:
+        def capture_message(self, *args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("sentry caído")
+
+    monkeypatch.setattr(reporting, "reporter", Down)
+    monkeypatch.setattr(discovery, "QUEUED_DUE", failing("error", first))
+    assert tasks.queued_organizations(T + HOUR, 10) == [second]
+    assert log.calls[-1] == ("warning", "discovery.report_failed",
+                             {"function": "messages_queued_open"})  # fmt: skip
