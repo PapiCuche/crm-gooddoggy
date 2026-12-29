@@ -175,6 +175,7 @@ def test_skipped_threads_take_no_lock_and_burn_no_budget(
     assert locked == ["+51900000019"]  # solo el hilo que se escribe
     (figures,) = migrator.execute(AUDIT).fetchone()  # type: ignore[misc]
     assert (figures["deleted"], figures["contact_cap"], figures["threads"]) == (2, 3, 1)
+    assert figures["contacts"] == 0  # Rosa ya existía: el historial no la creó
     assert [m.external_message_id for m in imported(asked.a)] == ["hist:wamid.S51900000019"]
 
 
@@ -272,16 +273,18 @@ def test_a_business_alta_with_a_formatted_from_never_lifts_a_stop(
     assert consent(migrator)[:2] == ("REVOKED", "KEYWORD_STOP")
 
 
-@pytest.mark.parametrize("bsuid", [True, False])
+@pytest.mark.parametrize("sender", ["bsuid", "phone", "formatted"])
 def test_an_account_number_edited_to_the_customers_still_counts_the_customers_stop(
-    bsuid: bool, asked: SimpleNamespace, migrator: DB
+    sender: str, asked: SimpleNamespace, migrator: DB
 ) -> None:
     """Un administrador puede editar `display_identifier`: aunque sea el teléfono del cliente, lo
     que el cliente escribió sigue siendo suyo y su baja revoca."""
     numbered(migrator, f"+{CUSTOMER}")
     stop = sim.said("STOP", wamid="wamid.K1", at=sim.AT)
-    if not bsuid:
+    if sender != "bsuid":
         del stop["from_user_id"]
+    if sender == "formatted":
+        stop["from"] = f"+{CUSTOMER[:2]} {CUSTOMER[2:5]}-{CUSTOMER[5:]}"
     assert send(sim.chunk(sim.thread(stop))) == {"PROCESSED": 1}
     assert [m.direction for m in imported(asked.a)] == ["INBOUND"]
     assert consent(migrator) == ("REVOKED", "KEYWORD_STOP", pk_of(asked.a, "wamid.K1"))
