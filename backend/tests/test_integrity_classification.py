@@ -536,25 +536,112 @@ def test_no_integrity_error_in_backend_apps_is_classified_by_its_text() -> None:
     assert reads == {}
 
 
+NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
+def own(body: list[ast.stmt]) -> list[ast.AST]:
+    """Los nodos de un cuerpo sin entrar en un `def`, `lambda` o `class` anidado (el nodo anidado
+    sí, sin su interior): un `raise` de otra función no relanza este error."""
+    found: list[ast.AST] = []
+    pending: list[ast.AST] = list(body)
+    while pending:
+        found.append(node := pending.pop())
+        if not isinstance(node, NESTED):
+            pending += ast.iter_child_nodes(node)
+    return found
+
+
+def rebinds(body: list[ast.stmt], name: str) -> bool:
+    """El cuerpo vuelve a usar el nombre del error para otra cosa (`error = …`, `:=`, `for`,
+    `with … as`, `except … as`, `import … as`, `del`, un `def` o `class` con ese nombre)."""
+    for node in own(body):
+        stored: str | None
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            stored = node.id
+        elif isinstance(node, ast.alias):
+            stored = node.asname or node.name
+        else:
+            stored = getattr(node, "name", None)
+        if stored == name:
+            return True
+    return False
+
+
+def ends(body: list[ast.stmt]) -> bool:
+    """El cuerpo no llega a la sentencia siguiente: acaba en `raise` o `return`, o en un `if`
+    cuyas dos ramas lo hacen."""
+    last = body[-1]
+    if isinstance(last, ast.If):
+        return bool(last.orelse) and ends(last.body) and ends(last.orelse)
+    return isinstance(last, (ast.Raise, ast.Return))
+
+
+def dotted(where: str) -> str:
+    """`accounts/bootstrap.py` → `apps.accounts.bootstrap`; `x/__init__.py` → `apps.x`."""
+    parts = Path(where).with_suffix("").parts
+    return ".".join(("apps", *(parts[:-1] if parts[-1] == "__init__" else parts)))
+
+
+def imported(tree: ast.Module) -> dict[str, str]:
+    """Cada nombre importado con su ruta: `from apps.m import f as g` da `g` → `apps.m.f`;
+    `import apps.m as m`, `m` → `apps.m`. Un import relativo no se resuelve (no cuenta)."""
+    found: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and not node.level:
+            found |= {a.asname or a.name: f"{node.module}.{a.name}" for a in node.names}
+        if isinstance(node, ast.Import):
+            found |= {a.asname or a.name: a.name for a in node.names}
+    return found
+
+
+def integrity_names(tree: ast.Module) -> tuple[str, ...]:
+    """`IntegrityError` y sus alias en el módulo: `import … IntegrityError as IE` y `X = IE` (o
+    una tupla que lo contiene) al nivel del módulo."""
+    names = {"IntegrityError"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.alias) and node.asname:
+            if node.name.split(".")[-1] == "IntegrityError":
+                names.add(node.asname)
+    for statement in tree.body:  # en orden: un alias puede venir de otro anterior
+        if isinstance(statement, ast.Assign) and caught(statement.value, tuple(names)):
+            names |= {t.id for t in statement.targets if isinstance(t, ast.Name)}
+    return tuple(sorted(names))
+
+
+def target(func: ast.expr, module: str, names: dict[str, str]) -> tuple[str, str]:
+    """El (módulo, nombre) de lo que se llama: una función del módulo, una importada (`f` de
+    `from apps.m import f`) o la de un módulo importado (`m.f`)."""
+    owner, _, name = ast.unparse(func).rpartition(".")
+    if owner:
+        return names.get(owner, owner), name
+    full = names.get(name, f"{module}.{name}")
+    return full.rpartition(".")[0], full.rpartition(".")[2]
+
+
 def catch_alls(trees: dict[str, ast.Module]) -> list[str]:
-    """Los `except IntegrityError` y los clasificadores (una función con un parámetro
-    `IntegrityError` que devuelve un error) sin ningún relanzamiento: ni `raise` a secas, ni
-    `raise <error>`, ni `raise <clasificador>(<error>)` (que se mira aparte), ni un `raise` justo
-    después del `try` (lo que se relanza fuera del `except`, sin el original). Una pregunta
-    (`-> bool`, `-> str | None`) no relanza nada: no cuenta. No ve si ese `raise` es alcanzable."""
+    """Los `except IntegrityError` (también `except*` y con alias) y los clasificadores (una
+    función con un parámetro `IntegrityError` que devuelve un error) sin ningún relanzamiento: ni
+    `raise` a secas, ni `raise <error>` (si el nombre sigue siendo el error), ni
+    `raise <clasificador>(<error>)` (el clasificador de ese módulo, que se mira aparte), ni un
+    `raise` justo después del `try` al que el manejador puede llegar (lo que se relanza fuera del
+    `except`, sin el original). No cuenta un `raise` de un `def`, `lambda` o `class` anidado. Una
+    pregunta (`-> bool`, `-> str | None`) no relanza nada: no cuenta. No ve si un `raise` bajo una
+    condición es alcanzable."""
 
-    def reraises(body: list[ast.stmt], name: str | None) -> bool:
-        raised = [n.exc for s in body for n in ast.walk(s) if isinstance(n, ast.Raise)]
-        return any(e is None or (isinstance(e, ast.Name) and e.id == name) for e in raised)
+    def reraises(body: list[ast.stmt], name: str) -> bool:
+        kept = not rebinds(body, name)
+        raised = [n.exc for n in own(body) if isinstance(n, ast.Raise)]
+        return any(e is None or (kept and isinstance(e, ast.Name) and e.id == name) for e in raised)
 
-    integrity = ("IntegrityError",)
-    classifiers: dict[str, set[str]] = {}
+    kinds = {where: integrity_names(tree) for where, tree in trees.items()}
+    classifiers: dict[tuple[str, str], set[str]] = {}
     bad, followed = [], set()
     for where, tree in trees.items():
         for function in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
-            for arg in (a for a in function.args.args if caught(a.annotation, integrity)):
+            for arg in (a for a in function.args.args if caught(a.annotation, kinds[where])):
                 returns = ast.unparse(function.returns) if function.returns else ""
-                classifiers.setdefault(function.name, set()).add(returns)
+                if function in tree.body:  # solo una función del módulo se llama `m.f`
+                    classifiers.setdefault((dotted(where), function.name), set()).add(returns)
                 if returns not in ANSWERS and not reraises(function.body, arg.arg):
                     if f"{where}:{function.name}" not in TRANSLATES_ALL:
                         bad.append(f"{where}:{function.name}")
@@ -565,23 +652,28 @@ def catch_alls(trees: dict[str, ast.Module]) -> list[str]:
                     pairs = zip(block, block[1:], strict=False)
                     followed |= {id(t) for t, n in pairs if isinstance(n, ast.Raise)}
 
-    def delegated(raised: ast.expr | None, name: str | None) -> bool:
-        if not (
-            isinstance(raised, ast.Call)
-            and any(isinstance(a, ast.Name) and a.id == name for a in raised.args)
-        ):
-            return False
-        return bool(classifiers.get(ast.unparse(raised.func).split(".")[-1], set()) - set(ANSWERS))
-
     for where, tree in trees.items():
-        for node in (n for n in ast.walk(tree) if isinstance(n, ast.Try)):
-            for handler in (h for h in node.handlers if caught(h.type, integrity)):
-                raised = [
-                    n.exc for s in handler.body for n in ast.walk(s) if isinstance(n, ast.Raise)
-                ]
-                if not handler.name or not (
-                    reraises(handler.body, handler.name) or id(node) in followed
-                    or any(delegated(r, handler.name) for r in raised)
+        names = imported(tree)
+
+        def delegated(
+            raised: ast.expr | None, name: str, where: str = where, names: dict[str, str] = names
+        ) -> bool:
+            if not (
+                isinstance(raised, ast.Call)
+                and any(isinstance(a, ast.Name) and a.id == name for a in raised.args)
+            ):
+                return False
+            called = target(raised.func, dotted(where), names)
+            return bool(classifiers.get(called, set()) - set(ANSWERS))
+
+        tries = (n for n in ast.walk(tree) if isinstance(n, (ast.Try, ast.TryStar)))
+        for node in tries:
+            for handler in (h for h in node.handlers if caught(h.type, kinds[where])):
+                name, body = handler.name, handler.body
+                raised = [n.exc for n in own(body) if isinstance(n, ast.Raise)]
+                if not name or not (
+                    reraises(body, name) or (id(node) in followed and not ends(body))
+                    or (not rebinds(body, name) and any(delegated(r, name) for r in raised))
                 ):  # fmt: skip
                     bad.append(f"{where}:{handler.lineno}")
     return bad
@@ -625,6 +717,222 @@ def outside() -> None:  # se relanza fuera del `except`, solo con el nombre
     raise hidden(name)
 """)
     assert catch_alls({"m.py": tree}) == ["m.py:_taken", "m.py:3", "m.py:22", "m.py:27"]
+
+
+# F7-13d22 (#1428): cada forma que la guarda dejaba pasar, con lo que ahora falla (`bad`, líneas o
+# clasificadores esperados) y su gemela que relanza de verdad (`good`, debe pasar). Módulo `m.py`.
+FORMS: dict[str, tuple[str, list[str], str]] = {
+    "raise inalcanzable tras un manejador que siempre lanza": ("""
+def a():
+    try: write()
+    except IntegrityError as error:
+        raise Taken from None
+    raise hidden("x")
+def b():
+    try: write()
+    except IntegrityError as error:
+        if violated(error) == "x_uq":
+            raise Taken from None
+        else:
+            return None
+    raise hidden("x")
+""", ["m.py:4", "m.py:9"], """
+def a():
+    try: write()
+    except IntegrityError as error:
+        if violated(error) == "x_uq":
+            raise Taken from None
+    raise hidden("x")
+def b():
+    try: write()
+    except IntegrityError as error:
+        if violated(error) == "x_uq":
+            raise Taken from None
+        else:
+            log("otra")
+    raise hidden("x")
+def c():
+    try: write()
+    except IntegrityError as error:
+        if violated(error) == "x_uq":
+            log("este")
+        else:
+            raise Other from None
+    raise hidden("x")
+"""),
+    "raise en una función, lambda o clase anidada": ("""
+try: pass
+except IntegrityError as error:
+    def later():
+        raise error
+    class Box:
+        def again(self):
+            raise
+        raise error
+    run(later, Box, lambda: error)
+def _taken(error: IntegrityError) -> Exception:
+    def inner():
+        raise error
+    return Taken()
+try: pass
+except IntegrityError as error:
+    def later():
+        raise _fine(error) from None
+    run(later)
+def _fine(error: IntegrityError) -> Exception:
+    raise error
+""", ["m.py:_taken", "m.py:3", "m.py:16"], """
+try: pass
+except IntegrityError as error:
+    def later():
+        return error
+    raise
+def _taken(error: IntegrityError) -> Exception:
+    def inner():
+        return error
+    raise error
+"""),
+    "alias de IntegrityError": ("""
+from django.db import IntegrityError as IE
+Dup = IE
+Both = (ValueError, Dup)
+try: pass
+except IE as error:
+    raise Taken from None
+try: pass
+except Both as error:
+    raise Taken from None
+def _taken(error: IE) -> Exception:
+    return Taken()
+""", ["m.py:_taken", "m.py:6", "m.py:9"], """
+from django.db import IntegrityError as IE
+Dup = IE
+Both = (ValueError, Dup)
+try: pass
+except IE as error:
+    raise
+try: pass
+except Both as error:
+    raise error
+def _taken(error: IE) -> Exception:
+    raise error
+"""),
+    "except*": ("""
+try: pass
+except* IntegrityError as group:
+    raise Taken from None
+""", ["m.py:3"], """
+try: pass
+except* IntegrityError as group:
+    raise
+"""),
+    "reasignación del nombre del error": ("""
+try: pass
+except IntegrityError as error:
+    error = Taken()
+    raise error
+try: pass
+except IntegrityError as error:
+    if (error := Taken()):
+        raise _fine(error) from None
+try: pass
+except IntegrityError as error:
+    for error in others():
+        raise error
+try: pass
+except IntegrityError as error:
+    try: retry()
+    except ValueError as error:
+        raise error
+try: pass
+except IntegrityError as error:
+    from apps.errors import Taken as error
+    raise error
+def _swap(error: IntegrityError) -> Exception:
+    with taken() as error:
+        raise error
+def _fine(error: IntegrityError) -> Exception:
+    if violated(error) != "x_uq":
+        raise error
+    return Taken()
+""", ["m.py:_swap", "m.py:3", "m.py:7", "m.py:11", "m.py:15", "m.py:20"], """
+try: pass
+except IntegrityError as error:
+    other = Taken()
+    raise error
+try: pass
+except IntegrityError as error:
+    error = Taken()
+    raise  # a secas relanza el error en curso, se llame como se llame
+def _fine(error: IntegrityError) -> Exception:
+    if violated(error) != "x_uq":
+        raise error
+    return Taken()
+try: pass
+except IntegrityError as error:
+    raise _fine(error) from None
+"""),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_the_catch_all_guard_sees_each_form_it_used_to_let_through(form: str) -> None:
+    bad, expected, good = FORMS[form]
+    assert catch_alls({"m.py": ast.parse(bad)}) == expected
+    assert catch_alls({"m.py": ast.parse(good)}) == []
+
+
+def test_a_classifier_is_matched_by_its_module_and_its_name() -> None:
+    """`raise _taken(error)` cuenta solo si ese `_taken` es el del módulo, o el que importa, y
+    devuelve un error: el `_taken` de otro módulo con el mismo nombre no le sirve."""
+    real = ast.parse("""
+def _taken(error: IntegrityError) -> Exception:
+    if violated(error) != "x_uq":
+        raise error
+    return Taken()
+""")
+    asks = ast.parse("def _taken(error: IntegrityError) -> bool:\n    return True\n")
+    method = ast.parse("""
+class R:
+    def _taken(self, error: IntegrityError) -> Exception:
+        raise error
+""")
+    bad = ast.parse("""
+from apps.q import _taken as _q
+from apps import q, r
+try: pass
+except IntegrityError as error:
+    raise _taken(error) from None
+try: pass
+except IntegrityError as error:
+    raise _q(error) from None
+try: pass
+except IntegrityError as error:
+    raise q._taken(error) from None
+try: pass
+except IntegrityError as error:
+    raise self._taken(error) from None
+try: pass
+except IntegrityError as error:
+    raise r._taken(error) from None
+""")
+    good = ast.parse("""
+from apps.m import _taken
+from apps import m
+import apps.m as mm
+try: pass
+except IntegrityError as error:
+    raise _taken(error) from None
+try: pass
+except IntegrityError as error:
+    raise m._taken(error) from None
+try: pass
+except IntegrityError as error:
+    raise mm._taken(error) from None
+""")
+    trees = {"m.py": real, "q.py": asks, "r.py": method, "n/__init__.py": bad, "n/good.py": good}
+    assert catch_alls(trees) == [f"n/__init__.py:{line}" for line in (5, 8, 11, 14, 17)]
+    assert (dotted("n/__init__.py"), dotted("n/good.py")) == ("apps.n", "apps.n.good")
 
 
 def test_no_integrity_error_in_backend_apps_is_translated_whatever_its_constraint() -> None:
