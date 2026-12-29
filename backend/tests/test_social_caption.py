@@ -25,16 +25,18 @@ from tests.meta_sim import social
 from tests.meta_sim.page_graph import FakePageGraph
 from tests.test_antivirus import clamd
 from tests.test_conversation_commands import run
+from tests.test_conversations_api import BASE
 from tests.test_conversations_dispatch import backdate, queue_in_b, state
 from tests.test_media_upload_api import form, reads, upload
 from tests.test_memberships import ctx
 from tests.test_outbound_media import blobs, deliver, prepare, queue, window
 from tests.test_pipelines_tables import as_migrator
+from tests.test_self_context import real_stack
 from tests.test_social_outbound import graph, talk
 from tests.test_social_reply_limits import agent
 from tests.test_whatsapp_outbound import redis, world, writer
 
-__all__ = ["agent", "blobs", "clamd", "graph", "reads", "redis", "world", "writer"]
+__all__ = ["agent", "blobs", "clamd", "graph", "reads", "real_stack", "redis", "world", "writer"]
 pytestmark = pytest.mark.usefixtures("tenant_db", "clamd", "blobs")
 SOCIAL = ("INSTAGRAM", "MESSENGER")
 SAID = "Te paso la cotización 🐶"
@@ -226,6 +228,23 @@ def test_two_settles_at_once_release_the_caption_once(
     assert state(world, caption).held_for_id is None and queued_events(migrator, caption) == 1
 
 
+def test_a_caption_the_sweeper_already_failed_is_never_released_by_a_late_acceptance(
+    world: SimpleNamespace, graph: FakePageGraph, migrator: Any, monkeypatch: pytest.MonkeyPatch,
+    settings: Any,
+) -> None:  # fmt: skip
+    attached, caption = pair(world)
+    with tenant_scope(ctx(world.a)) as tenant:
+        assert commands.claim_outbound(tenant, message_id=attached.pk) is not None
+    backdate(migrator, caption, settings.INBOX_GIVE_UP_AFTER_MINUTES + 1)
+    sweep(monkeypatch)  # el plazo cierra el pie mientras el adjunto sigue en vuelo
+    with tenant_scope(ctx(world.a)) as tenant:
+        ok = SendResult(True, external_id="m_SIMOUT000001")
+        assert commands.settle_outbound(tenant, message_id=attached.pk, result=ok) is not None
+    closed = state(world, caption)
+    assert (closed.delivery_status, closed.held_for_id) == ("FAILED", attached.pk)
+    assert queued_events(migrator, caption) == 0
+
+
 def test_a_held_caption_is_never_claimed_or_swept_even_past_its_wait(
     world: SimpleNamespace, graph: FakePageGraph, migrator: Any, monkeypatch: pytest.MonkeyPatch,
     settings: Any,
@@ -338,7 +357,7 @@ def test_a_replay_is_the_same_two_messages_and_another_caption_is_a_conflict(
         refused = upload(agent, convo, other)
         assert (refused.status_code, refused.json()["code"]) == (409, "CLIENT_MESSAGE_ID_TAKEN")
     assert migrator.execute("SELECT count(*) FROM messages").fetchone() == (2,)
-    channel = agent.get(f"/api/v1/conversations/{convo}/").json()["channel"]
+    channel = agent.get(f"{BASE}{convo}/").json()["channel"]
     assert (channel["accepts_media"], channel["accepts_caption"]) == (True, True)
 
 
@@ -355,7 +374,7 @@ def test_the_command_refuses_a_replay_with_another_caption_or_a_taken_caption_id
     run(world, commands.record_outbound, conversation_id=convo.pk, body=SAID,
         client_message_id=planted, purpose="CUSTOMER_REPLY")  # fmt: skip
     with pytest.raises(ClientMessageConflict):  # su id ya es de otro texto: nada se crea
-        queue(world, convo, media=made, caption=SAID, client_message_id=taken)
+        queue(world, convo, media=prepare(world), caption=SAID, client_message_id=taken)
     assert migrator.execute("SELECT count(*) FROM messages").fetchone() == (3,)
 
 
