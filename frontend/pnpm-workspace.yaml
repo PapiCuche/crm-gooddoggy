@@ -26,3 +26,8 @@ overrides:
   # vía orval > ajv 8.20.0, que pide ^3.0.1. GHSA-w74x-v6f9-j3xg y GHSA-wjr9-j795-jxcr
   # (moderados) y dos bajos.
   fast-uri@3: 3.1.9
+  # vía eslint 10.15.0, que pide ^7.0.6. 7.1.1 corrige GHSA-ghv9-86vm-4v8m (crítico),
+  # GHSA-m6qr-m48x-3xhh y GHSA-w3gc-668g-rf8f (altos) (SEC-DEV-09, #1437).
+  cross-spawn@7: 7.1.1
+  # vía jsdom 30.1.1, que pide ^8.0.1. 8.1.1 corrige GHSA-wp8c-jm64-5g84 (alto) (SEC-DEV-09).
+  parse5@8: 8.1.1

@@ -191,6 +191,22 @@ El mantenedor autorizó leer XLSX en la importación de stock con `openpyxl` en 
 - **sqlparse 0.6.0 → 0.6.1**, solo en `backend/uv.lock` (`uv lock --upgrade-package sqlparse`). Corrige CVE-2026-112307 (GHSA-xmww-55xg-h3vc): `OutputPHPFilter` no escapa `$` dentro de una cadena PHP de comillas dobles. 0.6.1 (2026-11-01) es la primera versión corregida y hoy la única. sqlparse es dependencia de producción a través de Django, que la usa para partir y formatear SQL; el backend no la importa ni usa la salida PHP.
 - Ninguna versión necesita excepción de `minimumReleaseAge`.
 
+### 4.7 Revalidación de las herramientas de desarrollo del frontend (SEC-DEV-09, 2026-12-29, #1437)
+
+Durante SEC-DEV-08, `pnpm audit` sin `--prod` volvió a listar 2 avisos críticos y 3 altos, todos en herramientas de desarrollo y de CI, publicados entre el 2026-11-19 y el 2026-12-16; `pnpm audit --prod --audit-level=high` seguía limpio. Se aplica el mismo criterio que en §4.5: la versión parcheada más baja de cada paquete, sin subir de versión mayor. Sustituye a la versión de vite de §4.5:
+
+| Paquete | Antes | Después | Cómo | Avisos que cierra |
+|---|---|---|---|---|
+| vite | 8.3.3 | **8.3.7** (2026-11-09) | directa | GHSA-p4f5-76q4-ffq7 (crítico; el servidor de desarrollo expuesto en red permite ejecutar código; afecta a >=8.3.0 <8.3.7). Aquí vite solo corre dentro de vitest, sin servidor de desarrollo |
+| cross-spawn (eslint) | 7.0.6 | **7.1.1** (2026-11-28) | override nuevo | GHSA-ghv9-86vm-4v8m (crítico) y GHSA-m6qr-m48x-3xhh (alto), corregidos en 7.1.0, y GHSA-w3gc-668g-rf8f (alto), que solo corrige 7.1.1. Los tres son inyecciones en Windows. eslint 10.15.0 pide `^7.0.6` |
+| parse5 (jsdom) | 8.0.1 | **8.1.1** (2026-11-07) | override nuevo | GHSA-wp8c-jm64-5g84 (alto; denegación de servicio con pares sustitutos mal formados; afecta a >=7.0.0 <8.1.1). jsdom 30.1.1 pide `^8.0.1` |
+
+- Los dos overrides están en `frontend/pnpm-workspace.yaml`, con su comentario, como los de §4.5: ningún padre exige aún la versión corregida, y el override evita que una resolución futura vuelva a una versión afectada. Se retiran cuando el padre la pida.
+- **Arrastres de vite 8.3.7:** pide `rolldown ~1.2.18` y `postcss ^8.5.32`. El lockfile fija las más bajas de esos rangos, rolldown 1.2.18 (con `@oxc-project/types` 0.156.0) y postcss 8.5.32 (con nanoid 3.3.20), solo para vite; las postcss 8.5.23 y 8.5.28 de Next y Tailwind no cambian. rolldown 1.2.19 añadiría un binario `wasm32-wasi` con dependencias beta de `@emnapi`, que no se necesitan. parse5 8.1.1 pide `entities ^9.0.0`: entities 8.1.0 sale del lockfile y entra 9.0.0, solo por parse5.
+- **Por qué no las últimas** (vite 8.3.8, cross-spawn 7.1.2 y 8.0.0): no hacen falta para cerrar los avisos, y cross-spawn 8 es una versión mayor. Se elige el cambio mínimo, como en §4.2 y §4.5.
+- **Quedan avisos por debajo de alto:** GHSA-rfgr-cjwv-66j6 (moderado) en semver 7.8.5 y 6.3.1, que llega también a producción (`next > sharp` y `next > styled-jsx > @babel/core`), y GHSA-3924-r96c-gp9w (bajo) en minimatch 11.0.8, vía typescript-eslint. Ninguno hace fallar `--audit-level=high`; quedan fuera del alcance de este work item, que excluye las dependencias de producción.
+- No se añade ninguna excepción de auditoría. Ninguna versión nueva necesita excepción de `minimumReleaseAge`.
+
 ### 5. Gestores de paquetes y herramientas
 
 - **pnpm 12.10.0** (SEC-DEV-08, §4.6; antes 12.8.1 desde F1-09 y 12.6.0). Se fija con `"packageManager": "pnpm@12.10.0"` en `frontend/package.json`, en `packageManagerDependencies` de `frontend/pnpm-lock.yaml` y en `frontend/Dockerfile`; en CI, `pnpm/action-setup` lee ese campo. En local, se instala con el método oficial vigente (standalone o `npm`). **No se depende de Corepack:** la documentación oficial de pnpm ya no lo presenta como método de instalación.
