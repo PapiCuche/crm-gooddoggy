@@ -32,9 +32,9 @@ despacha por `object` (`page`, `instagram`). Cada evento de `entry[].messaging[]
 un ítem con `entry.id` como id de enrutado y una clave **por cuenta** (F7b-04d; ADR-040,
 que enmienda ADR-035 §4): `fb:msg:<page>:<mid>`, `ig:msg:<igid>:<mid>`, `ig:read:<igid>:<mid>`, un
 borrado `…:del:<cuenta>:<mid>`, `fb:read:<page>:<psid>:<watermark>`, `fb:delivery:…` y lo demás
-`…:other:<cuenta>:<resumen>`. Dos cuentas conectadas que se escriben reciben el mismo `mid` (eco en
-una, entrante en la otra) y cada una guarda el suyo. Las URL de las historias se quitan **antes** de
-guardar: Meta prohíbe guardar esa media.
+`…:other:<cuenta>:<resumen>` (`k1:<HMAC>`, F7b-04e). Dos cuentas conectadas que se escriben
+reciben el mismo `mid` (eco en una, entrante en la otra) y cada una guarda el suyo. Las URL de las
+historias se quitan **antes** de guardar: Meta prohíbe guardar esa media.
 
 La coexistencia con la app WhatsApp Business (F7-13f, ADR-032 §3): un ítem por eco
 (`wa:echo:<id>`), por trozo de historial (`wa:history:<número>:<fase>:<orden>:<resumen>`, o
@@ -52,9 +52,10 @@ teléfono conocidos (ADR-032 §10). La `0088` evita que un contacto ya guardado 
 (`wa:msg:<resumen>`, `wa:status:<resumen>:<estado>`, `wa:echo:<resumen>`): en la forma de Meta es
 base64 de un registro con el teléfono del cliente. La `0097` evita que un evento ya guardado con
 la clave anterior (el `wamid` en claro) se guarde otra vez con la nueva. El resumen de un `other`
-de Instagram o Messenger también es un HMAC con clave del servidor, y su `payload_hash` el `sha256`
-de la clave (F7b-04e, `0106` y `0107`): un PSID o un IGSID conocidos ya no se comprueban con un
-`sha256` del evento.
+de Instagram o Messenger también es un HMAC con clave del servidor, con la marca `k1:` que la forma
+anterior (32 hexadecimales tras la cuenta) nunca tiene, y su `payload_hash` el `sha256` de la clave
+(F7b-04e, `0106` y `0107`): un PSID o un IGSID conocidos ya no se comprueban con un `sha256` del
+evento, y la `0107` nunca confunde una clave nueva con una anterior.
 """
 
 import hashlib
@@ -94,6 +95,7 @@ ID_MAX, TEXT_MAX, KEY_PART_MAX = 200, 8192, 300
 # agua de Messenger (milisegundos) se acota a 15 dígitos: con la cuenta y el PSID, 12 + 30 + 1 + 100
 # + 1 + 15 = 159. Sin tope, un entero enorme rompería el CHECK de la clave y con él todo el lote.
 WATERMARK_MAX = 10**15
+KEYED = "k1:"  # F7b-04e: la marca del resumen con clave de un `other` social (la `0107` la respeta)
 PROFILE_NAME_MAX = 200  # el nombre de perfil que viaja en el ítem; `inbound` lo recorta a 100
 COEXISTENCE = ("smb_message_echoes", "history", "smb_app_state_sync")  # F7-13f, ADR-032 §3
 ACCOUNT_EVENTS = ("PARTNER_ADDED", "PARTNER_REMOVED", "ACCOUNT_OFFBOARDED", "ACCOUNT_RECONNECTED")
@@ -425,7 +427,7 @@ def _social(social: tuple[str, str], account: str, event: Any, field: str) -> It
         key, kind = f"fb:{which}:{here}:{ids[0]}:{mark}", "status"
     else:  # reacción, edición, postback…: se guarda y se ignora con su motivo
         keyed = sealed.digest("ingress.social_other", json.dumps(event, sort_keys=True).encode())
-        key, kind = f"{prefix}:other:{here}:{keyed}", "other"  # F7b-04e: con clave del servidor
+        key, kind = f"{prefix}:other:{here}:{KEYED}{keyed}", "other"  # F7b-04e: con clave
     return Item(kind, key, None, None, payload, platform, account)
 
 

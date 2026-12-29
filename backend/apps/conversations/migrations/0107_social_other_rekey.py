@@ -15,8 +15,12 @@ tiene filas sin confirmar y frena a quien escribe mientras dura; como mucho 5 s 
 (`lock_timeout`) y 15 s por sentencia (`statement_timeout`), o la migración falla sin cambiar nada y
 se repite. Filas esperadas, antes de desplegar: `SELECT count(*) FROM webhook_ingress WHERE
 platform IN ('MESSENGER', 'INSTAGRAM') AND kind = 'other'`. Idempotente: una clave ya reescrita no
-tiene la forma anterior y su hash ya es el de la clave. Hacia atrás no hace nada: el resumen
-anterior no se puede rehacer, y la imagen anterior no lo necesita para funcionar.
+tiene la forma anterior y su hash ya es el de la clave. Repetirla en cualquier orden (`migrate
+conversations 0106` y luego `migrate`, o con la imagen nueva sirviendo) no toca una clave nueva: la
+imagen nueva pone `k1:` delante del HMAC, y la forma anterior son 32 hexadecimales justo detrás de
+la cuenta. Repetirla después de la ventana del despliegue quita también el resumen sin clave de lo
+que la imagen anterior guardó tras el bloqueo. Hacia atrás no hace nada: el resumen anterior no se
+puede rehacer, y la imagen anterior no lo necesita para funcionar.
 """
 
 from django.db import migrations

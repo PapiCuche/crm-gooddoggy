@@ -106,7 +106,7 @@ def test_no_key_hash_or_listing_lets_a_known_customer_id_be_checked_by_app_or_mi
         keyed = sealed.digest(
             "ingress.social_other", json.dumps(item.payload, sort_keys=True).encode()
         )
-        assert item.key == f"{PREFIX[net]}:other:{net.account}:{keyed}" and len(keyed) == 32
+        assert item.key == f"{PREFIX[net]}:other:{net.account}:k1:{keyed}" and len(keyed) == 32
 
 
 @NETS
@@ -235,6 +235,13 @@ def test_the_rewrite_rekeys_only_old_social_other_rows_is_idempotent_and_the_old
         else:
             assert id_ not in changed, was  # WhatsApp y las demás clases: iguales
     assert len(changed) == len(old) + 1
+    fresh = other(INSTAGRAM, target="m_SIMOUT000003")  # la imagen nueva, ya con la marca `k1:`
+    assert ingress.store([fresh]) == 1
+    after = table(migrator)
+    with as_migrator():  # la `0107` otra vez fuera de orden: no toca una clave nueva
+        call_command("migrate", "conversations", "0106", verbosity=0)
+        call_command("migrate", verbosity=0)
+    assert table(migrator) == after and fresh.key in rows(migrator)
     with psycopg.connect(migrator_conninfo()) as db, db.cursor() as cursor:
         for statement in REKEY:
             cursor.execute(statement)
