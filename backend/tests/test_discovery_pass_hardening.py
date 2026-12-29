@@ -6,7 +6,7 @@ con `crm_app`; sin Meta."""
 
 import datetime as dt
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
@@ -311,6 +311,76 @@ def test_a_health_pass_cut_by_one_organization_resumes_at_the_first_account_of_t
     assert tasks.health_due(later, 10) == [(world.b, y1)]  # y en cada pasada, aunque A siga
     assert tasks.health_due(later, 10) == [(world.b, y1)]
     assert [c[2]["aborted"] for c in log.calls if c[0] == "error"] == [True] * 3
+
+
+# --- El corte, sin base: páginas falsas, el scope y el cursor de verdad ---------------------------
+
+
+def orgs(*ns: int) -> list[tuple[UUID]]:
+    return [(UUID(int=n),) for n in ns]
+
+
+@pytest.fixture
+def offline(monkeypatch: pytest.MonkeyPatch, log: Log) -> Callable[..., list[list[UUID]]]:
+    """Pasadas de `_each` sobre `messages_*_open` falsas (organizaciones 1..total, en orden de id)
+    y una lectura que corta la conexión en las organizaciones de `cuts`. Devuelve qué organizaciones
+    probó cada pasada."""
+    monkeypatch.setattr(discovery, "tenant_scope", lambda ctx: nullcontext(ctx))
+    monkeypatch.setattr(discovery, "connection", SimpleNamespace(cursor=lambda: nullcontext(None)))
+
+    def passes(total: int, cuts: set[int], n: int) -> list[list[UUID]]:
+        def page(function: str, after: UUID | None) -> list[Any]:
+            rows = [r for r in orgs(*range(1, total + 1)) if after is None or r[0] > after]
+            return rows[: discovery.PAGE]
+
+        monkeypatch.setattr(discovery, "_page", page)
+        tried: list[list[UUID]] = []
+        for _ in range(n):
+            tried.append([])
+
+            def read(organization_id: UUID, cursor: Any) -> list[Any]:
+                tried[-1].append(organization_id)
+                if organization_id.int in cuts:
+                    raise InterfaceError("cortada")
+                return []
+
+            discovery._each("f", discovery.candidates("f"), read)
+        return tried
+
+    return passes
+
+
+def test_a_cut_at_the_wrap_boundary_resumes_with_the_rest_and_leaves_it_last(
+    offline: Callable[..., list[list[UUID]]],
+) -> None:
+    """La pasada retoma tras la 2 y da la vuelta: [3, 1, 2]. La 3 corta la primera: el cursor queda
+    en ella, y la pasada siguiente lee 1 y 2 y la deja a ella para el final."""
+    discovery._NEXT["f"] = UUID(int=2)
+    tried = offline(3, {3}, 1)
+    assert tried == [[UUID(int=3)]] and discovery._NEXT["f"] == UUID(int=3)
+    again = offline(3, {3}, 1)
+    assert again == [[UUID(int=1), UUID(int=2), UUID(int=3)]]
+
+
+def test_a_single_organization_that_always_cuts_keeps_the_cursor_and_starves_nobody(
+    offline: Callable[..., list[list[UUID]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Con una sola organización no hay a quién dar el turno: el corte no mueve el cursor y cada
+    pasada la vuelve a probar. Con otras detrás y una por página (dos por pasada), la que corta
+    para su pasada y la siguiente sigue con las demás: todas tienen turno."""
+    assert offline(1, {1}, 3) == [[UUID(int=1)]] * 3 and discovery._NEXT["f"] is None
+    discovery._NEXT.clear()
+    monkeypatch.setattr(discovery, "PAGE", 1)
+    monkeypatch.setattr(discovery, "PAGES", 2)
+    tried = [[n.int for n in one] for one in offline(3, {1}, 6)]
+    assert tried == [
+        [1],
+        [2, 3],
+        [1],
+        [2, 3],
+        [1],
+        [2, 3],
+    ]  # la que corta vuelve; las demás, también
 
 
 def cause(code: str | None) -> BaseException | None:
