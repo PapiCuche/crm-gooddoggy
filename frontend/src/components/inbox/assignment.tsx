@@ -112,7 +112,8 @@ export function AssignmentActions({ detail }: { detail: ConversationDetail }) {
   const acts = can && !closed;
   return (
     <div
-      className="relative flex flex-col gap-1 lg:gap-2"
+      // Va tras el número de la cabecera; sus acciones se abren bajo la cabecera (sobre los mensajes).
+      className="flex flex-col gap-1"
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !open) return;
         setOpen(false);
@@ -120,14 +121,18 @@ export function AssignmentActions({ detail }: { detail: ConversationDetail }) {
       }}
     >
       <div className="flex items-center justify-between gap-2 max-sm:group-data-composing:hidden">
-        <p ref={line} tabIndex={-1} className="text-sm font-medium focus-visible:outline-none">
+        <p
+          ref={line}
+          tabIndex={-1}
+          className="text-sm font-medium focus-visible:outline-none lg:text-xs"
+        >
           <Assignee who={detail} />
         </p>
         {acts ? (
           <Button
             ref={toggle}
             variant="ghost"
-            className="border-border h-11 border lg:hidden"
+            className="border-border h-11 border lg:h-9 lg:px-2 lg:text-xs"
             aria-expanded={open}
             aria-controls={panel}
             onClick={() => setOpen(!open)}
@@ -153,10 +158,11 @@ export function AssignmentActions({ detail }: { detail: ConversationDetail }) {
           id={panel}
           className={cn(
             "flex flex-wrap items-end gap-2 max-sm:group-data-composing:hidden",
-            // En 390 px las acciones se abren sobre los mensajes, sin empujar el diseño.
+            // Las acciones se abren sobre los mensajes, sin empujar el diseño (UX-INBOX-07: también
+            // en escritorio, para que la cabecera quede en dos líneas).
             open
-              ? "max-lg:bg-surface max-lg:absolute max-lg:inset-x-0 max-lg:top-full max-lg:z-10 max-lg:max-h-56 max-lg:overflow-y-auto max-lg:rounded-lg max-lg:border max-lg:p-3 max-lg:shadow-md"
-              : "max-lg:hidden",
+              ? "bg-surface border-border absolute inset-x-2 top-full z-10 max-h-56 overflow-y-auto rounded-lg border p-3 shadow-md lg:inset-x-4"
+              : "hidden",
           )}
         >
           {holder === null ? (

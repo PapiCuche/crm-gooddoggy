@@ -98,7 +98,11 @@ export function CustomerPanel({
   }
 
   return (
-    <div id="customer-panel" className="flex min-w-0 flex-col gap-4">
+    // En escritorio ocupa el alto del chat y se desplaza solo: la página no se desplaza (UX-INBOX-07).
+    <div
+      id="customer-panel"
+      className="flex min-w-0 flex-col gap-4 lg:-m-1 lg:h-[calc(100%+0.5rem)] lg:min-h-0 lg:overflow-y-auto lg:p-1"
+    >
       <Button
         variant="ghost"
         className="border-border min-h-11 self-start border sm:min-h-9"
