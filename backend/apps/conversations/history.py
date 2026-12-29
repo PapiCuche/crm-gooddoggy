@@ -11,6 +11,10 @@ F7-13j2: la última palabra de baja o de alta del cliente en cada hilo (D-COEX-0
 `consents.history_keyword`); un contacto que la tienda borró no se vuelve a crear; cada pasada
 dura `BUDGET` más un hilo (la cola propia: `ingress.process(history=True)`) y la siguiente sigue
 donde quedó, sin repasar los hilos ya escritos.
+
+F7-13j5: los hilos que se saltan a propósito salen de la pasada sin bloqueos (`_sort_out`); las
+cifras del trozo son las de todas sus pasadas, leídas de la base (`_tally`); y un `from` que no se
+normaliza es del negocio si sus dígitos son el número de la cuenta (`_said`).
 """
 
 import json
@@ -54,6 +58,7 @@ LAST_ATTEMPT = 8  # el intento con el que la ingesta lo da por `DEAD` (0009): es
 WAIT_ATTEMPTS = 3  # 30 s, 2 min y 10 min esperando al trozo anterior; después, se importa igual
 BUDGET = 20.0  # segundos por pasada de un trozo, muy por debajo de su reclamo (`LEASE_SECONDS`)
 PREFILTER = 10_000  # ids por consulta al buscar lo ya escrito
+SEPARATORS = str.maketrans("", "", "+ -().")  # cómo muestra Meta un número (`display_phone_number`)
 _now = time.monotonic  # separado para que una prueba mueva el reloj
 LABELS = {kind: f"{label} del historial, no disponible" for kind, label in (  # D-COEX-10
     ("image", "Imagen"), ("audio", "Audio"), ("video", "Video"), ("sticker", "Sticker"),
@@ -74,9 +79,8 @@ def _account(ctx: TenantContext, account_id: UUID) -> ChannelAccount | None:
 
 def _imported(ctx: TenantContext, account_id: UUID) -> int:
     """Los contactos que ya creó la importación de esta cuenta, contados en `contacts` (F7-13d5):
-    los `IMPORT` (también borrados) con una conversación en ella. Un trozo retomado solo guarda en
-    `history_chunks.contacts` su última pasada. Cuenta de más (un `IMPORT` de otra vía que luego
-    habló por esta cuenta), nunca de menos: el tope no se supera."""
+    los `IMPORT` (también borrados) con una conversación en ella. Cuenta de más (un `IMPORT` de
+    otra vía que luego habló por esta cuenta), nunca de menos: el tope no se supera."""
     talked = Conversation.objects.filter(channel_account_id=account_id, contact_id=OuterRef("pk"))
     made = Contact.objects.using(require_scope(ctx)).filter(Exists(talked))
     return made.filter(source=Contact.Source.IMPORT).count()
@@ -95,7 +99,7 @@ def receive(
         return _declined(ctx, account_id, chunk)
     meta, counts = chunk["metadata"], Counter[str]()
     phase, order, progress = meta["phase"], meta["chunk_order"], meta["progress"]
-    threads = _threads(chunk["threads"][:THREADS_MAX], counts)
+    parsed = _threads(chunk["threads"][:THREADS_MAX], counts, _business(ctx, account_id))
     big = len(chunk["threads"]) > THREADS_MAX or counts["messages"] > MESSAGES_MAX
     if big or len(json.dumps(chunk)) > BYTES_MAX:
         logger.error("meta.webhook.history_too_large", channel_account_id=str(account_id))
@@ -113,7 +117,8 @@ def receive(
         if order > 1 and attempts <= WAIT_ATTEMPTS and not previous.exists():
             return "FAILED", "CHUNK_WAIT"
         room = CONTACTS_MAX - _imported(ctx, account_id)
-        threads, words = _pending(ctx, account_id, threads), keywords.table(ctx)
+        threads = _sort_out(ctx, _pending(ctx, account_id, parsed), room, counts)
+        words = keywords.table(ctx)
     # Un hilo por transacción (un fallo a medias se reintenta: lo ya escrito no se repite). Los
     # teléfonos en orden: dos trozos nunca toman en orden inverso los bloqueos de sus teléfonos.
     for phone in sorted(threads):
@@ -135,7 +140,7 @@ def receive(
     with tenant_scope(ctx):
         if (account := _account(ctx, account_id)) is None:
             return "IGNORED", "NOT_AUTHORIZED"
-        _finish(ctx, account, phase, order, progress, counts)
+        _finish(ctx, account, phase, order, progress, counts, _tally(ctx, account_id, parsed))
     return "PROCESSED", None
 
 
@@ -164,7 +169,47 @@ def _pending(
     return {p: said for p, said in threads.items() if any(s.external not in known for s in said)}
 
 
-def _threads(raw: list[Any], counts: Counter[str]) -> dict[str, list[commands.Said]]:
+def _sort_out(
+    ctx: TenantContext, threads: dict[str, list[commands.Said]], room: int, counts: Counter[str]
+) -> dict[str, list[commands.Said]]:
+    """F7-13j5: los hilos que se saltan a propósito salen de la pasada con una sola lectura y sin
+    los bloqueos de sus teléfonos: el de un contacto que la tienda borró (`deleted`) y, sin sitio
+    en el tope, el de uno nuevo (`contact_cap`). Así nunca gastan `BUDGET` y no cuentan como
+    avance: una pasada sin hilos escritos sigue siendo `CHUNK_STALLED`. `_thread` repite las dos
+    reglas bajo el bloqueo; un contacto que cambie entretanto (lo crea un entrante en vivo) puede
+    quedarse sin el historial de este trozo, como antes según cuándo llegara."""
+    forms = {form: phone for phone in threads for form in inbound.variants(phone)}
+    people = Contact.objects.using(require_scope(ctx)).filter(primary_phone_e164__in=list(forms))
+    live, gone = set[str](), set[str]()
+    for form, deleted in people.values_list("primary_phone_e164", "deleted_at"):
+        (live if deleted is None else gone).add(forms[form])
+    kept = {}
+    for phone, said in threads.items():
+        if phone not in live and (phone in gone or room <= 0):
+            counts["deleted" if phone in gone else "contact_cap"] += 1
+        else:
+            kept[phone] = said
+    return kept
+
+
+def _business(ctx: TenantContext, account_id: UUID) -> str | None:
+    """El número de la cuenta, el que dio Meta al conectarla (`display_identifier`), o `None` si
+    no se conoce o no es un número."""
+    with tenant_scope(ctx):
+        found = ChannelAccount.objects.filter(pk=account_id).values_list("display_identifier")
+        return _number(next(iter(found.first() or ()), None))
+
+
+def _number(raw: Any) -> str | None:
+    """Un número escrito con `+`, espacios, guiones, puntos o paréntesis, en E.164; o `None`."""
+    if not isinstance(raw, str) or not raw.isascii():
+        return None
+    return inbound.normalize_phone(raw.translate(SEPARATORS))
+
+
+def _threads(
+    raw: list[Any], counts: Counter[str], business: str | None
+) -> dict[str, list[commands.Said]]:
     """Los mensajes válidos de cada teléfono (dos hilos del mismo, juntos). Un mensaje sin id,
     hora o tipo que valgan se descarta solo (`skipped`)."""
     found: dict[str, list[commands.Said]] = defaultdict(list)
@@ -178,14 +223,18 @@ def _threads(raw: list[Any], counts: Counter[str]) -> dict[str, list[commands.Sa
             counts["no_phone"] += 1
             continue
         for message in said:
-            if isinstance(message, dict) and (one := _said(phone, message)) is not None:
+            if isinstance(message, dict) and (one := _said(phone, message, business)) is not None:
                 found[phone].append(one)
             else:
                 counts["skipped"] += 1
     return found
 
 
-def _said(phone: str, message: dict[str, Any]) -> commands.Said | None:
+def _said(phone: str, message: dict[str, Any], business: str | None) -> commands.Said | None:
+    """ADR-032 §8: del cliente si trae su BSUID o su teléfono (primero: nada lo cambia, tampoco el
+    número de la cuenta); del negocio si su `from` es otro número válido, como antes (D-1455-1),
+    o, cuando se conoce el de la cuenta, si sus dígitos son ese número aunque no se normalice. Lo
+    demás (sin `from`, o uno que no es un número) sigue siendo del cliente."""
     at, external = inbound.instant(message.get("timestamp")), message.get("id")
     kind = message.get("type")
     if at is None or not isinstance(kind, str) or not isinstance(external, str):
@@ -196,8 +245,9 @@ def _said(phone: str, message: dict[str, Any]) -> commands.Said | None:
         or not external.isprintable()
     ):
         return None
-    sender = inbound.normalize_phone(message.get("from"))  # del negocio: solo un `from` que no
-    mine = "from_user_id" in message or sender in (None, phone)  # es el cliente (ADR-032 §8)
+    sender, strict = _number(message.get("from")), inbound.normalize_phone(message.get("from"))
+    customer = "from_user_id" in message or sender == phone
+    mine = customer or not (strict is not None or (business is not None and sender == business))
     text = message.get("text")
     raw = text.get("body") if kind == "text" and isinstance(text, dict) else None
     body = inbound.clean_text(raw) if isinstance(raw, str) else ""
@@ -232,10 +282,8 @@ def _thread(
             ctx, display_name=phone, primary_phone_e164=phone, source=Contact.Source.IMPORT
         )
         made = 1
-    counts["messages_new"] += commands.record_history(
-        ctx, contact_id=contact.pk, channel_account_id=account_id, said=said
-    )
-    counts["threads"], counts["contacts"] = counts["threads"] + 1, counts["contacts"] + made
+    commands.record_history(ctx, contact_id=contact.pk, channel_account_id=account_id, said=said)
+    counts["threads"] += 1  # el avance de esta pasada; las cifras del trozo, `_tally`
     _consent(ctx, account_id, contact.pk, words)
     return made
 
@@ -299,13 +347,37 @@ def _when(past: Any, pk: str) -> Any:
     return past.filter(pk=pk).values_list("provider_timestamp", flat=True).first()
 
 
+def _tally(
+    ctx: TenantContext, account_id: UUID, threads: dict[str, list[commands.Said]]
+) -> dict[str, int]:
+    """F7-13j5: las cifras de todo el trozo, leídas de la base al terminarlo (lo de todas sus
+    pasadas y reintentos): sus mensajes importados en esta cuenta (no lo llegado en vivo), sus
+    conversaciones del historial y los contactos `IMPORT` cuya conversación aquí empieza con un
+    mensaje de este trozo. Cuenta de más un `IMPORT` que ya existía (de otra vía, o creado por el
+    historial de otra cuenta), como el tope; o un mensaje que otro trozo con los mismos ids ya
+    importó. Nunca de menos."""
+    alias, ids = require_scope(ctx), [HIST + s.external for f in threads.values() for s in f]
+    mine = Message.objects.using(alias).filter(channel_account_id=account_id, origin="HISTORY")
+    found: dict[str, UUID] = {}
+    for at in range(0, len(ids), PREFILTER):
+        part = mine.filter(external_message_id__in=ids[at : at + PREFILTER])
+        found.update(part.values_list("external_message_id", "conversation_id"))
+    convos = Conversation.objects.using(alias).filter(pk__in=set(found.values()))
+    made = convos.filter(contact__source=Contact.Source.IMPORT).values_list("pk", flat=True)
+    first = mine.filter(conversation_id__in=list(made)).order_by(
+        "conversation_id", "created_at", "id").distinct("conversation_id")  # fmt: skip
+    started = first.values_list("external_message_id", flat=True)
+    return {"threads": len(set(found.values())), "messages": len(found),
+            "contacts": sum(k in found for k in started)}  # fmt: skip
+
+
 def _finish(
     ctx: TenantContext, account: ChannelAccount, phase: int, order: int, progress: int,
-    counts: Counter[str],
+    counts: Counter[str], tally: dict[str, int],
 ) -> None:  # fmt: skip
-    """El trozo queda anotado (una vez), el progreso solo sube y el estado solo avanza."""
-    figures = {k: counts[k] for k in ("threads", "contacts", "skipped")}
-    figures["messages"] = counts["messages_new"]
+    """El trozo queda anotado (una vez), el progreso solo sube y el estado solo avanza. Las cifras
+    son las de todo el trozo (`_tally`, F7-13j5)."""
+    figures = tally | {"skipped": counts["skipped"]}
     HistoryChunk.objects.bulk_create(
         [HistoryChunk(organization_id=ctx.organization_id, channel_account_id=account.pk,
                       phase=phase, chunk_order=order, progress=progress, **figures)],
