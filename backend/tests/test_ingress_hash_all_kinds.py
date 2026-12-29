@@ -146,7 +146,8 @@ def test_the_previous_image_writes_get_the_key_hash_too(migrator: DB) -> None:
 def test_the_rewrite_waits_for_an_open_writer_and_leaves_social_rows(migrator: DB) -> None:
     """Hacia atrás vuelven los cuerpos de la `0092` (mismo OID y permisos); lo guardado con ellos
     y una fila sin confirmar mientras corre la `0095` pasan al hash de su clave; un `other` de
-    Messenger no cambia; repetirla no cambia nada y fija los dos plazos."""
+    Messenger solo cambia con la `0107` (F7b-04e); repetirla no cambia nada y fija los dos
+    plazos."""
     now = migrator.execute(PROCS, [FUNCTIONS]).fetchall()
     with as_migrator():
         call_command("migrate", "conversations", "0093", verbosity=0)
@@ -191,7 +192,7 @@ def test_the_rewrite_waits_for_an_open_writer_and_leaves_social_rows(migrator: D
         late.result()
     found = hashes(migrator)
     assert done.is_set() and "wa:status:late:read" in found and keyless(migrator) == []
-    assert found["fb:other:1"][1] == found["fb:other:1"][2] and len(found) == 5
+    assert found["fb:other:1"][1] == sha("meta:fb:other:1") and len(found) == 5  # 0107 (F7b-04e)
     with psycopg.connect(migrator_conninfo()) as db, db.cursor() as cursor:
         for statement in REHASH:
             cursor.execute(statement)

@@ -51,7 +51,10 @@ teléfono conocidos (ADR-032 §10). La `0088` evita que un contacto ya guardado 
 `wamid` de la clave de un mensaje, un estado o un eco también es un HMAC con clave del servidor
 (`wa:msg:<resumen>`, `wa:status:<resumen>:<estado>`, `wa:echo:<resumen>`): en la forma de Meta es
 base64 de un registro con el teléfono del cliente. La `0097` evita que un evento ya guardado con
-la clave anterior (el `wamid` en claro) se guarde otra vez con la nueva.
+la clave anterior (el `wamid` en claro) se guarde otra vez con la nueva. El resumen de un `other`
+de Instagram o Messenger también es un HMAC con clave del servidor, y su `payload_hash` el `sha256`
+de la clave (F7b-04e, `0106` y `0107`): un PSID o un IGSID conocidos ya no se comprueban con un
+`sha256` del evento.
 """
 
 import hashlib
@@ -421,8 +424,8 @@ def _social(social: tuple[str, str], account: str, event: Any, field: str) -> It
         which = "delivery" if isinstance(delivered, dict) else "read"
         key, kind = f"fb:{which}:{here}:{ids[0]}:{mark}", "status"
     else:  # reacción, edición, postback…: se guarda y se ignora con su motivo
-        digest = hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest()
-        key, kind = f"{prefix}:other:{here}:{digest[:32]}", "other"
+        keyed = sealed.digest("ingress.social_other", json.dumps(event, sort_keys=True).encode())
+        key, kind = f"{prefix}:other:{here}:{keyed}", "other"  # F7b-04e: con clave del servidor
     return Item(kind, key, None, None, payload, platform, account)
 
 
