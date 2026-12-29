@@ -11,8 +11,9 @@ Un medio (MEDIA-07, ADR-054 §4) se sube antes por la Attachment Upload API (`PO
 `platform=instagram`) con el token de la página, nunca por una URL nuestra; el envío lleva solo su
 `attachment_id`, que no se guarda ni se registra. Como en WhatsApp: un blob que no es el guardado
 (otro `sha256`) o fuera de la tabla del canal no sale, y subir no llega al cliente, así que un fallo
-de red, un 5xx o un límite de la subida es `TemporaryChannelError` (se repite con otro id); un
-rechazo de Meta, `FAILED` por su `code`. Sin pie de foto (Meta no lo admite en el adjunto).
+de red, un 5xx, un 429 o un código de límite de la subida es `TemporaryChannelError` (se repite
+con otro id); cualquier otro 4xx es `FAILED`: por su `code`, o `PROVIDER_REJECTED` con el estado
+HTTP si no trae uno legible. Sin pie de foto (Meta no lo admite en el adjunto).
 
 Meta no deduplica: como en WhatsApp, un fallo antes de enviar es `TemporaryChannelError` y un tiempo
 agotado o un corte es `AmbiguousChannelError`. El POST no repite una lectura ni espera un
@@ -102,8 +103,10 @@ def _upload(base: str, token: str, claim: Claim, media: Media) -> str | SendResu
         code = field_at(reply.data, "error", "code")
         subcode = field_at(reply.data, "error", "error_subcode")
         reason, detail = classify(code, subcode), error_detail(code, subcode)
-        if reply.status >= 500 or reason in ("PROVIDER_ERROR", "RATE_LIMITED"):
+        if reply.status >= 500 or reply.status == 429 or reason == "RATE_LIMITED":
             raise TemporaryChannelError(detail)  # la subida nunca llega al cliente
+        if detail is None:  # un 4xx sin `code` legible (un 413 del proxy, HTML): con su estado
+            return SendResult(False, reason="PROVIDER_REJECTED", detail=str(reply.status))
         return SendResult(False, reason=reason, detail=detail)
     found = field_at(reply.data, "attachment_id")
     if not isinstance(found, str) or not re.fullmatch(META_ID, found):

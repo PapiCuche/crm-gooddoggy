@@ -36,6 +36,7 @@ from tests.meta_sim import GRAPH_VERSION, social
 from tests.meta_sim.page_graph import FakePageGraph
 from tests.meta_sim.social import IGSID, PAGE_ID, PSID
 from tests.test_antivirus import FakeClamd, clamd
+from tests.test_conversations_api import BASE
 from tests.test_conversations_dispatch import state
 from tests.test_media_upload_api import B, form, named, reads, upload
 from tests.test_memberships import ctx
@@ -54,6 +55,68 @@ DUMPS = (
     "SELECT * FROM files",
 )  # fmt: skip
 PNG_AS_PDF = b"\x89PNG\r\n\x1a\n" + b"p" * 40
+
+
+@pytest.fixture(autouse=True)
+def media_on(settings: Any) -> None:
+    """C6: el envío de medios a Instagram y Messenger, encendido para estas pruebas."""
+    settings.META_MEDIA_SEND_ENABLED = True
+
+
+@pytest.mark.parametrize("value", [False, None, "true", 1, "1"])  # solo `True` cuenta
+@pytest.mark.parametrize("platform", SOCIAL)
+def test_with_the_switch_off_no_social_channel_takes_media_and_whatsapp_is_unchanged(
+    world: SimpleNamespace, agent: Client, graph: FakePageGraph, migrator: Any,
+    reads: list[int], blobs: InMemoryStorage, settings: Any, platform: str, value: Any,
+) -> None:  # fmt: skip
+    convo = talk(world, platform)
+    queued, _ = queue(world, convo)  # encolado con el envío encendido
+    settings.META_MEDIA_SEND_ENABLED = value
+    assert limits.media_caps(platform) == {} and not limits.takes_media(platform)
+    assert limits.media_caps("WHATSAPP") == limits.media_caps("SANDBOX") == outbound_media.CAPS
+    saved = deliver(world, queued)  # el adaptador tampoco lo envía
+    assert (saved.delivery_status, saved.provider_error_code) == ("FAILED", "ADAPTER_REJECTED")
+    assert graph.calls == []
+    with pytest.raises(MediaNotSupported):
+        queue(world, convo, media=prepare(world))
+    blobs.objects.clear()
+    reads.clear()
+    refused = upload(agent, convo.pk)
+    assert (refused.status_code, refused.json()["code"]) == (409, "MEDIA_NOT_SUPPORTED_BY_CHANNEL")
+    assert reads == [] and blobs.objects == {}  # antes de leer el cuerpo
+    channel = agent.get(f"{BASE}{convo.pk}/").json()["channel"]
+    assert channel["accepts_media"] is False  # el compositor no muestra el clip
+    assert migrator.execute("SELECT count(*) FROM messages").fetchone() == (1,)
+
+
+@pytest.mark.parametrize(("status", "raw"), [(413, b"<html>Too large</html>"), (400, b"{}"),
+                                             (403, b'{"error": {"code": "x"}}')])  # fmt: skip
+def test_an_upload_4xx_without_a_readable_code_fails_with_its_http_status(
+    world: SimpleNamespace, graph: FakePageGraph, monkeypatch: pytest.MonkeyPatch,
+    status: int, raw: bytes,
+) -> None:  # fmt: skip
+    message, _ = queue(world, talk(world, "MESSENGER"))
+    real = graph.handle
+
+    def proxy(method: str, target: str, *args: Any) -> Any:
+        if target.endswith("/message_attachments"):  # un proxy delante, sin el JSON de Meta
+            return status, {"Content-Type": "text/html"}, raw
+        return real(method, target, *args)
+
+    monkeypatch.setattr(graph, "handle", proxy)
+    saved = deliver(world, message)  # definitivo: nunca un reintento
+    assert (saved.delivery_status, saved.provider_error_code) == ("FAILED", "PROVIDER_REJECTED")
+    assert saved.provider_error_detail == str(status) and graph.sent == []
+
+
+def test_an_upload_429_without_a_code_is_retried(
+    world: SimpleNamespace, graph: FakePageGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    message, _ = queue(world, talk(world, "INSTAGRAM"))
+    monkeypatch.setattr(graph, "handle", lambda *args: (429, {}, b"Too Many Requests"))
+    with pytest.raises(RuntimeError, match="retry"):
+        deliver(world, message)
+    assert state(world, message).delivery_status == "QUEUED"
 
 
 @pytest.mark.parametrize("platform", SOCIAL)

@@ -14593,7 +14593,8 @@ components:
           type: boolean
           readOnly: true
           description: Si una respuesta puede llevar un adjunto (imagen JPEG o PNG,
-            o PDF).
+            o PDF). En Instagram y Messenger, solo con `META_MEDIA_SEND_ENABLED` en
+            el servidor (ADR-054 C6).
         accepts_caption:
           type: boolean
           readOnly: true

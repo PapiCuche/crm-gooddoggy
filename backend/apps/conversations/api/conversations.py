@@ -56,7 +56,8 @@ class ChannelRefSerializer(serializers.Serializer[Any]):
         help_text="`CHARACTERS` (puntos de código) o `BYTES` (UTF-8, Instagram)."
     )
     accepts_media = serializers.SerializerMethodField(
-        help_text="Si una respuesta puede llevar un adjunto (imagen JPEG o PNG, o PDF)."
+        help_text="Si una respuesta puede llevar un adjunto (imagen JPEG o PNG, o PDF). En "
+        "Instagram y Messenger, solo con `META_MEDIA_SEND_ENABLED` en el servidor (ADR-054 C6)."
     )
     accepts_caption = serializers.SerializerMethodField(
         help_text="Si un adjunto puede llevar pie de foto (no en Messenger ni en Instagram, "

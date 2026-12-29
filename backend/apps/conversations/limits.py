@@ -12,7 +12,13 @@ Medios salientes (MEDIA-07): por tipo, el tope del canal **y** el común de `out
 all other file types» ([M5]), y como archivo solo PDF. Un canal sin fila acepta lo de `CAPS`
 (WhatsApp, Sandbox); uno con la fila vacía, ningún medio (409). Meta no admite pie de foto en un
 adjunto de Messenger ni de Instagram: ahí un medio con texto se rechaza (400) antes de guardar.
+
+C6 de ADR-054: los medios de Instagram y Messenger solo salen con `META_MEDIA_SEND_ENABLED` (solo
+`True` cuenta). Apagado, su tabla está vacía: la ruta da su 409 antes de leer el cuerpo, el
+comando y el adaptador lo rechazan y el compositor no muestra el clip (`accepts_media`).
 """
+
+from django.conf import settings
 
 from apps.conversations import outbound_media
 from apps.conversations.models import BODY_MAX
@@ -39,6 +45,8 @@ def fits(platform: str, text: str) -> bool:
 def media_caps(platform: str) -> dict[str, int]:
     """Los tipos (`IMAGE`, `DOCUMENT`) que acepta el canal, cada uno con el menor de los topes."""
     common = outbound_media.CAPS  # leído en cada llamada: un solo tope común
+    if platform in MEDIA_CAPS and settings.META_MEDIA_SEND_ENABLED is not True:  # C6
+        return {}
     own = MEDIA_CAPS.get(platform, common)
     return {kind: min(cap, common[kind]) for kind, cap in own.items() if kind in common}
 

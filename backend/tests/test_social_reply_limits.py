@@ -195,16 +195,17 @@ def test_the_scope_and_the_policy_answer_before_the_channel_on_both_routes(
     set_state(world.a, convo, status="CLOSED", closed_at=timezone.now())
     closed = post(agent, convo, body="a" * 1001)  # cerrada y demasiado largo: dice lo primero
     assert (closed.status_code, closed.json()["code"]) == (409, "CONVERSATION_CLOSED")
-    shut = upload(agent, convo)  # cerrada y con adjunto (MEDIA-07: el canal lo admite)
+    reads.clear()  # la ruta de texto sí lee su cuerpo JSON
+    shut = upload(agent, convo)  # cerrada y con adjunto (sin `META_MEDIA_SEND_ENABLED`, C6)
     assert (shut.status_code, shut.json()["code"]) == (409, "CONVERSATION_CLOSED")
-    assert blobs.objects == {} and nothing_written(migrator)
+    assert reads == [] and blobs.objects == {} and nothing_written(migrator)
 
 
 @pytest.mark.parametrize(
     ("platform", "shown"),
     [
-        ("INSTAGRAM", (1000, "BYTES", True, False)),
-        ("MESSENGER", (2000, "CHARACTERS", True, False)),
+        ("INSTAGRAM", (1000, "BYTES", False, False)),  # sin `META_MEDIA_SEND_ENABLED` (C6)
+        ("MESSENGER", (2000, "CHARACTERS", False, False)),
         ("SANDBOX", (4096, "CHARACTERS", True, True)),
     ],
 )
