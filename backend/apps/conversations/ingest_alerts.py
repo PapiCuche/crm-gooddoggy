@@ -26,6 +26,10 @@ es del host, no de una organización) cuánto va esa hora por delante del nuestr
 `SKEW_SAMPLES` van todos más de `SKEW_AHEAD` segundos por delante, avisa `meta.alert.clock_skew`
 (como las demás alertas), como mucho una vez cada `SKEW_QUIET` segundos por proceso: solo cifras (el
 menor adelanto visto, las muestras y el umbral). Es una cota inferior: la entrega y la cola restan.
+
+**Id de llegada rechazado** (F7b-04f): la base rechaza con `22000` un id de la aplicación a más de
+5 minutos de su reloj (`0099`, `0105`); la ruta responde 503 y avisa `meta.alert.ingress_id_refused`
+con el mismo mecanismo y la misma calma, solo con cuántos ítems traía la entrega.
 """
 
 import contextlib
@@ -72,12 +76,16 @@ SKEW_EVENT = "meta.alert.clock_skew"
 _skew_lock = threading.Lock()
 _skew: deque[float] = deque(maxlen=SKEW_SAMPLES)  # acotada: nunca más de `SKEW_SAMPLES`
 _skew_alerted: float | None = None
+ID_EVENT = "meta.alert.ingress_id_refused"
+ID_REFUSED = "22000"  # la guarda del id de llegada (`0099`, `0105`); nunca en `ingress.REFUSABLE`
+_id_alerted: float | None = None
 
 
 def _skew_reset() -> None:
     """Un proceso hijo (Celery prefork) empieza de cero, con su propio candado."""
-    global _skew_lock, _skew, _skew_alerted
+    global _skew_lock, _skew, _skew_alerted, _id_alerted
     _skew_lock, _skew, _skew_alerted = threading.Lock(), deque(maxlen=SKEW_SAMPLES), None
+    _id_alerted = None
 
 
 os.register_at_fork(after_in_child=_skew_reset)
@@ -106,6 +114,28 @@ def provider_time(at: dt.datetime | None) -> None:
     except Exception:  # noqa: BLE001 — un aviso roto no frena la ingesta
         with contextlib.suppress(Exception):
             logger.warning("meta.alert.report_failed", alert="clock_skew")
+
+
+def store_failed(sqlstate: str | None, items: int) -> None:
+    """La ruta no pudo guardar una entrega (503). Si la base rechazó el id de llegada (`22000`:
+    un reloj de este proceso a más de 5 minutos del de la base, F7b-04f), avisa
+    `ID_EVENT` como `clock_skew`: como mucho una vez cada `SKEW_QUIET` segundos por proceso y solo
+    con cuántos ítems traía. Meta reintenta Instagram y Messenger solo 36 h. Nunca lanza."""
+    global _id_alerted
+    if sqlstate != ID_REFUSED:
+        return
+    with _skew_lock:
+        now = _now()
+        if _id_alerted is not None and now - _id_alerted < SKEW_QUIET:
+            return
+        _id_alerted = now
+    context = {"items": items}
+    try:  # el registro y el reporte juntos: ninguno de los dos cambia el 503
+        logger.error(ID_EVENT, **context)
+        reporting.reporter().capture_message(ID_EVENT, context, fingerprint=[ID_EVENT])
+    except Exception:  # noqa: BLE001 — un aviso roto no cambia el 503
+        with contextlib.suppress(Exception):
+            logger.warning("meta.alert.report_failed", alert="ingress_id_refused")
 
 
 def bad_signature() -> None:
