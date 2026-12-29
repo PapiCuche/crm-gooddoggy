@@ -369,8 +369,8 @@ def test_new_contacts_stop_at_the_import_cap_and_known_ones_still_import(
 def test_the_cap_counts_the_contacts_a_resumed_chunk_already_made(
     asked: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, migrator: DB
 ) -> None:
-    """F7-13d5: un trozo cortado tras su primer hilo y retomado solo anota su última pasada en
-    `history_chunks.contacts`; el tope cuenta los contactos `IMPORT` de verdad."""
+    """F7-13d5: el tope cuenta los contactos `IMPORT` de verdad, también los de un trozo cortado
+    tras su primer hilo y retomado (que desde F7-13j5 anota todo el trozo)."""
     monkeypatch.setattr(history, "CONTACTS_MAX", 2)
     real, calls = history._thread, []
 
@@ -394,7 +394,7 @@ def test_the_cap_counts_the_contacts_a_resumed_chunk_already_made(
         phones = Contact.objects.values_list("primary_phone_e164", flat=True)
         assert sorted(phones) == ["+51900000002", "+51900000003", "+51900000009"]  # el tope
         made = HistoryChunk.objects.order_by("chunk_order").values_list("contacts", flat=True)
-        assert list(made) == [1, 0]  # lo que anota el trozo: no sirve para el tope
+        assert list(made) == [2, 0]  # F7-13j5: todo el trozo, también lo del intento cortado
 
 
 # --- El rechazo del negocio -------------------------------------------------------------------
