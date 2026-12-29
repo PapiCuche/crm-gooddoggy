@@ -571,6 +571,21 @@ describe("Instagram y Messenger (MEDIA-07)", () => {
     },
   );
 
+  it("con pie de foto (MEDIA-07b), el texto va con el archivo y sale como un segundo mensaje", async () => {
+    const reply = () => ({ status: 202, body: outbound("s1", "IMAGE", "Imagen") });
+    const s = server(reply, [], social("INSTAGRAM", { accepts_caption: true }));
+    show();
+    await openChat();
+    fireEvent.change(await screen.findByRole("textbox", { name: "Responder al cliente" }), {
+      target: { value: "Aquí va la foto" },
+    });
+    await attach(new File(["\xff\xd8\xff"], "foto.jpg", { type: "image/jpeg" }));
+    expect(await screen.findByText(/sale como un segundo mensaje/)).toBeVisible();
+    send();
+    await waitFor(() => expect(s.forms()).toHaveLength(1));
+    expect(s.forms()[0]!.get("caption")).toBe("Aquí va la foto");
+  });
+
   it("sin medios en el canal no hay clip", async () => {
     server(() => ({ status: 500 }), [], social("MESSENGER", { accepts_media: false }));
     show();

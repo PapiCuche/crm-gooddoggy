@@ -22,11 +22,11 @@ import re
 import secrets
 import unicodedata
 from typing import Any, NamedTuple
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from django.conf import settings
 from django.db import IntegrityError, connections, transaction
-from django.db.models import F, Max, Q
+from django.db.models import Exists, F, Max, Q
 from django.utils import timezone
 
 from apps.access.selectors import (
@@ -42,7 +42,7 @@ from apps.audit.services import Entity, record
 from apps.contacts.models import Contact
 from apps.conversations import attention, media, outbound_media
 from apps.conversations.channels import REASONS, Claim, Media, SendResult
-from apps.conversations.limits import fits, media_caps, takes_caption
+from apps.conversations.limits import APART, fits, media_caps
 from apps.conversations.models import (
     EDITS_MAX,
     HIST,
@@ -100,6 +100,10 @@ PHONE_EDITABLE = (MessageType.TEXT, MessageType.IMAGE, MessageType.VIDEO)
 PHONE_LABELS: dict[str, str] = {"IMAGE": "Imagen", "VIDEO": "Video"}
 REVOKED = "Mensaje eliminado desde el teléfono"
 logger = get_logger(__name__)
+# MEDIA-07b: el `client_message_id` del pie que sale aparte, derivado del de su adjunto
+CAPTION_NS = UUID("6f1c0e4e-7d0b-5a8e-9b9e-1459ca9710b0")
+UNHELD = Q(held_for_id__isnull=True)  # lo que el reclamo y el barredor pueden despachar
+SHIPPED = (Delivery.SENT, Delivery.DELIVERED, Delivery.READ)
 EDITABLE = ("name", "display_identifier")  # la plataforma y el id externo no cambian
 
 
@@ -142,11 +146,6 @@ class TooLongForChannel(Exception):
 class MediaNotSupported(Exception):
     """El canal de la conversación no envía ese medio: su tipo o su tamaño no están en su tabla
     (`limits.media_caps`, F7b-16, MEDIA-07)."""
-
-
-class CaptionNotSupported(Exception):
-    """Un medio con pie de foto a un canal cuyo adjunto no lo lleva (Messenger e Instagram,
-    MEDIA-07: `limits.takes_caption`)."""
 
 
 def _uuid(value: Any, what: str) -> UUID:
@@ -736,9 +735,11 @@ def record_outbound(
     la respuesta (`CUSTOMER_REPLY`) no. `UnverifiedContent` si el texto (o el pie de foto) lleva la
     marca `[verificar]` (F8-08a). Plantillas: F7-10. Con `media` (F7-09b, el blob limpio ya
     guardado por `outbound_media.prepare`) el mensaje es de su tipo y crea su archivo `CLEAN`; un
-    reintento es el mismo solo con el mismo archivo (`sha256`). `TooLongForChannel`,
-    `MediaNotSupported` o `CaptionNotSupported` si el canal no lo aceptaría (`limits`, F7b-16,
-    MEDIA-07), sin crear nada."""
+    reintento es el mismo solo con el mismo archivo (`sha256`) y el mismo pie. `TooLongForChannel`
+    o `MediaNotSupported` si el canal no lo aceptaría (`limits`, F7b-16, MEDIA-07), sin crear nada.
+    MEDIA-07b: en Instagram y Messenger (`limits.APART`) el adjunto lleva su etiqueta y el pie va en
+    un segundo texto, creado aquí retenido (`held_for_id`, sin evento) hasta que
+    `settle_outbound` vea el adjunto aceptado."""
     alias = require_scope(ctx)
     if purpose not in PURPOSES:
         raise ValueError("propósito no admitido")
@@ -762,13 +763,16 @@ def record_outbound(
         if earlier is None:  # un reenvío de lo ya guardado se devuelve aunque ya no se pueda enviar
             decision = messaging_decision(convo, alias=alias, purpose=purpose, sender="USER")
             require_allowed(decision)  # cerrada, sin canal, bloqueado, ventana cerrada o baja
-            _channel_takes(alias, convo, text, media)  # F7b-16: lo que el canal nunca aceptaría
+            _channel_takes(alias, convo, text, media)  # F7b-16: también el tope del pie aparte
             snapshot = decision.as_json()
         elif media and not File.objects.using(alias).filter(
             pk=earlier.file_id, sha256=media.sha256
         ).exists():  # fmt: skip
             raise ClientMessageConflict  # el mismo id con otro archivo
         typed = {"message_type": media.kind, "file_id": media.file_id} if media else {}
+        caption, shown = None, text
+        if media and text != outbound_media.LABELS[media.kind] and _platform(alias, convo) in APART:
+            caption, text = text, outbound_media.LABELS[media.kind]  # el adjunto, sin pie
         if media and earlier is None:
             File.objects.using(alias).create(
                 id=media.file_id, storage_key=media.key, original_name=media.name,
@@ -780,23 +784,32 @@ def record_outbound(
             ctx, alias, convo, client_id, text, direction="OUTBOUND", delivery_status="QUEUED",
             policy_decision=snapshot, **typed,
         )  # fmt: skip
+        if media and not created:  # un reintento: el mismo pie aparte, o ninguno
+            derived = uuid5(CAPTION_NS, str(client_id))
+            apart = Message.objects.using(alias).filter(
+                client_message_id=derived, conversation_id=convo.pk
+            )
+            if apart.values_list("body", flat=True).first() != caption:
+                raise ClientMessageConflict
+        if created and caption is not None:
+            _hold(ctx, alias, convo, message, caption)
         if created:
             now = timezone.now()
             if convo.status == Status.PENDING:  # con la marca: `update_fields` no la guardaría sola
                 _status(
                     ctx, alias, convo, Status.OPEN, "conversation.opened", last_message_at=now,
-                    last_message_preview=_preview(text), last_message_direction="OUTBOUND",
+                    last_message_preview=_preview(shown), last_message_direction="OUTBOUND",
                 )  # fmt: skip
             else:
                 convo.last_message_at = now
                 convo.last_message_preview, convo.last_message_direction = (
-                    _preview(text),
+                    _preview(shown),
                     "OUTBOUND",
                 )
                 convo.save(using=alias, update_fields=[*LAST, "updated_at"])
             record(ctx, "message.queued", Entity("message", message.pk), None, _sent(message))
             # F8-08n: el aviso de traspaso no atiende; F8-08l2: sin solicitud no se lee el texto
-            if attention.waiting(convo) and not attention.handoff_reply(ctx, text):
+            if attention.waiting(convo) and not attention.handoff_reply(ctx, shown):
                 attention.clear(ctx, alias, convo, "REPLIED", message_id=message.pk)
             ids = {"conversation_id": convo.pk, "channel_account_id": convo.channel_account_id}
             emit(  # para el despachador (F6-04b); solo ids, nunca el texto
@@ -809,29 +822,41 @@ def record_outbound(
         return message, created
 
 
+def _platform(alias: str, convo: Conversation) -> str:
+    """La plataforma de la cuenta de la conversación (ya bloqueada y en el alcance)."""
+    found = ChannelAccount.objects.using(alias).filter(pk=convo.channel_account_id)
+    return found.values_list("platform", flat=True).first() or ""
+
+
 def _channel_takes(
     alias: str, convo: Conversation, text: str, media: outbound_media.Prepared | None
 ) -> None:
-    """`MediaNotSupported`, `CaptionNotSupported` o `TooLongForChannel` antes de crear nada
-    (F7b-16, MEDIA-07), con la plataforma de la cuenta de la conversación ya bloqueada y en el
-    alcance."""
-    platform = (
-        ChannelAccount.objects.using(alias)
-        .filter(pk=convo.channel_account_id)
-        .values_list("platform", flat=True)
-        .first()
-    ) or ""
+    """`MediaNotSupported` o `TooLongForChannel` (el texto, o el pie de un medio) antes de crear
+    nada (F7b-16, MEDIA-07)."""
+    platform = _platform(alias, convo)
     caps = media_caps(platform)
     if media is not None and not 0 < media.size <= caps.get(media.kind, 0):
         raise MediaNotSupported
-    if (
-        media is not None
-        and text != outbound_media.LABELS[media.kind]
-        and not takes_caption(platform)
-    ):
-        raise CaptionNotSupported
     if not fits(platform, text):
         raise TooLongForChannel
+
+
+def _hold(
+    ctx: TenantContext, alias: str, convo: Conversation, attached: Message, caption: str
+) -> None:
+    """MEDIA-07b: el pie del adjunto recién creado, como un texto retenido (`held_for_id`) con la
+    misma decisión de la política y sin evento: ni el reclamo ni el barredor lo despachan (y
+    `not_before`, pasado el plazo del barredor, para la imagen anterior). Su id deriva del del
+    adjunto; si ya existía, `ClientMessageConflict` y nada queda."""
+    wait = dt.timedelta(minutes=settings.INBOX_GIVE_UP_AFTER_MINUTES + 1)
+    held, created = _insert(
+        ctx, alias, convo, uuid5(CAPTION_NS, str(attached.client_message_id)), caption,
+        direction="OUTBOUND", delivery_status="QUEUED", policy_decision=attached.policy_decision,
+        held_for_id=attached.pk, not_before=timezone.now() + wait,
+    )  # fmt: skip
+    if not created:
+        raise ClientMessageConflict
+    record(ctx, "message.queued", Entity("message", held.pk), None, _sent(held))
 
 
 def replayed_media(
@@ -839,8 +864,9 @@ def replayed_media(
     sha256: str,
 ) -> Message | None:  # fmt: skip
     """El medio que el actor ya guardó en esta conversación con ese `client_message_id`, el mismo
-    pie y el mismo archivo (`sha256`), o `None` (UX-INBOX-04c). Un reintento idéntico se devuelve
-    antes de la política, como en `record_outbound`, y sin volver a escanear ni guardar el archivo.
+    pie (en él o aparte, MEDIA-07b) y el mismo archivo (`sha256`), o `None` (UX-INBOX-04c). Un
+    reintento idéntico se devuelve antes de la política, como en `record_outbound`, y sin volver a
+    escanear ni guardar el archivo.
     Solo bloquea si ya coincide todo, también el cuerpo (la vista es una transacción: el bloqueo no
     debe cubrir el antivirus), y lo vuelve a leer bajo el bloqueo, tras el permiso y el alcance de
     `messages.send`. Cualquier diferencia es `None`: decide el camino de siempre y sus errores."""
@@ -850,7 +876,14 @@ def replayed_media(
         _uuid(client_message_id, "id"),
     )
     pairs = (Q(message_type=k, body=v) for k, v in outbound_media.LABELS.items())  # sin pie
-    body = Q(body=caption) if caption else Q(*pairs, _connector=Q.OR)
+    label = Q(*pairs, _connector=Q.OR)
+    apart = Message.objects.using(alias).filter(  # MEDIA-07b: el pie que salió aparte
+        conversation_id=conversation_id, client_message_id=uuid5(CAPTION_NS, str(client_id))
+    )
+    if caption:
+        body = Q(body=caption) | label & Q(Exists(apart.filter(body=caption)))
+    else:
+        body = label & ~Q(Exists(apart))
     mine = Message.objects.using(alias).filter(
         body, conversation_id=conversation_id, client_message_id=client_id, direction="OUTBOUND",
         sender_type="USER", sender_user_id=ctx.user_id, message_type__in=outbound_media.LABELS,
@@ -1002,8 +1035,41 @@ def advance_delivery(
             )  # fmt: skip
         failed = message.delivery_status == Delivery.FAILED
         if moved and failed and message.provider_error_code != "PROVIDER_UNKNOWN":
+            _fail_held(ctx, alias, message)  # antes de bloquear la conversación
             _reply_failed(ctx, alias, message)  # también un `PROVIDER_UNKNOWN` que se corrige
         return message
+
+
+def _fail_held(ctx: TenantContext, alias: str, attached: Message) -> None:
+    """MEDIA-07b: el adjunto falló con un motivo definitivo: su pie retenido falla con el mismo
+    motivo, sin el número de Meta. Bloqueos: adjunto → pie → conversación; `SKIP LOCKED`, porque
+    quien llama puede tener ya la conversación (el reclamo) y el único otro que bloquea un pie
+    retenido es el barredor, que también lo cierra."""
+    held = Message.objects.using(alias).filter(
+        held_for_id=attached.pk, delivery_status=Delivery.QUEUED
+    )
+    for pk in held.select_for_update(no_key=True, skip_locked=True).values_list("pk", flat=True):
+        reason = attached.provider_error_code
+        advance_delivery(ctx, message_id=pk, status=Delivery.FAILED, reason=reason)
+
+
+def _release(ctx: TenantContext, alias: str, attached: UUID) -> None:
+    """MEDIA-07b: Meta aceptó el adjunto (el resultado del adaptador): su pie retenido vuelve a la
+    cola de siempre, una vez, con su evento `message.queued` (solo ids). Su propio reclamo vuelve a
+    mirar la política."""
+    held = Message.objects.using(alias).filter(
+        held_for_id=attached, delivery_status=Delivery.QUEUED
+    )
+    for message in held.select_for_update(no_key=True):
+        Message.objects.using(alias).filter(pk=message.pk).update(held_for_id=None, not_before=None)
+        ids = {
+            "conversation_id": message.conversation_id,
+            "channel_account_id": message.channel_account_id,
+        }
+        emit(
+            ctx, "message.queued", aggregate_type="message", aggregate_id=message.pk,
+            payload={key: str(value) for key, value in ids.items()},
+        )  # fmt: skip
 
 
 def _reply_failed(ctx: TenantContext, alias: str, message: Message) -> None:
@@ -1188,8 +1254,8 @@ def claim_outbound(ctx: TenantContext, *, message_id: UUID) -> Claim | None:
     message_id = _uuid(message_id, "mensaje")
     with transaction.atomic(using=alias):
         waiting = Q(not_before__isnull=True) | Q(not_before__lte=timezone.now())  # tras su espera
-        queued = Message.objects.using(alias).filter(
-            waiting, pk=message_id, direction="OUTBOUND", delivery_status="QUEUED"
+        queued = Message.objects.using(alias).filter(  # un pie retenido, nunca (MEDIA-07b)
+            waiting, UNHELD, pk=message_id, direction="OUTBOUND", delivery_status="QUEUED"
         )
         row = queued.values(
             "conversation_id", "channel_account_id", "conversation__contact_id"
@@ -1314,6 +1380,11 @@ def settle_outbound(ctx: TenantContext, *, message_id: UUID, result: SendResult)
             unsure = mine.filter(
                 delivery_status=Delivery.FAILED, provider_error_code="PROVIDER_UNKNOWN"
             )
+            if (
+                result.ok
+                and mine.filter(delivery_status__in=SHIPPED).select_for_update(no_key=True).exists()
+            ):  # MEDIA-07b: su eco llegó antes que la respuesta del adaptador
+                _release(ctx, alias, message_id)
             if result.ok or not unsure.select_for_update(no_key=True).exists():
                 return None  # una aceptación tardía la reconcilia el webhook, no esto
         if not result.ok:
@@ -1333,6 +1404,7 @@ def settle_outbound(ctx: TenantContext, *, message_id: UUID, result: SendResult)
             # siguen en el eco, una sola vez. El registro, solo con el id del mensaje.
             logger.warning("inbox.settle_echo_conflict", message_id=str(message_id))
         sent = advance_delivery(ctx, message_id=message_id, status=Delivery.SENT)
+        _release(ctx, alias, message_id)  # MEDIA-07b: en la misma transacción que el `SENT`
         if result.delivered:
             return advance_delivery(ctx, message_id=message_id, status=Delivery.DELIVERED)
         return sent

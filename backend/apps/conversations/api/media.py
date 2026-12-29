@@ -56,13 +56,7 @@ from apps.access.permissions import rbac_errors, request_context
 from apps.access.selectors import can, scoped
 from apps.conversations import commands, limits, media_views, outbound_media, policy, selectors
 from apps.conversations.api import inputs
-from apps.conversations.api.messages import (
-    NO_CAPTION,
-    REASONS,
-    MessageSerializer,
-    queue,
-    shows_body,
-)
+from apps.conversations.api.messages import REASONS, TOO_LONG, MessageSerializer, queue, shows_body
 from apps.conversations.media import generated, inline
 from apps.conversations.models import Conversation
 from apps.files.models import File
@@ -236,17 +230,19 @@ def _read(request: Request, handler: outbound_media.Capped) -> dict[str, Any]:
             202: MessageSerializer,
             **errors(400, 401, 403, 404, 409, 411, 413, 415, 422, 429, 503),
         },
-        description="Pone en cola una imagen (JPEG, PNG) o un PDF para el cliente, con la política "
-        "del texto; idempotente por `client_message_id` (202; 200 con el mismo archivo). Pide "
-        "`messages.send` y `conversations.view`. El archivo pasa por el antivirus antes de "
-        "guardarse. 400 `UNVERIFIED_CONTENT`: el pie de foto lleva la marca `[verificar]`; 400 "
-        "`CAPTION_NOT_SUPPORTED_BY_CHANNEL`: un pie de foto a Messenger o Instagram, antes de "
-        "guardar. 409: la política, `CLIENT_MESSAGE_ID_TAKEN` o `MEDIA_NOT_SUPPORTED_BY_CHANNEL` "
-        "(un canal sin medios, antes de leer el archivo); 411 sin `Content-Length`; 413 "
-        "`MEDIA_TOO_LARGE` (el tope del tipo en el canal); 415 `MEDIA_TYPE_NOT_ALLOWED` (el tipo "
-        "real, o uno que el canal no admite); 422 `MEDIA_INFECTED` o "
-        "`MEDIA_TOO_COMPLEX` (pasa los topes del antivirus: no se pudo revisar entero); 429 "
-        "`RATE_LIMITED`; 503 `MEDIA_SCAN_UNAVAILABLE` (sin veredicto: nada se guardó, reintentar).",
+        description="Pone en cola una imagen (JPEG, PNG) o un PDF para el cliente, con la "
+        "política del texto; idempotente por `client_message_id` (202; 200 con el mismo "
+        "archivo). Pide `messages.send` y `conversations.view`. El archivo pasa por el "
+        "antivirus antes de guardarse. En Instagram y Messenger el pie sale aparte, como un "
+        "segundo mensaje, cuando Meta acepta el adjunto (MEDIA-07b). 400 `UNVERIFIED_CONTENT`: "
+        "el pie de foto lleva la marca `[verificar]`; 400 `TEXT_TOO_LONG_FOR_CHANNEL`: el pie "
+        "pasa el tope de texto del canal, antes de guardar. 409: la política, "
+        "`CLIENT_MESSAGE_ID_TAKEN` o `MEDIA_NOT_SUPPORTED_BY_CHANNEL` (un canal sin medios, "
+        "antes de leer el archivo); 411 sin `Content-Length`; 413 `MEDIA_TOO_LARGE` (el tope "
+        "del tipo en el canal); 415 `MEDIA_TYPE_NOT_ALLOWED` (el tipo real, o uno que el canal "
+        "no admite); 422 `MEDIA_INFECTED` o `MEDIA_TOO_COMPLEX` (pasa los topes del antivirus: "
+        "no se pudo revisar entero); 429 `RATE_LIMITED`; 503 `MEDIA_SCAN_UNAVAILABLE` (sin "
+        "veredicto: nada se guardó, reintentar).",
     ),
 )
 class SendMediaView(APIView):
@@ -278,8 +274,8 @@ class SendMediaView(APIView):
                 )  # fmt: skip
             if again is None and decision.reason is not None:  # antes de guardar; y el comando
                 raise ApiError(decision.reason, 409, REASONS[decision.reason])
-            if again is None and data.get("caption") and not limits.takes_caption(platform):
-                raise ApiError("CAPTION_NOT_SUPPORTED_BY_CHANNEL", 400, NO_CAPTION)  # y el comando
+            if again is None and not limits.fits(platform, data.get("caption") or ""):
+                raise ApiError("TEXT_TOO_LONG_FOR_CHANNEL", 400, TOO_LONG)  # y el comando
             if again is None:
                 prepared = outbound_media.prepare(tenant, handler.sink, handler.file_name, caps)
         except outbound_media.Refused as refused:

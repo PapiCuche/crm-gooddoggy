@@ -117,7 +117,7 @@ class PageAdapter:
         media = claim.media
         if not fits(claim.platform, claim.body) or (
             media is not None and claim.body != LABELS[media.kind]
-        ):  # un pie de foto nunca se pierde en silencio: el comando ya lo rechaza
+        ):  # un pie nunca se pierde: el comando lo separa (MEDIA-07b)
             return SendResult(False, reason="ADAPTER_REJECTED")
         if not re.fullmatch(EXTERNAL_ID, claim.recipient):  # sin identidad en esta cuenta
             return SendResult(False, reason="RECIPIENT_UNREACHABLE")
