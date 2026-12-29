@@ -59,11 +59,15 @@
   --gd-surface: #f3f3f3;
   --gd-honey: #ffdb5b;
   --gd-edge: #202020;
-  /* El AppShell bajo 1024 px (barra, margen lateral y relleno del contenido). El chat compacto
-     (UX-INBOX-03b) los anula con márgenes negativos: los dos leen estas medidas. */
+  /* El AppShell (barra, margen lateral y relleno del contenido). El chat compacto (UX-INBOX-03b)
+     los anula con márgenes negativos bajo 640 px, y el Inbox de escritorio (UX-INBOX-07) resta la
+     barra y el relleno para llenar el alto: todos leen estas medidas. */
   --shell-bar: 60px;
   --shell-gutter: 1rem;
   --shell-pad: 2rem;
+  @media (width >= 64rem) {
+    --shell-bar: 70px;
+  }
 }
 
 @layer base {
@@ -81,6 +85,32 @@
   [dir="rtl"] {
     --edge-fade-to: left;
   }
+}
+
+/* UX-INBOX-07: el día, centrado sobre el primer mensaje de cada día del chat (no es una fila de la
+   lista). `left` se mide en la lista (`relative`) y la altura parte del contenido de la burbuja
+   (su borde y `py-2`). El lector no lo oye dos veces: la hora de cada mensaje ya dice el día. */
+.chat-day {
+  margin-top: 2.75rem;
+}
+.chat-day:first-child {
+  margin-top: 2rem;
+}
+.chat-day::before {
+  content: attr(data-day);
+  content: attr(data-day) / "";
+  position: absolute;
+  left: 50%;
+  translate: -50% calc(-100% - 1rem - 1px);
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  background-color: var(--surface);
+  color: var(--muted);
+  padding: 0.125rem 0.75rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1rem;
+  white-space: nowrap;
 }
 
 /* Menú móvil del shell (<dialog>): entra desde su borde. Es ocasional, así que se anima; al

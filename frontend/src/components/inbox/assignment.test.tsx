@@ -134,7 +134,7 @@ afterEach(() => {
 });
 
 describe("asignación en la pantalla (F6-05b)", () => {
-  it("en 390 px las acciones van tras «Acciones»: aria-expanded, abre y cierra, Escape devuelve el foco", async () => {
+  it("las acciones van tras «Acciones» (también en escritorio, UX-INBOX-07): aria-expanded, abre y cierra, Escape devuelve el foco", async () => {
     server();
     show();
     await openChat();
@@ -142,15 +142,15 @@ describe("asignación en la pantalla (F6-05b)", () => {
     const controls = toggle.getAttribute("aria-controls")!;
     const panel = () => document.getElementById(controls)!;
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(panel()).toHaveClass("max-lg:hidden"); // plegado en pantallas estrechas
+    expect(panel()).toHaveClass("hidden"); // plegado, en cualquier ancho
     expect(panel()).toContainElement(header().getByRole("button", { name: "Tomar" }));
     expect(panel()).toContainElement(header().getByLabelText("Transferir a"));
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(panel()).not.toHaveClass("max-lg:hidden");
-    expect(panel()).toHaveClass("max-lg:absolute"); // se abre sobre los mensajes, sin empujarlos
-    expect(toggle).toHaveClass("lg:hidden"); // en escritorio no hay botón: siempre abiertas
-    expect(toggle).toHaveClass("h-11"); // 44 px en móvil (UX-INBOX-03b)
+    expect(panel()).not.toHaveClass("hidden");
+    expect(panel()).toHaveClass("absolute"); // se abre sobre los mensajes, sin empujarlos
+    expect(toggle).not.toHaveClass("lg:hidden"); // la cabecera de escritorio queda en dos líneas
+    expect(toggle).toHaveClass("h-11", "lg:h-9"); // 44 px en móvil (UX-INBOX-03b)
     header().getByRole("button", { name: "Tomar" }).focus();
     fireEvent.keyDown(panel(), { key: "Escape" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");

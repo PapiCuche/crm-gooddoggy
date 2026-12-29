@@ -108,7 +108,11 @@ export function useHumanRequest(conversation: Conversation, composing = false) {
     asking && conversation.status === "CLOSED" ? null : (
       <Button
         variant={asking ? "ghost" : "accent"}
-        className={cn("border-border border max-lg:size-11 max-lg:px-0", className)}
+        // UX-INBOX-07: en la línea de la cabecera de escritorio también solo icono (y `title`).
+        className={cn(
+          "border-border border max-lg:size-11 max-lg:px-0 lg:size-9 lg:px-0",
+          className,
+        )}
         title={label}
         aria-disabled={change.isPending}
         onClick={() => {
@@ -118,7 +122,7 @@ export function useHumanRequest(conversation: Conversation, composing = false) {
         }}
       >
         <Hand aria-hidden />
-        <span className="max-lg:sr-only">{label}</span>
+        <span className="sr-only">{label}</span>
       </Button>
     );
   const button = action("order-3 max-sm:group-data-composing:hidden lg:order-2");
