@@ -68,7 +68,8 @@ def alert(failed: int, errors: list[str], aborted: bool) -> dict[str, Any]:
             "aborted": aborted}  # fmt: skip
 
 
-FINGERPRINT = ["discovery.pass_incomplete", "messages_queued_open"]
+INCOMPLETE = "discovery.pass_incomplete"
+FINGERPRINT = [INCOMPLETE, "messages_queued_open"]
 
 
 # --- La vuelta: filas en orden de id, sin base -------------------------------------------------
@@ -243,41 +244,73 @@ def test_a_database_failure_in_one_organization_leaves_the_others_their_turn(
     assert len(log.reports) == 1  # una pasada sin fallos no avisa
 
 
+@contextmanager
+def reads(sql: str) -> Iterator[list[UUID]]:
+    """Las organizaciones en cuyo scope se lanzó `sql` (el orden en que la pasada las prueba)."""
+    tried: list[UUID] = []
+
+    def seen(execute: Any, text: str, params: Any, many: bool, context: dict[str, Any]) -> Any:
+        if text.startswith(sql) and (ctx := current()) is not None:
+            tried.append(ctx.organization_id)
+        return execute(text, params, many, context)
+
+    with connection.execute_wrapper(seen):
+        yield tried
+
+
 @pytest.mark.parametrize("broken", ["first", "second"])
-def test_a_cut_connection_stops_the_pass_and_the_next_pass_tries_the_rest(
+def test_a_cut_connection_stops_the_pass_and_never_starves_the_organizations_after_it(
     world: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch, log: Log, broken: str
 ) -> None:
     """Con la conexión caída, cada organización que queda esperaría su `connect_timeout`: la pasada
-    para enseguida y no prueba las que quedan. El cursor vuelve a donde empezó la pasada, así que
-    la siguiente (con la conexión de vuelta) prueba también las que no se probaron."""
+    para enseguida y no prueba las que quedan. La siguiente empieza por ellas, así que una que corta
+    **siempre** (un `query_timeout` del pooler, un `pg_terminate_backend`, un OOM) no deja sin
+    turno a las que van detrás; ella vuelve cuando el círculo la alcanza."""
     due_in_both(world, migrator)
     first, second = sorted((world.a, world.b))
     bad = first if broken == "first" else second
-    monkeypatch.setattr(discovery, "PAGE", 1)
-    monkeypatch.setattr(discovery, "PAGES", 2)  # las dos en una pasada; el cursor, tras la segunda
-    tried: list[UUID] = []
-
-    def seen(execute: Any, sql: str, params: Any, many: bool, context: dict[str, Any]) -> Any:
-        if sql.startswith(QUEUED_DUE) and (ctx := current()) is not None:
-            tried.append(ctx.organization_id)
-        return execute(sql, params, many, context)
-
-    monkeypatch.setattr(discovery, "QUEUED_DUE", failing("cut", bad))
-    with connection.execute_wrapper(seen):
-        got = tasks.queued_organizations(T + HOUR, 10)
-    assert (got, tried) == (([], [first]) if bad == first else ([first], [first, second]))
-    assert discovery._NEXT == {"messages_queued_open": None}  # donde empezó
-    assert log.calls[-1] == ("error", "discovery.pass_incomplete",
-                             alert(1, ["OperationalError"], True))  # fmt: skip
-    assert log.calls[0][2]["sqlstate"] == "57P01" and len(log.calls) == 2
-    assert log.reports == [
-        ("discovery.pass_incomplete", alert(1, ["OperationalError"], True), FINGERPRINT)
-    ]
+    monkeypatch.setattr(discovery, "QUEUED_DUE", failing("cut", bad))  # para siempre
+    got, tried = [], []
+    for _ in range(3):
+        with reads(QUEUED_DUE) as seen:
+            got.append(tasks.queued_organizations(T + HOUR, 10))
+        tried.append(seen)
+    if bad == first:  # la primera pasada para en ella; las siguientes empiezan por la otra
+        assert got == [[], [second], [second]]
+        assert tried == [[first], [second, first], [second, first]]
+        assert discovery._NEXT == {"messages_queued_open": first}  # justo tras la que cortó
+    else:
+        assert got == [[first]] * 3 and tried == [[first, second]] * 3
+    cut = alert(1, ["OperationalError"], True)
+    assert [c for c in log.calls if c[0] == "error"] == [("error", INCOMPLETE, cut)] * 3
+    assert {c[2]["sqlstate"] for c in log.calls if c[0] == "warning"} == {"57P01"}
+    assert log.reports == [(INCOMPLETE, cut, FINGERPRINT)] * 3  # uno por pasada
     monkeypatch.setattr(discovery, "QUEUED_DUE", QUEUED_DUE)  # la conexión, de vuelta
-    tried.clear()
-    with connection.execute_wrapper(seen):
+    with reads(QUEUED_DUE) as seen:
         assert tasks.queued_organizations(T + HOUR, 10) == [world.b, world.a]
-    assert tried == [first, second]
+    assert sorted(seen) == [first, second]
+
+
+def test_a_health_pass_cut_by_one_organization_resumes_at_the_first_account_of_the_next(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, log: Log
+) -> None:
+    """Las cuentas de A y B se intercalan por id: tras el corte en A, el cursor queda en la fila
+    anterior a la primera cuenta de B, así que la pasada siguiente empieza por B."""
+    x1 = account(world.a)  # `uuid7`: el orden de alta es el orden de id
+    y1 = account(world.b, "100000000000021", external_parent_id=THEIRS)
+    x2 = account(world.a, "100000000000022")
+    assert [pk for _, pk in discovery.candidates("channel_accounts_health_open")] == [x1, y1, x2]
+    discovery._NEXT.clear()
+    cutting = (
+        f"(CASE WHEN {fails_in(world.a)} THEN pg_terminate_backend(pg_backend_pid()) ELSE true END)"
+    )
+    monkeypatch.setattr(discovery, "HEALTH_DUE", f"{discovery.HEALTH_DUE} AND {cutting}")
+    later = T.replace(year=2100)
+    assert tasks.health_due(later, 10) == []
+    assert discovery._NEXT == {"channel_accounts_health_open": x1}  # la fila antes de la de B
+    assert tasks.health_due(later, 10) == [(world.b, y1)]  # y en cada pasada, aunque A siga
+    assert tasks.health_due(later, 10) == [(world.b, y1)]
+    assert [c[2]["aborted"] for c in log.calls if c[0] == "error"] == [True] * 3
 
 
 def cause(code: str | None) -> BaseException | None:

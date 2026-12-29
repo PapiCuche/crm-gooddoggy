@@ -10,7 +10,8 @@ este proceso sigue donde quedó. Una pasada que empieza a mitad y llega al final
 desde el principio hasta donde empezó (incluido), así que ve cada fila como mucho una vez y nadie se
 queda sin turno (F7-13d28). El orden («la más atrasada primero») vale sobre todo lo que la pasada
 ve. Cada organización se lee en su propia transacción: un fallo de la base en una (también un
-tiempo agotado) se registra y la pasada sigue con las demás; uno de la conexión para la pasada.
+tiempo agotado) se registra y la pasada sigue con las demás; uno de la conexión para la pasada y
+la siguiente empieza por las que no se probaron.
 Nunca dentro de un `tenant_scope`: el de cada organización no se anida con otro
 (`TenantContextError`)."""
 
@@ -107,20 +108,31 @@ def broken(error: Error) -> bool:
     return code is not None and (code.startswith("08") or code.startswith("57P0"))
 
 
+def _resume(function: str, rows: list[Row], untried: list[UUID]) -> None:
+    """Tras un corte: la pasada siguiente empieza por la primera fila de las organizaciones sin
+    probar (el cursor, en la fila anterior). La que cortó vuelve cuando el círculo llega a ella,
+    así que una que corta siempre no deja sin turno a las que van detrás."""
+    left = set(untried)
+    first = next((n for n, row in enumerate(rows) if row[0] in left), None)
+    if first:  # nunca la 0: antes va al menos una fila de la que cortó
+        _NEXT[function] = rows[first - 1][-1]
+
+
 def _each(
-    function: str, organization_ids: list[UUID], read: Callable[[UUID, Any], list[Any]],
-    start: UUID | None,
-) -> list[tuple[UUID, list[Any]]]:  # fmt: skip
-    """`read` en el scope de cada organización, cada una en su transacción. Un fallo de la base
-    de una organización (también un tiempo agotado) la deja fuera solo a ella; uno de la conexión
-    (`broken`) para la pasada enseguida, sin probar las demás contra una base que no contesta, y
-    la siguiente vuelve a empezar desde `start`. Se registra el id, el tipo del error y su código,
-    nunca su texto, y una sola alerta por pasada (registro y Sentry, sin ids ni texto). Un fallo
-    que no es de la base (del código) no se esconde: para la pasada."""
+    function: str, rows: list[Row], read: Callable[[UUID, Any], list[Any]]
+) -> list[tuple[UUID, list[Any]]]:
+    """`read` en el scope de cada organización de `rows` (en el orden en que aparecen), cada una
+    en su transacción. Un fallo de la base de una organización (también un tiempo agotado) la
+    deja fuera solo a ella; uno de la conexión (`broken`) para la pasada enseguida, sin probar las
+    demás contra una base que no contesta, y la siguiente empieza por las que no se probaron. Se
+    registra el id, el tipo del error y su código, nunca su texto, y una sola alerta por pasada
+    (registro y Sentry, sin ids ni texto). Un fallo que no es de la base (del código) no se
+    esconde: para la pasada."""
+    organization_ids = list(dict.fromkeys(row[0] for row in rows))
     done: list[tuple[UUID, list[Any]]] = []
     failed: Counter[str] = Counter()
     aborted = False
-    for organization_id in organization_ids:
+    for n, organization_id in enumerate(organization_ids):
         try:
             with (
                 tenant_scope(TenantContext(organization_id, "celery")),
@@ -133,7 +145,7 @@ def _each(
                            organization_id=str(organization_id), error=type(error).__name__,
                            sqlstate=getattr(error.__cause__, "sqlstate", None))  # fmt: skip
             if aborted := broken(error):
-                _NEXT[function] = start  # lo que quedó sin probar, en la pasada siguiente
+                _resume(function, rows, organization_ids[n + 1 :])
                 break
     if failed:
         context = {"function": function, "failed": failed.total(), "errors": sorted(failed),
@@ -159,8 +171,8 @@ def health_due(before: dt.datetime, limit: int) -> list[tuple[UUID, UUID]]:
     if not (cap := _cap(limit, 500)):
         return []
     accounts: dict[UUID, list[UUID]] = {}
-    start = _NEXT.get("channel_accounts_health_open")
-    for organization_id, account_id in candidates("channel_accounts_health_open"):
+    found = candidates("channel_accounts_health_open")
+    for organization_id, account_id in found:
         accounts.setdefault(organization_id, []).append(account_id)
 
     def read(organization_id: UUID, cursor: Any) -> list[Any]:
@@ -168,7 +180,7 @@ def health_due(before: dt.datetime, limit: int) -> list[tuple[UUID, UUID]]:
         return list(cursor.fetchall())
 
     due: list[tuple[dt.datetime | None, UUID, UUID]] = []
-    for organization_id, rows in _each("channel_accounts_health_open", [*accounts], read, start):
+    for organization_id, rows in _each("channel_accounts_health_open", found, read):
         due += [(at, pk, organization_id) for pk, at in rows]
     due.sort(key=lambda row: (row[0] is not None, row[0] or before, row[1]))
     return [(organization_id, pk) for _, pk, organization_id in due[:cap]]
@@ -185,9 +197,7 @@ def organizations(function: str, sql: str, before: dt.datetime, limit: int) -> l
         return list(cursor.fetchall())
 
     oldest: list[tuple[dt.datetime, UUID]] = []
-    start = _NEXT.get(function)
-    found = [organization_id for (organization_id,) in candidates(function)]
-    for organization_id, [(at,)] in _each(function, found, read, start):
+    for organization_id, [(at,)] in _each(function, candidates(function), read):
         if at is not None:
             oldest.append((at, organization_id))
     return [organization_id for _, organization_id in sorted(oldest)[:cap]]
