@@ -16,6 +16,8 @@ export interface ChannelRef {
   readonly text_max: number;
   /** `CHARACTERS` (puntos de código) o `BYTES` (UTF-8, Instagram). */
   readonly text_unit: TextUnitEnum;
-  /** Si una respuesta puede llevar un adjunto (no en Messenger ni en Instagram). */
+  /** Si una respuesta puede llevar un adjunto (imagen JPEG o PNG, o PDF). En Instagram y Messenger, solo con `META_MEDIA_SEND_ENABLED` en el servidor (ADR-054 C6). */
   readonly accepts_media: boolean;
+  /** Si un adjunto puede llevar pie de foto (no en Messenger ni en Instagram, MEDIA-07): sin él, el archivo sale solo. */
+  readonly accepts_caption: boolean;
 }
