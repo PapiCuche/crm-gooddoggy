@@ -42,12 +42,14 @@ OLD = {  # la firma anterior, con lo que hace ahora con la hora que se le pasa
     "public.messages_sending_organizations(timestamptz, integer)": "SELECT {}(%s, 50)",
     "public.channel_accounts_sync_due(interval, interval, integer)": "SELECT * FROM {}(%s, %s, 50)",
 }
+# F7-13d26 (#1447): las firmas anteriores de la imagen anterior, que solo pasan a la nueva (sus
+# pruebas, en `test_ingest_aligned_windows`): una ventana alineada y cerrada, o 90 días fijos.
+DELEGATED = {
+    "public.meta_ingest_counts(timestamptz, timestamptz)": "meta_ingest_window_counts(v_n)",
+    "public.webhook_ingress_purge(integer, integer)": "webhook_ingress_purge_expired(p_limit)",
+}
 # Las que reciben una hora y sí la usan, con su razón (y el work item que las revisa).
 ALLOWED = {
-    "public.meta_ingest_counts(timestamptz, timestamptz)":
-        "solo conteos de toda la plataforma, sin ids ni organización (ventanas alineadas: #1447)",
-    "public.webhook_ingress_purge(integer, integer)":
-        "borra la ingesta vencida (1..90 días) y solo devuelve cuántas (revisión: #1447)",
     "public.webhook_ingress_claim(integer, integer)":
         "`p_lease_seconds` es lo que dura el reclamo (10..900 s); elige por `now()`",
     "public.webhook_ingress_claim_kinds(integer, integer, boolean)":
@@ -153,9 +155,15 @@ def test_no_definer_function_crm_app_can_call_filters_by_a_time_the_caller_picks
         " FROM unnest(%s::text[]) f"
     )
     named, wanted = (
-        migrator.execute(canon, [list(f)]).fetchone() for f in (found, {**OLD, **ALLOWED})
+        migrator.execute(canon, [list(f)]).fetchone()
+        for f in (found, {**OLD, **DELEGATED, **ALLOWED})
     )
     assert named == wanted  # una nueva con esa forma: falla aquí
+    for signature, call in DELEGATED.items():  # pasan a la nueva; la purga no lee `p_days`
+        body = migrator.execute(
+            "SELECT prosrc FROM pg_proc WHERE oid = %s::regprocedure", [signature]
+        ).fetchone()
+        assert body is not None and call in body[0] and "p_days" not in body[0], signature
     lease = "greatest(10, least(coalesce(p_lease_seconds, 60), 900))"
     for name in (
         "webhook_ingress_claim",

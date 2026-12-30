@@ -1,6 +1,7 @@
 """F7-11a: métricas y alertas mínimas de la ingesta de Meta (`apps.conversations.ingest_alerts`,
-migraciones `0031` y `0032`; ADR-011, ADR-029 §3). PostgreSQL real con `crm_app` y el simulador
-de Meta."""
+migraciones `0031`, `0032` y `0110`; ADR-011, ADR-029 §3). PostgreSQL real con `crm_app` y el
+simulador de Meta. La base solo cuenta ventanas ya cerradas (F7-13d26): lo de la ventana en curso se
+fecha atrás antes de barrer."""
 
 import datetime as dt
 import logging
@@ -33,7 +34,9 @@ __all__ = ["channel", "world"]  # las fixtures, para pytest
 pytestmark = pytest.mark.usefixtures("tenant_db")
 DB = psycopg.Connection[Any]
 W = ingest_alerts.WINDOW
-COUNTS = "SELECT * FROM public.meta_ingest_counts(%s, %s)"
+SECOND = dt.timedelta(seconds=1)
+COUNTS = "SELECT * FROM public.meta_ingest_window_counts(%s)"
+OLD_COUNTS = "SELECT * FROM public.meta_ingest_counts(%s, %s)"  # la de la imagen anterior
 PRIVATE = "Texto privado del cliente 987654321"
 WRONG = "meta-sim-wrong-app-secret-not-real"  # noqa: S105 — ficticio
 ALL = {"signature_invalid", "ingress_failed", "ingress_dead", "ingress_lag_seconds",
@@ -120,6 +123,20 @@ def signatures(migrator: DB, bucket: int, count: int) -> None:
     )
 
 
+def back(migrator: DB, windows: int) -> None:
+    """Fecha `windows` ventanas atrás los fallos de la ingesta y los contadores de firmas: la base
+    solo cuenta ventanas cerradas y su reloj no se mueve."""
+    migrator.execute(
+        "UPDATE webhook_failures SET created_at = created_at - make_interval(secs => %s)",
+        [windows * W],
+    )
+    migrator.execute(
+        "UPDATE login_throttles SET key = 'mwh:sig:' || (substr(key, 9)::bigint - %s)"
+        " WHERE key LIKE 'mwh:sig:%%'",
+        [windows],
+    )
+
+
 def lagging(migrator: DB, seconds: int) -> None:
     put("wa:msg:late")
     migrator.execute(
@@ -179,11 +196,11 @@ def test_a_window_that_was_skipped_is_caught_up_but_the_lag_only_counts_now(
     world: SimpleNamespace, migrator: DB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = bucket_now()
-    failures(migrator, now - 2, 8)
+    failures(migrator, now - 3, 8)
     lagging(migrator, 3600)
-    # Beat se saltó la ventana `now - 2`: la recoge la pasada siguiente, y el retraso sale una vez.
-    assert sweep(monkeypatch, now) == ["ingress_dead", "ingress_lag_seconds"]
-    assert sweep(monkeypatch, now + 1) == ["ingress_lag_seconds"]  # sigue parada: otra ventana
+    # Beat se saltó la ventana `now - 3`: la recoge la pasada siguiente, y el retraso sale una vez.
+    assert sweep(monkeypatch, now - 1) == ["ingress_dead", "ingress_lag_seconds"]
+    assert sweep(monkeypatch, now) == ["ingress_lag_seconds"]  # sigue parada: otra ventana
 
 
 def test_policy_refusals_are_measured_but_never_alert_and_a_raised_threshold_holds(
@@ -192,13 +209,13 @@ def test_policy_refusals_are_measured_but_never_alert_and_a_raised_threshold_hol
 ) -> None:  # fmt: skip
     caplog.set_level(logging.INFO)
     now = bucket_now()
-    failed_sends(world, migrator, now - 1, *settings.META_ALERT_QUIET_CODES)
-    assert sweep(monkeypatch, now) == [] and "WINDOW_CLOSED" in caplog.text  # medido, sin alerta
+    failed_sends(world, migrator, now - 3, *settings.META_ALERT_QUIET_CODES)
+    assert sweep(monkeypatch, now - 2) == [] and "WINDOW_CLOSED" in caplog.text  # sin alerta
     settings.META_ALERTS = settings.META_ALERTS | {"outbound_failed": 3}
-    failed_sends(world, migrator, now, "PROVIDER_ERROR", "PROVIDER_ERROR")
-    assert sweep(monkeypatch, now + 1) == []  # 2 de 3
+    failed_sends(world, migrator, now - 2, "PROVIDER_ERROR", "PROVIDER_ERROR")
+    assert sweep(monkeypatch, now - 1) == []  # 2 de 3
     settings.META_ALERTS = settings.META_ALERTS | {"outbound_failed": 0, "ingress_dead": 0}
-    assert sweep(monkeypatch, now + 2) == []  # un umbral a 0 no dispara sin datos
+    assert sweep(monkeypatch, now) == []  # un umbral a 0 no dispara sin datos
 
 
 def test_a_burst_of_bad_signatures_through_the_webhook_counts_without_a_write_per_request(
@@ -229,7 +246,8 @@ def test_a_burst_of_bad_signatures_through_the_webhook_counts_without_a_write_pe
     assert migrator.execute(
         "SELECT updated_at FROM login_throttles WHERE key = %s", [found[0][0]]
     ).fetchone() == (at(bucket + 1, 0),)
-    assert sweep(monkeypatch, bucket + 1) == ["signature_invalid"]
+    back(migrator, 1)  # la base solo cuenta una ventana cerrada
+    assert sweep(monkeypatch, bucket) == ["signature_invalid"]
     assert post(webhooks.deliver(body)).status_code == 200  # una firma buena no cuenta
     assert migrator.execute("SELECT sum(failures) FROM login_throttles WHERE key LIKE 'mwh:sig:%%'"
                             ).fetchone() == (26,)  # fmt: skip
@@ -262,11 +280,12 @@ def test_the_acceptance_with_the_simulator_a_dead_a_burst_and_a_failed_send_aler
     migrator.execute("UPDATE webhook_ingress SET attempts = 7")
     claimed = ingress.claim()
     assert [ingress.mark(item, "FAILED", reason="ERROR") for item in claimed] == ["DEAD"]
-    failed_sends(world, migrator, bucket_now(), "PROVIDER_ERROR", when=timezone.now())
+    failed_sends(world, migrator, 0, "PROVIDER_ERROR", when=timezone.now() - 2 * W * SECOND)
     now = bucket_now()  # todo lo de arriba, en la ventana en curso o la anterior
-    fired = sweep(monkeypatch, now + 1) + sweep(monkeypatch, now + 2)
+    back(migrator, 2)  # y dos ventanas atrás: la base solo cuenta las cerradas
+    fired = sweep(monkeypatch, now - 1) + sweep(monkeypatch, now)
     assert sorted(fired) == ["ingress_dead", "outbound_failed", "signature_invalid"]
-    assert sweep(monkeypatch, now + 2) == []
+    assert sweep(monkeypatch, now) == []
     leaks = (PRIVATE, CUSTOMER, "wamid.9", TEST_APP_SECRET, WRONG, "Cliente de prueba")
     for leak in leaks:
         assert leak not in caplog.text and leak not in str(fresh.messages), leak
@@ -321,22 +340,17 @@ def test_with_the_channel_off_the_sweep_does_nothing(
     assert migrator.execute("SELECT count(*) FROM login_throttles").fetchone() == (0,)
 
 
-@pytest.mark.parametrize(
-    "start, end",
-    [
-        (None, dt.datetime(2026, 1, 1, tzinfo=dt.UTC)),
-        (dt.datetime(2026, 1, 1, tzinfo=dt.UTC), None),
-        (dt.datetime(2026, 1, 1, tzinfo=dt.UTC), dt.datetime(2026, 1, 1, tzinfo=dt.UTC)),
-        (dt.datetime(2026, 1, 2, tzinfo=dt.UTC), dt.datetime(2026, 1, 1, tzinfo=dt.UTC)),
-        (dt.datetime(2026, 1, 1, tzinfo=dt.UTC), dt.datetime(2026, 1, 2, 0, 0, 1, tzinfo=dt.UTC)),
-    ],
-)
-def test_the_counts_function_refuses_a_window_it_cannot_trust(
-    start: dt.datetime | None, end: dt.datetime | None
-) -> None:
-    with connection.cursor() as cursor, pytest.raises(DatabaseError) as error:
-        cursor.execute(COUNTS, [start, end])
-    assert error.value.__cause__.sqlstate == "22023"  # type: ignore[union-attr]
+def test_the_counts_function_refuses_a_window_it_cannot_trust() -> None:
+    """Solo una ventana cerrada por el reloj de la base: ni la en curso, ni futura, ni `NULL`."""
+    now = bucket_now()
+    for window in (None, -1, -(10**15), now, now + 1, 10**15):
+        with connection.cursor() as cursor, pytest.raises(DatabaseError) as error:
+            cursor.execute(COUNTS, [window])
+        assert error.value.__cause__.sqlstate == "22023", window  # type: ignore[union-attr]
+        assert str(error.value.__cause__).startswith("argumentos no válidos")  # sin cifras
+    with connection.cursor() as cursor:
+        cursor.execute(COUNTS, [now - 1])  # la última cerrada, y la más vieja posible
+        cursor.execute(COUNTS, [0])
 
 
 def test_the_counts_function_gives_only_counts_and_closed_codes_and_is_locked_down(
@@ -362,7 +376,7 @@ def test_the_counts_function_gives_only_counts_and_closed_codes_and_is_locked_do
         " received_at = now() - interval '2 hours'"
     )
     with connection.cursor() as cursor:  # como `crm_app`, sin tenant: cruza solo por la función
-        cursor.execute(COUNTS, [at(now - 1, 0), at(now, 0)])
+        cursor.execute(COUNTS, [now - 1])
         assert [c.name for c in cursor.description] == ["metric", "code", "total"]
         found = {(m, c): t for m, c, t in cursor.fetchall()}
     assert found == {
@@ -376,15 +390,17 @@ def test_the_counts_function_gives_only_counts_and_closed_codes_and_is_locked_do
     with connection.cursor() as cursor:  # RLS: sin tenant, `crm_app` no ve ningún mensaje
         cursor.execute("SELECT count(*) FROM messages")
         assert cursor.fetchone() == (0,)
-    row = migrator.execute(
-        "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, p.provolatile,"
-        " has_function_privilege('public', p.oid, 'EXECUTE'),"
-        " has_function_privilege('crm_app', p.oid, 'EXECUTE')"
-        " FROM pg_proc p WHERE p.oid = 'public.meta_ingest_counts(timestamptz, timestamptz)'"
-        "::regprocedure"
-    ).fetchone()
-    assert row == (True, "crm_migrator", ["search_path=pg_catalog, public, pg_temp"], "s", False,
-                   True)  # fmt: skip
+    for signature in ("meta_ingest_window_counts(bigint)",
+                      "meta_ingest_counts(timestamptz, timestamptz)"):  # fmt: skip
+        row = migrator.execute(
+            "SELECT p.prosecdef, pg_get_userbyid(p.proowner), p.proconfig, p.provolatile,"
+            " has_function_privilege('public', p.oid, 'EXECUTE'),"
+            " has_function_privilege('crm_app', p.oid, 'EXECUTE')"
+            " FROM pg_proc p WHERE p.oid = %s::regprocedure",
+            [f"public.{signature}"],
+        ).fetchone()
+        assert row == (True, "crm_migrator", ["search_path=pg_catalog, public, pg_temp"], "s",
+                       False, True), signature  # fmt: skip
 
 
 def test_a_temp_table_cannot_shadow_the_counts(migrator: DB) -> None:
@@ -394,8 +410,10 @@ def test_a_temp_table_cannot_shadow_the_counts(migrator: DB) -> None:
             "CREATE TEMP TABLE webhook_failures (created_at timestamptz, attempt integer)"
         )
         cursor.execute("INSERT INTO pg_temp.webhook_failures VALUES (%s, 8)", [at(now - 1)])
-        cursor.execute(COUNTS, [at(now - 1, 0), at(now, 0)])
+        cursor.execute(COUNTS, [now - 1])
         assert ("ingress_dead", None, 0) in cursor.fetchall()  # la fila falsa no cuenta
+        cursor.execute(OLD_COUNTS, [at(now - 1, 0), at(now, 0)])
+        assert ("ingress_dead", None, 0) in cursor.fetchall()  # tampoco por la anterior
     connection.close()
 
 

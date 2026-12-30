@@ -10,7 +10,6 @@ import logging
 import threading
 import time
 from collections.abc import Iterator, Sequence
-from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import quote
@@ -19,7 +18,6 @@ import psycopg
 import pytest
 from django.core.management import call_command
 from django.db import DatabaseError, DataError, OperationalError, connection, transaction
-from django.utils import timezone
 from psycopg.errors import NumericValueOutOfRange
 from psycopg.types.json import Jsonb
 
@@ -366,12 +364,16 @@ def test_a_refusal_counts_as_dead_for_the_ingest_alerts(migrator: DB) -> None:
     item = SimpleNamespace(kind="message", key="wa:msg:d", waba_id=WABA_ID, phone_number_id=None,
                            payload={"id": "d"})  # fmt: skip
     assert ingress.refuse(item, "22023") is True
-    now = timezone.now()
+    closed = migrator.execute("SELECT floor(extract(epoch FROM now()) / 300)::bigint - 1")
+    window = closed.fetchone()[0]  # type: ignore[index]
+    migrator.execute(  # la base solo cuenta una ventana cerrada (F7-13d26)
+        "UPDATE webhook_failures SET created_at = to_timestamp(%s * 300 + 1)", [window]
+    )
     with connection.cursor() as cursor:
         cursor.execute(
-            "SELECT metric, total FROM public.meta_ingest_counts(%s, %s)"
+            "SELECT metric, total FROM public.meta_ingest_window_counts(%s)"
             " WHERE metric IN ('ingress_dead', 'ingress_failed')",
-            [now - timedelta(hours=1), now + timedelta(minutes=1)],
+            [window],
         )
         found = dict(cursor.fetchall())
     assert found == {"ingress_dead": 1, "ingress_failed": 0}
