@@ -153,7 +153,8 @@ def test_an_ambiguous_attachment_never_releases_its_caption_until_it_gives_up(
     world: SimpleNamespace, graph: FakePageGraph, migrator: Any, monkeypatch: pytest.MonkeyPatch,
     settings: Any, outcome: str,
 ) -> None:  # fmt: skip
-    """Ambiguo o caído tras el POST: ni el plazo, ni su eco, ni un «aceptado» tardío lo liberan."""
+    """Ambiguo o caído tras el POST: ni el plazo, ni su eco, ni un «aceptado» antes del eco lo
+    liberan (el «aceptado» que llega después del eco sí: abajo)."""
     attached, caption = pair(world)
     graph.then("ok", outcome)
     assert deliver(world, attached).delivery_status == "SENDING"  # Meta pudo recibirlo
@@ -176,6 +177,28 @@ def test_an_ambiguous_attachment_never_releases_its_caption_until_it_gives_up(
     closed = state(world, caption)
     assert (closed.delivery_status, closed.provider_error_code) == ("FAILED", "RETRIES_EXHAUSTED")
     assert texts(graph) == [] and queued_events(migrator, caption) == 0
+
+
+def test_a_late_acceptance_after_the_echo_reconciled_the_deadline_releases_the_caption_once(
+    world: SimpleNamespace, graph: FakePageGraph, migrator: Any
+) -> None:
+    """El plazo lo cierra `PROVIDER_UNKNOWN`, el eco prueba que Meta lo recibió (`SENT`) y llega
+    el «aceptado» tardío del adaptador: se libera, una vez. Sin eco, nunca (arriba)."""
+    attached, caption = pair(world)
+    graph.then("ok", "timeout_after")
+    assert deliver(world, attached).delivery_status == "SENDING"
+    migrator.execute("UPDATE messages SET sending_at = now() - interval '1 hour' WHERE id = %s",
+                     [attached.pk])  # fmt: skip
+    assert tasks.sweep_sending() == 1
+    echo(world, attached)
+    assert state(world, attached).delivery_status == "SENT"  # lo reconcilió el eco
+    assert state(world, caption).held_for_id == attached.pk  # el eco solo no libera
+    late = SendResult(True, external_id="m_SIMOUT000001")
+    for _ in range(2):  # el «aceptado» tardío, y otra vez: una sola liberación
+        with tenant_scope(ctx(world.a)) as tenant:
+            assert commands.settle_outbound(tenant, message_id=attached.pk, result=late) is None
+    assert state(world, caption).held_for_id is None and queued_events(migrator, caption) == 1
+    assert deliver(world, caption).delivery_status == "SENT" and texts(graph) == [SAID]
 
 
 def test_an_echo_before_the_adapter_answer_releases_the_caption_exactly_once(
