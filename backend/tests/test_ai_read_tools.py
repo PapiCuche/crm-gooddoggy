@@ -56,8 +56,11 @@ def run(world: Any, name: str, data: Any) -> tuple[registry.Invocation, dict[str
 
 
 # Cada ejecución trae UUID y horas nuevos, y una cifra corta cae dentro por azar: `30.00` en
-# `…T22:37:30.002436…` (QA-FLAKY-01, #1380). En ellos solo cuenta el valor entero.
-UUID_OR_TIME = r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-][\d:]+)?"
+# `…T22:37:30.002436…` (QA-FLAKY-01, #1380). En ellos solo cuenta el valor entero. La hora, con
+# su forma exacta: ni `…T4268` es una hora ni la zona se traga una cifra pegada (QA-FLAKY-01b).
+UUID = r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+TIME = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{3}(\d{3})?)?(Z|[+-]\d\d:\d\d)?"
+UUID_OR_TIME = f"{UUID}|{TIME}"
 RANDOM = re.compile(UUID_OR_TIME)
 
 
@@ -84,8 +87,13 @@ def test_leaks_reads_the_json_values_not_the_raw_text() -> None:
     pk, at = "5281aaaa-1013-4268-b30a-000000000000", "2026-12-24T22:37:30.002436+00:00"
     assert leaks(json.dumps({"id": pk, "as_of": at}), "5281", "4268", "30.00") == []  # CI, #1380
     for shown in ('{"n":4268}', '{"amount":30.00}', '{"t":"quedan 4268"}', f'{{"id":"x{pk}"}}',
-                  f'{{"{pk}":1}}', f'{{"id":"{pk}"}}', f'{{"as_of":"{at} 4268"}}'):  # fmt: skip
+                  f'{{"{pk}":1}}', f'{{"id":"{pk}"}}', f'{{"as_of":"{at} 4268"}}',
+                  f'{{"as_of":"{at}4268"}}', f'{{"as_of":"{at[:-6]}4268"}}',
+                  '{"as_of":"2026-12-24T4268"}',
+                  '{"as_of":"2026-12-24T22:37:30+4268"}'):  # fmt: skip
         assert leaks(shown, "4268", "30.00", pk) != [], shown
+    for glued in (f"{at}4268", f"{at[:-6]}4268", f"4268{at}", f"{pk}4268", "2026-12-24T4268"):
+        assert "4268" in RANDOM.sub("-", glued), glued  # en un log: la cifra pegada sigue ahí
 
 
 def allow(world: Any, *codes: str) -> None:
