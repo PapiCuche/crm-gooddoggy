@@ -167,7 +167,7 @@ NOT_FAILED = ~models.Q(delivery_status=Delivery.FAILED) | models.Q(
     provider_error_code="PROVIDER_UNKNOWN"
 )
 # MEDIA-07b: un pie retenido es un texto saliente que solo espera en cola o falla: nunca se
-# reclama (`SENDING`) ni sale, tampoco con el código de antes (`0106`).
+# reclama (`SENDING`) ni sale, tampoco con el código de antes (`0108`).
 HELD_CK = models.CheckConstraint(
     condition=models.Q(held_for_id__isnull=True)
     | (
@@ -858,7 +858,7 @@ class Message(TenantModel):
     revoked_at = models.DateTimeField(null=True, blank=True)
     edits = models.JSONField(null=True, blank=True)
     # MEDIA-07b: el pie de un adjunto a Instagram o Messenger retenido hasta que Meta acepte ese
-    # adjunto (su id; FK compuesta, `0106`). Retenido, nunca sale (`messages_held_ck`).
+    # adjunto (su id; FK compuesta, `0108`). Retenido, nunca sale (`messages_held_ck`).
     held_for_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

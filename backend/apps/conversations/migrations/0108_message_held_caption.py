@@ -9,7 +9,7 @@ aceptarse).
 - `crm_app` actualiza la columna (`GRANT UPDATE`): liberarlo la vacía.
 
 `messages` es la tabla más grande: FK y `CHECK` nacen `NOT VALID` con `lock_timeout` de 5 s y la
-`0107` los valida. Desplegar y volver atrás (ADR-033 §7): la imagen anterior nunca escribe la
+`0109` los valida. Desplegar y volver atrás (ADR-033 §7): la imagen anterior nunca escribe la
 columna. Hacia atrás se niega mientras quede un pie retenido en cola (saldría sin su adjunto)."""
 
 from typing import Any
@@ -59,7 +59,7 @@ def backward(apps: Any, editor: Any) -> None:
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("conversations", "0105_social_ingress_arrival_ids"),
+        ("conversations", "0107_social_other_rekey"),
     ]
 
     operations = [

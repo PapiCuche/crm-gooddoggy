@@ -409,9 +409,9 @@ def test_the_migration_goes_back_only_without_a_held_caption_and_forward_again(
 ) -> None:
     attached, caption = pair(world)
     with as_migrator(), pytest.raises(RuntimeError, match="retenidos"):  # saldría sin su adjunto
-        call_command("migrate", "conversations", "0105", verbosity=0)
+        call_command("migrate", "conversations", "0107", verbosity=0)
     migrator.execute("DELETE FROM messages WHERE id = ANY(%s)", [[caption.pk, attached.pk]])
     with as_migrator():
-        call_command("migrate", "conversations", "0105", verbosity=0)
+        call_command("migrate", "conversations", "0107", verbosity=0)
         call_command("migrate", "conversations", verbosity=0)
     assert migrator.execute(VALID).fetchone() == (2,)

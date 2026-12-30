@@ -1,4 +1,4 @@
-"""MEDIA-07b: valida la FK y el `CHECK` que la `0106` dejó `NOT VALID`, con `SHARE UPDATE
+"""MEDIA-07b: valida la FK y el `CHECK` que la `0108` dejó `NOT VALID`, con `SHARE UPDATE
 EXCLUSIVE` (no impide leer ni escribir) y `lock_timeout` de 5 s. Hacia atrás no hace nada."""
 
 from django.db import migrations
@@ -8,7 +8,7 @@ CONSTRAINTS = ("messages_held_for_fk", "messages_held_ck")
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("conversations", "0106_message_held_caption"),
+        ("conversations", "0108_message_held_caption"),
     ]
 
     operations = [
