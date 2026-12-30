@@ -38,6 +38,7 @@ __all__ = ["channel", "social_world", "world"]  # las fixtures, para pytest
 DB = psycopg.Connection[Any]
 DATABASE = pytest.mark.usefixtures("tenant_db", "no_realtime_broker")
 MINE = import_module("apps.conversations.migrations.0105_social_ingress_arrival_ids")
+LATEST = import_module("apps.conversations.migrations.0106_social_other_hash_from_key")
 WITH_ID = "SELECT public.webhook_ingress_insert_social_with_id(%s, %s, %s, %s, %s, %s, %s)"
 OLD = "SELECT public.webhook_ingress_insert_social(%s, %s, %s, %s, %s, %s)"
 ARGS = "text, text, text, text, text, jsonb"
@@ -305,7 +306,8 @@ def test_the_migration_adds_the_function_and_wraps_the_old_one_in_place_both_way
     assert back[0][0] == now[0][0]  # mismo OID: nunca deja de existir
     assert back[0][1].strip() == MINE.INSERT.body.replace("%%", "%").strip()
     assert now[0][1].strip() == MINE.WRAPPER.strip() and "uuidv7()" in MINE.WRAPPER
-    assert now[1][1].strip() == MINE.ARRIVAL.body.replace("%%", "%").strip()
+    latest = LATEST.Migration.operations[1].body  # F7b-04e (`0106`) la vuelve a cambiar
+    assert now[1][1].strip() == latest.replace("%%", "%").strip()
     for found in (*now, *back):  # solo `crm_app` ejecuta (nunca PUBLIC), como sus hermanas
         assert set(found[2].strip("{}").split(",")) == {
             "crm_migrator=X/crm_migrator", "crm_app=X/crm_migrator"

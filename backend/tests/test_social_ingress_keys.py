@@ -86,7 +86,9 @@ def test_every_social_key_names_the_account_of_its_entry(net: social.Channel) ->
     else:  # las marcas de agua ya llevaban la página
         assert [found[3], found[5]] == [f"fb:read:{a}:{who}:{social.AT}",
                                         f"fb:delivery:{a}:{who}:{social.AT}"]  # fmt: skip
-    assert found[4].startswith(f"{p}:other:{a}:") and len(found[4]) == len(f"{p}:other:{a}:") + 32
+    assert (
+        found[4].startswith(f"{p}:other:{a}:k1:") and len(found[4]) == len(f"{p}:other:{a}:") + 35
+    )
     # el mismo evento en otra cuenta: ninguna clave coincide
     other = keys(net, *catalogue(net, OTHER_ACCOUNT_ID), entry=OTHER_ACCOUNT_ID)
     assert len(other) == len(found) and not set(other) & set(found)
