@@ -725,9 +725,9 @@ def test_going_back_to_the_tables_only_removes_the_processing_functions(migrator
     with as_migrator():
         call_command("migrate", "conversations", verbosity=0)
     assert migrator.execute(names, ["resolve_channel_account"]).fetchone() == (
-        13,
+        14,
     )  # y los rechazos (F7-11b), las sociales (F7b-04a), la cola (F7-13j2), el id (F7-13d20),
-    # retomar un trozo del historial (F7-13j3) y el id social (F7b-04f)
+    # retomar un trozo del historial (F7-13j3), el id social (F7b-04f) y la purga (F7-13d26)
 
 
 def test_the_purge_never_deletes_an_item_before_ninety_days(migrator: DB) -> None:
