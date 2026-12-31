@@ -144,7 +144,7 @@ def test_the_adapter_and_the_command_share_one_table() -> None:
     assert vars(meta_page)["fits"] is limits.fits  # el adaptador no tiene otra
     assert vars(meta_page)["media_caps"] is limits.media_caps
     assert limits.TEXT_LIMITS == {"MESSENGER": ("CHARACTERS", 2000), "INSTAGRAM": ("BYTES", 1000)}
-    assert limits.NO_CAPTION == {"MESSENGER", "INSTAGRAM"}
+    assert limits.APART == {"MESSENGER", "INSTAGRAM"}
 
 
 @pytest.fixture

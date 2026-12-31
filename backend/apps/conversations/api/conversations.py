@@ -60,8 +60,8 @@ class ChannelRefSerializer(serializers.Serializer[Any]):
         "Instagram y Messenger, solo con `META_MEDIA_SEND_ENABLED` en el servidor (ADR-054 C6)."
     )
     accepts_caption = serializers.SerializerMethodField(
-        help_text="Si un adjunto puede llevar pie de foto (no en Messenger ni en Instagram, "
-        "MEDIA-07): sin él, el archivo sale solo."
+        help_text="Si un adjunto puede llevar pie de foto. En Instagram y Messenger sale aparte, "
+        "como un segundo mensaje tras aceptarse el adjunto (MEDIA-07b)."
     )
 
     def get_text_max(self, account: ChannelAccount) -> int:
