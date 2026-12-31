@@ -12,8 +12,9 @@ contador es una fila por ventana de `login_throttles` (de plataforma, compartida
 `WINDOW` segundos, alineadas con el reloj de la base. Cada ventana se evalúa una sola vez en todo el
 sistema: la reclama una fila `mwh:alr:<ventana>` (`ON CONFLICT DO NOTHING`) en la misma transacción
 que cuenta y avisa; otro barrido a la vez espera esa fila y ya no la evalúa. Los conteos salen de
-`meta_ingest_counts` (`SECURITY DEFINER`, solo lectura: conteos y códigos cerrados, sin ids). El
-retraso de la cola es del momento: solo se evalúa en la ventana más reciente.
+`meta_ingest_window_counts` (`SECURITY DEFINER`, solo lectura: conteos y códigos cerrados, sin ids),
+que recibe el número de ventana y solo responde si la base ya la cerró (F7-13d26). El retraso de la
+cola es del momento: solo se evalúa en la ventana más reciente.
 
 Cada ventana deja una línea `meta.ingest.metrics` y, por umbral (`settings.META_ALERTS`) alcanzado,
 un evento `meta.alert.<tipo>` de nivel `ERROR` y, si hay Sentry, el mismo evento con esa huella.
@@ -190,8 +191,7 @@ def _bucket(bucket: int, *, latest: bool) -> list[str]:
         cursor.execute(_CLAIM, [f"{CLAIM}{bucket}"])
         if cursor.fetchone() is None:
             return []  # ya evaluada (o la evalúa otro barrido ahora)
-        end = start + dt.timedelta(seconds=WINDOW)
-        cursor.execute("SELECT * FROM public.meta_ingest_counts(%s, %s)", [start, end])
+        cursor.execute("SELECT * FROM public.meta_ingest_window_counts(%s)", [bucket])
         rows = cursor.fetchall()
         cursor.execute(
             "SELECT failures FROM login_throttles WHERE key = %s", [f"{SIGNATURES}{bucket}"]

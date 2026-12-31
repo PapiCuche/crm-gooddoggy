@@ -232,9 +232,9 @@ def resume_history(item_id: UUID) -> int | None:
     return found[0][0]  # type: ignore[no-any-return]
 
 
-def purge(days: int = 90, limit: int = 1000) -> int:
-    """Borra lo que lleva más de `days` días (90 es el tope, no el plazo normal)."""
-    return int(_call("SELECT public.webhook_ingress_purge(%s, %s)", [days, limit])[0][0])
+def purge(limit: int = 1000) -> int:
+    """Borra hasta `limit` ítems de más de 90 días (el plazo lo fija la base, F7-13d26)."""
+    return int(_call("SELECT public.webhook_ingress_purge_expired(%s)", [limit])[0][0])
 
 
 def resolve(platform: str, number: str) -> tuple[UUID, UUID] | None:

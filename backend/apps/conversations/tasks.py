@@ -650,9 +650,9 @@ def process_history_ingress(rounds: int = 1) -> dict[str, int]:
 
 
 @platform_task(name="conversations.purge_webhook_ingress", ignore_result=True)
-def purge_webhook_ingress(days: int = 90, batch_size: int = 1000) -> int:
-    """Borra los ítems de los webhooks de más de `days` días: el tope, no el plazo normal."""
-    return ingress.purge(days, batch_size)
+def purge_webhook_ingress(batch_size: int = 1000) -> int:
+    """Borra los ítems de los webhooks de más de 90 días (el plazo lo fija la base, F7-13d26)."""
+    return ingress.purge(batch_size)
 
 
 @platform_task(name="conversations.purge_media", ignore_result=True)

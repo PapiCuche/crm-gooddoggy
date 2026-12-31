@@ -39,6 +39,7 @@ FUNCTIONS = (
     "webhook_ingress_mark(uuid, integer, text, uuid, uuid, text)",
     "webhook_ingress_list(text, integer)",
     "webhook_ingress_purge(integer, integer)",
+    "webhook_ingress_purge_expired(integer)",
     "resolve_channel_account(text, text)",
 )
 OTHER_WABA, OTHER_NUMBER = "100000000000007", "100000000000008"
@@ -597,7 +598,7 @@ def test_the_processor_tasks_validate_their_arguments_for_real_and_are_scheduled
     """Lección de #568: `apply_async` valida la firma registrada, no la de la función."""
     scheduled = (
         (tasks.process_webhook_ingress, {"batch_size": 5}),
-        (tasks.purge_webhook_ingress, {"days": 90, "batch_size": 10}),
+        (tasks.purge_webhook_ingress, {"batch_size": 10}),
     )
     for task, kwargs in scheduled:
         assert task.tenancy == "platform" and task.apply_async(kwargs=kwargs).id
@@ -724,15 +725,13 @@ def test_going_back_to_the_tables_only_removes_the_processing_functions(migrator
     with as_migrator():
         call_command("migrate", "conversations", verbosity=0)
     assert migrator.execute(names, ["resolve_channel_account"]).fetchone() == (
-        13,
+        14,
     )  # y los rechazos (F7-11b), las sociales (F7b-04a), la cola (F7-13j2), el id (F7-13d20),
-    # retomar un trozo del historial (F7-13j3) y el id social (F7b-04f)
+    # retomar un trozo del historial (F7-13j3), el id social (F7b-04f) y la purga (F7-13d26)
 
 
-def test_the_purge_never_deletes_a_pending_item_before_the_cap_whatever_the_days_asked(
-    migrator: DB,
-) -> None:
-    """Lo cerrado puede purgarse antes; lo pendiente (no cerrado), solo a los 90."""
+def test_the_purge_never_deletes_an_item_before_ninety_days(migrator: DB) -> None:
+    """El plazo lo fija la base (F7-13d26): ni lo cerrado ni lo pendiente se borra antes de 90."""
     states = {"a": "RECEIVED", "b": "PROCESSING", "c": "FAILED", "d": "PROCESSED",
               "e": "IGNORED", "f": "DEAD", "g": "RECEIVED"}  # fmt: skip
     for key, status in states.items():
@@ -741,12 +740,11 @@ def test_the_purge_never_deletes_a_pending_item_before_the_cap_whatever_the_days
         force(migrator, key, f"status = '{status}'{emptied}")
         age = 91 if key == "g" else 2
         force(migrator, key, f"received_at = now() - interval '{age} days'")
-    assert ingress.purge(1, 100) == 4  # d, e, f (cerrados) y g (pendiente de 91 días)
+    assert ingress.purge(100) == 1  # solo g (pendiente de 91 días)
     kept = sorted(
         k for (k,) in migrator.execute("SELECT event_key FROM webhook_ingress").fetchall()
     )
-    assert kept == ["a", "b", "c"]
-    assert ingress.purge(100000, 100) == 0  # más de 90 días pedidos no es más plazo que 90
+    assert kept == ["a", "b", "c", "d", "e", "f"]
 
 
 def lease_left(migrator: DB, key: str) -> float:
@@ -782,7 +780,7 @@ def test_a_purge_deletes_at_most_ten_thousand_items_at_a_time(migrator: DB) -> N
         " received_at) SELECT 'meta', 'k' || n, 'message', '100000000000001', '{}'::jsonb,"
         " repeat('0', 64), now() - interval '100 days' FROM generate_series(1, 10050) AS n"
     )
-    assert ingress.purge(90, 1_000_000) == 10_000 and ingress.purge(90, 1_000_000) == 50
+    assert ingress.purge(1_000_000) == 10_000 and ingress.purge(1_000_000) == 50
 
 
 def test_a_sandbox_account_whose_id_looks_like_the_number_is_never_routed(
@@ -816,14 +814,14 @@ def test_the_wake_goes_out_at_most_once_a_second_per_process(
     assert len(sent) == 2
 
 
-def test_whatever_days_are_asked_a_closed_item_goes_at_ninety(migrator: DB) -> None:
+def test_a_closed_item_goes_at_ninety(migrator: DB) -> None:
     put("old")
     force(
         migrator,
         "old",
         "status = 'IGNORED', payload = NULL, received_at = now() - interval '95 days'",
     )
-    assert ingress.purge(1000, 100) == 1  # pedir más días no alarga el tope de 90
+    assert ingress.purge(100) == 1
 
 
 def test_the_processor_stops_at_the_first_short_batch(

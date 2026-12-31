@@ -247,7 +247,7 @@ def test_a_routed_coexistence_item_waits_for_its_processor_and_is_never_lost_or_
         force(migrator, item["event_key"], "next_attempt_at = now()")
         assert ingress.process() == {"FAILED": 1}
     force(migrator, item["event_key"], "received_at = now() - interval '91 days'")
-    assert ingress.purge(90, 100) == 1  # la retención de la ingesta (90 días) lo borra
+    assert ingress.purge(100) == 1  # la retención de la ingesta (90 días) lo borra
 
 
 # --- `account_update`: por WABA, una sola organización, y confirmado con la Graph API ----------
