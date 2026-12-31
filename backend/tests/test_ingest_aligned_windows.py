@@ -114,6 +114,21 @@ def test_the_previous_counts_answer_only_an_aligned_closed_window_and_the_same_a
         refused(OLD_COUNTS, [p_from, p_to])
 
 
+def test_the_window_is_exactly_from_its_start_to_its_end_excluded(migrator: DB) -> None:
+    bucket, tick = bucket_now() - 2, dt.timedelta(microseconds=1)
+    start, end = at(bucket, 0), at(bucket + 1, 0)
+    for n, when in enumerate((start - tick, start, end - tick, end)):
+        put(f"edge-{n}")
+        migrator.execute(
+            "INSERT INTO webhook_failures (ingress_id, attempt, reason, created_at) "
+            "SELECT id, 8, 'ERROR', %s FROM webhook_ingress WHERE event_key = %s",
+            [when, f"edge-{n}"],
+        )
+    assert ("ingress_dead", None, 2) in raw(COUNTS, [bucket])  # el inicio y el último instante
+    assert ("ingress_dead", None, 1) in raw(COUNTS, [bucket - 1])  # el anterior, hasta `start`
+    assert ("ingress_dead", None, 1) in raw(COUNTS, [bucket + 1])  # el siguiente, desde `end`
+
+
 def test_the_previous_image_sweeps_with_its_own_call_on_the_new_schema(
     migrator: DB, monkeypatch: pytest.MonkeyPatch, fresh: Any
 ) -> None:
