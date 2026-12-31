@@ -525,6 +525,7 @@ def test_the_delivery_status_only_advances(world: SimpleNamespace) -> None:
         "provider_error_code",  # F7-06a: el motivo del fallo, junto al estado
         "provider_error_detail",  # F7b-13: el error del proveedor en números, ídem
         "echo_token",  # F7b-05c: la ficha del eco, al reclamar un envío social
+        "held_for_id",  # MEDIA-07b: liberar el pie retenido la vacía
         # F7-13h: lo editado o eliminado en el teléfono, con su historial (disparador de la `0076`)
         *("body", "edited_at", "revoked_at", "edits"),
     )

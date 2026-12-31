@@ -297,6 +297,7 @@ def test_the_claim_and_the_webhook_lock_the_account_before_the_conversation(
         "messages",
         "channel_accounts",
         "messages",
+        "messages",  # MEDIA-07b: su pie retenido (`SKIP LOCKED`), antes que la conversación
         "conversations",
         "channel_accounts",
     ]

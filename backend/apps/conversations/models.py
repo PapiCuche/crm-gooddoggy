@@ -166,6 +166,17 @@ class Delivery(models.TextChoices):
 NOT_FAILED = ~models.Q(delivery_status=Delivery.FAILED) | models.Q(
     provider_error_code="PROVIDER_UNKNOWN"
 )
+# MEDIA-07b: un pie retenido es un texto saliente que solo espera en cola o falla: nunca se
+# reclama (`SENDING`) ni sale, tampoco con el código de antes (`0108`).
+HELD_CK = models.CheckConstraint(
+    condition=models.Q(held_for_id__isnull=True)
+    | (
+        models.Q(direction="OUTBOUND", message_type="TEXT")
+        & models.Q(delivery_status__in=(Delivery.QUEUED, Delivery.FAILED))
+        & ~models.Q(held_for_id=models.F("id"))
+    ),
+    name="messages_held_ck",
+)
 
 
 Reason: type[models.TextChoices] = models.TextChoices(  # type: ignore[assignment]  # ADR-007 §2
@@ -846,6 +857,9 @@ class Message(TenantModel):
     edited_at = models.DateTimeField(null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
     edits = models.JSONField(null=True, blank=True)
+    # MEDIA-07b: el pie de un adjunto a Instagram o Messenger retenido hasta que Meta acepte ese
+    # adjunto (su id; FK compuesta, `0108`). Retenido, nunca sale (`messages_held_ck`).
+    held_for_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -989,6 +1003,7 @@ class Message(TenantModel):
                 | models.Q(delivery_status="FAILED", provider_error_detail__regex=META_ERROR),
                 name="messages_error_detail_ck",
             ),
+            HELD_CK,
             models.CheckConstraint(  # la decisión de la política es solo de lo saliente
                 condition=models.Q(policy_decision__isnull=True) | models.Q(direction="OUTBOUND"),
                 name="messages_policy_ck",

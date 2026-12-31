@@ -21,7 +21,7 @@ from apps.conversations import (
     outbound_media,
     whatsapp,
 )
-from apps.conversations.commands import CaptionNotSupported, MediaNotSupported
+from apps.conversations.commands import MediaNotSupported
 from apps.conversations.models import ChannelAccount
 from apps.files.models import File
 from core import http
@@ -284,19 +284,7 @@ def test_each_type_takes_the_smaller_of_the_channel_cap_and_the_common_one(
     assert limits.media_caps("WHATSAPP") == limits.media_caps("SANDBOX") == common
     monkeypatch.setitem(limits.MEDIA_CAPS, "INSTAGRAM", {"IMAGE": 1000})  # solo imagen, menor
     assert limits.media_caps("INSTAGRAM") == {"IMAGE": 1000}
-    assert limits.takes_caption("WHATSAPP") and not limits.takes_caption("INSTAGRAM")
-
-
-@pytest.mark.parametrize("platform", SOCIAL)
-def test_a_caption_to_instagram_or_messenger_is_refused_before_anything_is_written(
-    world: SimpleNamespace, migrator: Any, platform: str
-) -> None:
-    convo = talk(world, platform)
-    made = prepare(world)
-    with pytest.raises(CaptionNotSupported):
-        queue(world, convo, media=made, caption="Mira esto")
-    assert nothing_written(migrator)
-    assert queue(world, convo, media=made)[0].message_type == "IMAGE"  # sin pie, sí
+    assert limits.takes_caption("WHATSAPP") and limits.takes_caption("INSTAGRAM")  # MEDIA-07b
 
 
 def test_the_command_refuses_a_type_or_size_outside_the_channel_table(
@@ -313,17 +301,16 @@ def test_the_command_refuses_a_type_or_size_outside_the_channel_table(
 
 
 @pytest.mark.parametrize("platform", SOCIAL)
-def test_the_route_queues_the_real_type_and_refuses_a_caption_with_400_before_storing(
+def test_the_route_queues_the_real_type_and_refuses_a_caption_over_the_text_cap_before_storing(
     world: SimpleNamespace, agent: Client, migrator: Any, blobs: InMemoryStorage,
     clamd: FakeClamd, platform: str,
 ) -> None:  # fmt: skip
     convo = talk(world, platform).pk
-    with_caption = upload(agent, convo, form(caption="Mira esto"))
-    assert (with_caption.status_code, with_caption.json()["code"]) == (
-        400, "CAPTION_NOT_SUPPORTED_BY_CHANNEL",
-    )  # fmt: skip
-    assert "Mira" not in with_caption.content.decode()
-    assert clamd.bodies == [] and blobs.objects == {} and nothing_written(migrator)  # ni escaneado
+    if platform == "INSTAGRAM":  # 1002 bytes: más que los 1000 del canal (MEDIA-07b)
+        over = upload(agent, convo, form(caption="ñ" * 501))
+        assert (over.status_code, over.json()["code"]) == (400, "TEXT_TOO_LONG_FOR_CHANNEL")
+        assert "ññ" not in over.content.decode()
+        assert clamd.bodies == [] and blobs.objects == {} and nothing_written(migrator)
     disguised = form(file=named(PNG_AS_PDF, "lista.pdf", "application/pdf"))
     queued = upload(agent, convo, disguised)  # el tipo sale del contenido, no del declarado
     assert (queued.status_code, queued.json()["message_type"]) == (202, "IMAGE")

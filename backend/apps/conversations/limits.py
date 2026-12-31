@@ -4,9 +4,10 @@ crear la fila), la ruta de medios y el compositor (`ChannelRefSerializer`).
 
 Instagram: «Message text must be UTF-8 and be a 1000 bytes or less» (Messaging API, [S8] de
 ADR-035); Messenger: 2000 caracteres (SIN VERIFICAR 6 de ADR-035). Medios (MEDIA-07): por tipo, el
-menor entre el tope de Meta ([M5] [M7] de ADR-054) y el común `outbound_media.CAPS`; sin pie de
-foto en Instagram ni Messenger (400). C6: ahí, solo con `META_MEDIA_SEND_ENABLED` (solo `True`
-cuenta); apagado, la tabla está vacía (409, sin clip). El resto de canales: `BODY_MAX` y `CAPS`.
+menor entre el tope de Meta ([M5] [M7] de ADR-054) y el común `outbound_media.CAPS`. Instagram y
+Messenger no llevan pie de foto en el adjunto: sale aparte, como un segundo mensaje tras aceptarse
+el adjunto (`APART`, MEDIA-07b). C6: ahí, solo con `META_MEDIA_SEND_ENABLED` (solo `True` cuenta);
+apagado, la tabla está vacía (409, sin clip ni pie). El resto de canales: `BODY_MAX` y `CAPS`.
 """
 
 from django.conf import settings
@@ -20,7 +21,7 @@ MEDIA_CAPS = {  # bytes por tipo: el tope de Meta; vale el menor con `CAPS`
     "INSTAGRAM": {"IMAGE": 8 << 20, "DOCUMENT": 25 << 20},
     "MESSENGER": {"IMAGE": 8 << 20, "DOCUMENT": 25 << 20},
 }
-NO_CAPTION = frozenset(MEDIA_CAPS)
+APART = frozenset(MEDIA_CAPS)  # el pie, como un segundo mensaje (MEDIA-07b)
 
 
 def text_limit(platform: str) -> tuple[str, int]:
@@ -47,4 +48,5 @@ def takes_media(platform: str) -> bool:
 
 
 def takes_caption(platform: str) -> bool:
-    return platform not in NO_CAPTION
+    """¿Puede un adjunto llevar texto (en el adjunto, o aparte en `APART`)? Como `takes_media`."""
+    return takes_media(platform)
