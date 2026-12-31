@@ -82,7 +82,7 @@ PURGE_OLD = "BEGIN RETURN public.webhook_ingress_purge_expired(p_limit); END"
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("conversations", "0107_social_other_rekey"),
+        ("conversations", "0109_validate_message_held_caption"),
     ]
 
     operations = [
