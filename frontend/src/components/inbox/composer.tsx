@@ -411,6 +411,8 @@ function ComposeBox({
   // MEDIA-07: Messenger e Instagram no llevan pie de foto (`channel.accepts_caption`). Con un
   // archivo, el cuadro se oculta y el archivo sale solo; lo escrito sigue ahí para después.
   const silent = file !== null && conversation.channel.accepts_caption === false;
+  // MEDIA-07b: ahí el texto sale aparte, como un segundo mensaje, cuando Meta acepta el archivo.
+  const apart = ["INSTAGRAM", "MESSENGER"].includes(conversation.channel.platform);
   const body = silent ? "" : text;
   const confirmed = armed?.id === attemptId && armed.text === body && armed.file === file;
   const picker = useRef<HTMLInputElement>(null);
@@ -793,7 +795,8 @@ function ComposeBox({
               <bdi>{file.name}</bdi>
             </span>
             <span aria-hidden className="text-muted text-xs">
-              {fileSize(format, file.size)} · {t(silent ? "noCaptionHint" : "captionHint")}
+              {fileSize(format, file.size)} ·{" "}
+              {t(silent ? "noCaptionHint" : apart ? "apartCaptionHint" : "captionHint")}
             </span>
           </p>
           <Button

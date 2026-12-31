@@ -2588,6 +2588,7 @@
       "remove": "Quitar el archivo",
       "captionHint": "Puedes escribir un texto que lo acompañe (opcional).",
       "noCaptionHint": "Este canal no admite pie de foto: el archivo sale solo. Escribe tu texto después.",
+      "apartCaptionHint": "Tu texto (opcional) sale como un segundo mensaje, después del archivo.",
       "idTakenMedia": "Ese id de mensaje ya se usó para otro envío. Vuelve a enviar el archivo.",
       "unknown": "El servidor no confirmó si {note, select, true {se guardó la nota} other {se envió}}. Si reintentas sin cambiar nada, el servidor lo reconoce y no lo guarda dos veces.",
       "idTakenGrown": "Puede que la primera parte ya se haya enviado. Revisa el chat y quita del cuadro lo que ya salió antes de volver a enviar.",

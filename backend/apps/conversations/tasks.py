@@ -347,7 +347,8 @@ def sweep_queued(batch_size: int = 100, max_orgs: int = 50) -> int:
     eventos anteriores a F6-04b se marcaron publicados sin suscriptores, y un handler puede caer
     tras publicar. No reencola lo que aún espera su `not_before` (un «demasiado rápido» no se
     amplifica) y, con más de `INBOX_GIVE_UP_AFTER_MINUTES` de antigüedad o más de `MAX_RETRIES`
-    intentos devueltos, deja de reintentar: queda `FAILED` (`RETRIES_EXHAUSTED`). Descubre las
+    intentos devueltos, deja de reintentar: queda `FAILED` (`RETRIES_EXHAUSTED`). Un pie retenido
+    (MEDIA-07b) nunca se reencola: solo se cierra así, pasado el plazo. Descubre las
     organizaciones con una función SECURITY DEFINER (solo ids) y lee los mensajes en el scope de
     cada una."""
     now = timezone.now()
@@ -362,7 +363,7 @@ def sweep_queued(batch_size: int = 100, max_orgs: int = 50) -> int:
             ).order_by("id")
             spent = Q(created_at__lt=give_up) | Q(dispatch_attempts__gt=MAX_RETRIES)
             ready = Q(not_before__isnull=True) | Q(not_before__lte=now)
-            fresh = found.exclude(spent).filter(ready).values_list("pk", flat=True)
+            fresh = found.exclude(spent).filter(ready, commands.UNHELD).values_list("pk", flat=True)
             ids = list(fresh[:batch_size])
             gone = list(found.filter(spent).values_list("pk", flat=True)[:batch_size])
             # no se vuelve a reencolar antes de `REQUEUE_WAIT`, y el despacho espera lo mismo
