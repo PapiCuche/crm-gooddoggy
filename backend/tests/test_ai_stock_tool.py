@@ -181,6 +181,9 @@ def test_the_exact_number_stays_in_immutable_evidence_never_in_the_envelope_or_l
     assert str(SENTINEL) not in logged and str(SENTINEL + 40) not in logged
     bare = dataclasses.replace(evidence, facts={})  # el `repr` no depende del número
     assert repr(done) == repr(dataclasses.replace(done, evidence=bare))
+    for shown in (repr(done), repr(evidence)):  # ni en otro campo: sin UUID ni la hora (sus µs)
+        masked = RANDOM.sub("-", shown.replace(repr(evidence.as_of), "-"))
+        assert str(SENTINEL) not in masked and str(SENTINEL + 40) not in masked
     with pytest.raises(TypeError):
         evidence.facts["available"] = 1
     with pytest.raises(dataclasses.FrozenInstanceError):
